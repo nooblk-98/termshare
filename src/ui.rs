@@ -2,7 +2,8 @@
 //! from the vt100 screen), status footer, and the AI / MCP inspector sidebar.
 //! Colours follow the dark Material-style tokens of the design mock.
 
-use crate::hub::{Hub, Session, Source};
+use crate::hub::{Decision, Hub, Session, Source};
+use crate::safety::Class;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2,
 };
@@ -52,10 +53,94 @@ pub struct App {
     conn_fmt: usize,
     conn_scope: usize,
     copied: Option<(&'static str, Instant)>,
+    /// Session shown in the second split pane (if any).
+    other: Option<u32>,
+    /// Which pane holds focus: false = first (left/top), true = second.
+    active_second: bool,
+    split_vertical: bool,
+    renaming: Option<(u32, String)>,
+    show_settings: bool,
+    replay: Option<Replay>,
+    recordings: Vec<std::path::PathBuf>,
+    crashed: bool,
+    notice: Option<(String, Instant)>,
+    _tray: Option<crate::tray::Tray>,
+}
+
+/// asciicast v2 playback into a private vt100 screen.
+struct Replay {
+    name: String,
+    events: Vec<(f64, String)>,
+    parser: vt100::Parser,
+    size: (u16, u16),
+    applied: usize,
+    t: f64,
+    total: f64,
+    playing: bool,
+    speed: f64,
+    last: Instant,
+}
+
+impl Replay {
+    fn load(path: &std::path::Path) -> Option<Replay> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let mut lines = text.lines();
+        let head: serde_json::Value = serde_json::from_str(lines.next()?).ok()?;
+        let cols = head["width"].as_u64().unwrap_or(120).clamp(2, 400) as u16;
+        let rows = head["height"].as_u64().unwrap_or(32).clamp(2, 200) as u16;
+        let mut events = vec![];
+        for l in lines {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(l) else { continue };
+            if v[1] == "o" {
+                if let (Some(t), Some(d)) = (v[0].as_f64(), v[2].as_str()) {
+                    events.push((t, d.to_string()));
+                }
+            }
+        }
+        let total = events.last().map(|e| e.0).unwrap_or(0.0);
+        let nzu = |v: u16| std::num::NonZeroU16::new(v).unwrap();
+        Some(Replay {
+            name: path.file_name()?.to_string_lossy().to_string(),
+            events,
+            parser: vt100::Parser::new(nzu(rows), nzu(cols), 1000),
+            size: (cols, rows),
+            applied: 0,
+            t: 0.0,
+            total,
+            playing: true,
+            speed: 1.0,
+            last: Instant::now(),
+        })
+    }
+
+    fn seek(&mut self, t: f64) {
+        let nzu = |v: u16| std::num::NonZeroU16::new(v).unwrap();
+        if t < self.t {
+            self.parser = vt100::Parser::new(nzu(self.size.1), nzu(self.size.0), 1000);
+            self.applied = 0;
+        }
+        self.t = t.clamp(0.0, self.total);
+        while self.applied < self.events.len() && self.events[self.applied].0 <= self.t {
+            self.parser.process(self.events[self.applied].1.as_bytes());
+            self.applied += 1;
+        }
+    }
+
+    fn tick(&mut self) {
+        let dt = self.last.elapsed().as_secs_f64();
+        self.last = Instant::now();
+        if self.playing {
+            let t = self.t + dt * self.speed;
+            self.seek(t);
+            if self.t >= self.total {
+                self.playing = false;
+            }
+        }
+    }
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, hub: Arc<Hub>, token: String) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, hub: Arc<Hub>, token: String, crashed: bool) -> Self {
         *hub.repaint.lock().unwrap() = Some(cc.egui_ctx.clone());
         cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark)); // dark title bar
         install_fonts(&cc.egui_ctx);
@@ -66,14 +151,31 @@ impl App {
             egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba),
             egui::TextureOptions::LINEAR,
         );
+        let font_size = hub.settings.lock().unwrap().font_size;
+        let restore = hub.settings.lock().unwrap().restore_sessions && std::env::var("TERMSHARE_NO_RESTORE").is_err();
+        if restore {
+            hub.restore();
+        }
+        let tray = crate::tray::create(&cc.egui_ctx, &hub);
+        let selected = hub.sessions().first().map(|s| s.id);
         Self {
             sel: None,
+            other: None,
+            active_second: false,
+            split_vertical: true,
+            renaming: None,
+            show_settings: false,
+            replay: None,
+            recordings: vec![],
+            crashed,
+            notice: None,
+            _tray: tray,
             hub,
             token,
-            selected: None,
+            selected,
             ssh_input: String::new(),
             error: String::new(),
-            font: FontId::monospace(14.0),
+            font: FontId::monospace(font_size),
             logo,
             show_connect: false,
             conn_fmt: 0,
@@ -84,6 +186,105 @@ impl App {
 
     fn current(&self) -> Option<Arc<Session>> {
         self.selected.and_then(|id| self.hub.get(id))
+    }
+
+    /// Show session `id` in the focused pane (or focus the pane that already has it).
+    fn select(&mut self, id: u32) {
+        if self.other == Some(id) {
+            self.other = self.selected;
+            self.active_second = !self.active_second;
+        }
+        self.selected = Some(id);
+        self.sel = None;
+    }
+
+    fn toast(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), Instant::now()));
+    }
+
+    fn export_activity(&mut self) {
+        let dir = std::env::var("USERPROFILE")
+            .map(|h| std::path::PathBuf::from(h).join("Documents"))
+            .ok()
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(crate::settings::data_dir);
+        let path = dir.join(format!("termshare-activity-{}.jsonl", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+        match std::fs::copy(crate::hub::audit_path(), &path) {
+            Ok(_) => {
+                reveal(&path);
+                self.toast(format!("Exported to {}", path.display()));
+            }
+            Err(e) => self.toast(format!("Nothing to export yet ({e})")),
+        }
+    }
+}
+
+/// Select a file in Explorer (Windows) or open its folder elsewhere.
+fn reveal(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let dir = path.parent().unwrap_or(path);
+        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+    }
+}
+
+fn open_folder(path: &std::path::Path) {
+    let _ = std::fs::create_dir_all(path);
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer").arg(path).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
+/// Draw the cells of a vt100 screen (shared by the live terminal and the replay viewer).
+fn paint_cells(
+    painter: &egui::Painter,
+    origin: Pos2,
+    screen: &vt100::Screen,
+    font: &FontId,
+    cw: f32,
+    ch: f32,
+    range: Option<((u16, u16), (u16, u16))>,
+) {
+    let (srows, scols) = screen.size();
+    let (srows, scols) = (srows.get(), scols.get());
+    let in_sel = |r: u16, c: u16| range.is_some_and(|(a, b)| (r, c) >= a && (r, c) <= b);
+    for r in 0..srows {
+        for c in 0..scols {
+            let Some(cell) = screen.cell(r, c) else { continue };
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            let (mut fg, mut bg) = (xterm_color(cell.fgcolor(), DEF_FG), xterm_color(cell.bgcolor(), DEF_BG));
+            if cell.inverse() {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            if in_sel(r, c) {
+                bg = Color32::from_rgb(52, 92, 160);
+                fg = Color32::WHITE;
+            }
+            let w = if cell.is_wide() { 2.0 } else { 1.0 };
+            let pos = Pos2::new(origin.x + c as f32 * cw, origin.y + r as f32 * ch);
+            if bg != DEF_BG {
+                painter.rect_filled(Rect::from_min_size(pos, Vec2::new(cw * w, ch)), 0.0, bg);
+            }
+            let txt = cell.contents();
+            if !txt.is_empty() && txt != " " {
+                painter.text(pos, egui::Align2::LEFT_TOP, txt, font.clone(), fg);
+            }
+            if cell.underline() {
+                let y = pos.y + ch - 1.0;
+                painter.line_segment([Pos2::new(pos.x, y), Pos2::new(pos.x + cw * w, y)], (1.0, fg));
+            }
+        }
     }
 }
 
@@ -357,21 +558,75 @@ fn xterm_color(c: vt100::Color, default: Color32) -> Color32 {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+
+        // window state: focus tracking (for toasts), tray hide-on-close, "show" requests
+        self.hub.window_focused.store(ctx.input(|i| i.focused), Ordering::SeqCst);
+        if ctx.input(|i| i.viewport().close_requested())
+            && self._tray.is_some()
+            && self.hub.settings.lock().unwrap().close_to_tray
+            && !self.hub.quit_requested.load(Ordering::SeqCst)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        if self.hub.show_requested.swap(false, Ordering::SeqCst) {
+            crate::tray::show_window(&ctx, &self.hub);
+        }
+        if let Some(r) = &mut self.replay {
+            r.tick();
+            if r.playing {
+                ctx.request_repaint_after(Duration::from_millis(33));
+            }
+        }
+
         let sessions = self.hub.sessions();
         if self.current().is_none() {
-            self.selected = sessions.first().map(|s| s.id);
+            self.selected = sessions.iter().find(|s| Some(s.id) != self.other).or(sessions.first()).map(|s| s.id);
+        }
+        if self.other.is_some_and(|o| self.hub.get(o).is_none() || Some(o) == self.selected) {
+            self.other = None;
+            self.active_second = false;
         }
         let status = self.hub.mcp_status.lock().unwrap().clone();
         let listening = status.starts_with("http");
         let port = status.rsplit(':').next().and_then(|x| x.strip_suffix("/mcp")).unwrap_or("?").to_string();
-        let activity: Vec<(Source, u32, String, String, Option<String>)> = self
+        let activity: Vec<(Source, String, u32, String, String, Option<String>)> = self
             .hub
             .activity
             .lock()
             .unwrap()
             .iter()
-            .map(|e| (e.source, e.session, e.text.clone(), e.time.clone(), e.status.clone()))
+            .map(|e| (e.source, e.agent.clone(), e.session, e.text.clone(), e.time.clone(), e.status.clone()))
             .collect();
+        let paused = self.hub.paused.load(Ordering::SeqCst);
+
+        // --- banners: crash notice, transient toast ---
+        if self.crashed {
+            egui::Panel::top("crash")
+                .frame(Frame::new().fill(Color32::from_rgb(0x4A, 0x1F, 0x1B)).inner_margin(Margin::symmetric(16, 6)))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(small("termshare closed unexpectedly last time. A crash report was saved.", ERROR));
+                        if ui.small_button("Show log").clicked() {
+                            reveal(&crate::settings::crash_log_path());
+                        }
+                        if ui.small_button("Dismiss").clicked() {
+                            self.crashed = false;
+                        }
+                    });
+                });
+        }
+        if self.notice.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(6)) {
+            self.notice = None;
+        }
+        if let Some((msg, _)) = &self.notice {
+            egui::Panel::bottom("toast")
+                .frame(Frame::new().fill(HIGHEST).inner_margin(Margin::symmetric(16, 6)))
+                .show(ui, |ui| {
+                    ui.label(small(msg.clone(), ON));
+                });
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
 
         // --- connect bar ---
         egui::Panel::top("connect")
@@ -379,7 +634,7 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(30.0)));
-                    let input_w = (ui.available_width() - 262.0).max(220.0);
+                    let input_w = (ui.available_width() - 380.0).max(180.0);
                     let mut enter = false;
                     Frame::new()
                         .fill(LOWEST)
@@ -402,7 +657,7 @@ impl eframe::App for App {
                     if (primary_btn(ui, "Connect", false).clicked() || enter) && !self.ssh_input.trim().is_empty() {
                         match self.hub.spawn(Some(self.ssh_input.trim()), false) {
                             Ok(s) => {
-                                self.selected = Some(s.id);
+                                self.select(s.id);
                                 self.ssh_input.clear();
                                 self.error.clear();
                             }
@@ -411,9 +666,71 @@ impl eframe::App for App {
                     }
                     if secondary_btn(ui, "Local shell", false).clicked() {
                         match self.hub.spawn(None, false) {
-                            Ok(s) => self.selected = Some(s.id),
+                            Ok(s) => self.select(s.id),
                             Err(e) => self.error = e.to_string(),
                         }
+                    }
+                    let mut open_host: Option<String> = None;
+                    let mut forget: Option<usize> = None;
+                    ui.menu_button("Hosts ▾", |ui| {
+                        let hosts = self.hub.settings.lock().unwrap().hosts.clone();
+                        if hosts.is_empty() {
+                            ui.label(small("No saved hosts yet.", ON_VAR));
+                        }
+                        for (i, h) in hosts.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                if ui.button(&h.name).on_hover_text(format!("ssh {}", h.args)).clicked() {
+                                    open_host = Some(h.args.clone());
+                                    ui.close();
+                                }
+                                if ui.small_button("✕").on_hover_text("Forget this host").clicked() {
+                                    forget = Some(i);
+                                }
+                            });
+                        }
+                        ui.separator();
+                        let can_save = !self.ssh_input.trim().is_empty();
+                        if ui.add_enabled(can_save, egui::Button::new("Save current as host")).clicked() {
+                            let args = self.ssh_input.trim().to_string();
+                            let name = args.split_whitespace().find(|w| !w.starts_with('-')).unwrap_or(&args).to_string();
+                            self.hub.update_settings(|st| {
+                                if !st.hosts.iter().any(|h| h.args == args) {
+                                    st.hosts.push(crate::settings::SavedHost { name, args });
+                                }
+                            });
+                            ui.close();
+                        }
+                        if ui.button("Import from ~/.ssh/config").clicked() {
+                            let found = crate::settings::import_ssh_config();
+                            let n = self.hub.settings.lock().unwrap().hosts.len();
+                            self.hub.update_settings(|st| {
+                                for h in found {
+                                    if !st.hosts.iter().any(|x| x.args == h.args) {
+                                        st.hosts.push(h);
+                                    }
+                                }
+                            });
+                            let added = self.hub.settings.lock().unwrap().hosts.len() - n;
+                            self.toast(format!("Imported {added} host(s) from ~/.ssh/config"));
+                            ui.close();
+                        }
+                    });
+                    if let Some(i) = forget {
+                        self.hub.update_settings(|st| {
+                            if i < st.hosts.len() {
+                                st.hosts.remove(i);
+                            }
+                        });
+                    }
+                    if let Some(args) = open_host {
+                        match self.hub.spawn(Some(&args), false) {
+                            Ok(s) => self.select(s.id),
+                            Err(e) => self.error = e.to_string(),
+                        }
+                    }
+                    if secondary_btn(ui, "⚙", false).on_hover_text("Settings").clicked() {
+                        self.show_settings = true;
+                        self.recordings = list_recordings();
                     }
                 });
                 if !self.error.is_empty() {
@@ -443,19 +760,47 @@ impl eframe::App for App {
                 }
                 let mut req = self.hub.require_approval.load(Ordering::SeqCst);
                 if ui.checkbox(&mut req, "Require my approval for AI actions").changed() {
-                    self.hub.require_approval.store(req, Ordering::SeqCst);
+                    self.hub.set_require_approval(req);
+                }
+                let mut manual = self.hub.manual_enter.load(Ordering::SeqCst);
+                ui.label(small("When AI sends a command", ON_VAR));
+                ui.horizontal(|ui| {
+                    let a = ui.selectable_value(&mut manual, false, "Run automatically");
+                    let b = ui.selectable_value(&mut manual, true, "Type only: I press Enter");
+                    if a.changed() || b.changed() || a.clicked() || b.clicked() {
+                        self.hub.set_manual_enter(manual);
+                    }
+                });
+                let pause_label = if paused { "▶  Resume AI access" } else { "⏸  Pause AI" };
+                let pause_resp = if paused { primary_btn(ui, pause_label, true) } else { secondary_btn(ui, pause_label, true) };
+                if pause_resp.on_hover_text("Instantly refuses every AI tool call until resumed").clicked() {
+                    self.hub.paused.store(!paused, Ordering::SeqCst);
+                    self.hub.log(Source::System, "you", 0, if paused { "resumed AI access" } else { "paused AI access" });
+                }
+                if paused {
+                    ui.label(small("AI access is paused: all tool calls are being refused.", TERTIARY));
                 }
 
                 // pending approvals
-                let pending: Vec<(u32, Option<u32>, String)> =
-                    self.hub.pending.lock().unwrap().iter().map(|p| (p.id, p.session, p.what.clone())).collect();
-                for (id, sess, what) in pending {
+                let pending: Vec<(u32, Option<u32>, String, String, Class)> = self
+                    .hub
+                    .pending
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|p| (p.id, p.session, p.agent.clone(), p.what.clone(), p.class.clone()))
+                    .collect();
+                for (id, sess, agent, what, class) in pending {
                     let mut decision = None;
-                    card(ui, TERTIARY, |ui| {
+                    let dangerous = matches!(class, Class::Dangerous(_));
+                    card(ui, if dangerous { ERROR } else { TERTIARY }, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(small("Pending approval", TERTIARY));
+                            ui.label(small(if dangerous { "Dangerous command: approval required" } else { "Pending approval" }, if dangerous { ERROR } else { TERTIARY }));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let who = sess.map(|s| format!("[AI #{s}]")).unwrap_or_else(|| "[AI]".into());
+                                let who = match sess {
+                                    Some(s) => format!("[{} #{s}]", shorten(&agent, 18)),
+                                    None => format!("[{}]", shorten(&agent, 18)),
+                                };
                                 ui.label(mono(who).color(PRIMARY));
                             });
                         });
@@ -468,13 +813,21 @@ impl eframe::App for App {
                                 ui.label(mono(what));
                             });
                         ui.columns(2, |c| {
-                            if primary_btn(&mut c[0], "Approve", true).clicked() {
-                                decision = Some(true);
+                            if primary_btn(&mut c[0], "Allow once", true).clicked() {
+                                decision = Some(Decision::Once);
                             }
                             if secondary_btn(&mut c[1], "Deny", true).clicked() {
-                                decision = Some(false);
+                                decision = Some(Decision::Deny);
                             }
                         });
+                        if !dangerous {
+                            if sess.is_some() && secondary_btn(ui, "Allow for this session", true).clicked() {
+                                decision = Some(Decision::Session);
+                            }
+                            if class == Class::ReadOnly && secondary_btn(ui, "Always allow read-only commands", true).clicked() {
+                                decision = Some(Decision::AlwaysReadOnly);
+                            }
+                        }
                     });
                     if let Some(d) = decision {
                         self.hub.resolve(id, d);
@@ -485,16 +838,20 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("AI activity").strong().size(14.0));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("Export").on_hover_text("Save the full audit log (JSON lines)").clicked() {
+                            self.export_activity();
+                        }
                         ui.label(small(format!("{} events", activity.len()), ON_VAR));
                     });
                 });
                 egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-                    for (src, sess, text, time, st) in &activity {
+                    for (src, agent, sess, text, time, st) in &activity {
                         card(ui, OUTLINE_VAR, |ui| {
                             ui.horizontal(|ui| {
-                                let tag = match src {
-                                    Source::Ai => format!("[AI #{sess}]"),
-                                    Source::System => format!("[sys #{sess}]"),
+                                let tag = match (src, *sess) {
+                                    (Source::Ai, n) => format!("[{} #{n}]", shorten(agent, 16)),
+                                    (Source::System, 0) => "[you]".to_string(),
+                                    (Source::System, n) => format!("[you #{n}]"),
                                 };
                                 ui.label(mono(tag).color(PRIMARY));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| match st {
@@ -515,11 +872,16 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let mut close = None;
+                    let mut pick = None;
+                    let mut commit_rename: Option<(u32, String)> = None;
                     for s in &sessions {
                         let alive = s.alive.load(Ordering::SeqCst);
                         let selected = self.selected == Some(s.id);
+                        let in_other = self.other == Some(s.id);
                         let (fill, stroke, text_col) = if selected {
                             (HIGH, OUTLINE_VAR, ON)
+                        } else if in_other {
+                            (LOW, OUTLINE_VAR, ON)
                         } else {
                             (Color32::TRANSPARENT, Color32::TRANSPARENT, ON_VAR)
                         };
@@ -531,17 +893,36 @@ impl eframe::App for App {
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     dot(ui, if alive { SUCCESS } else { OUTLINE });
-                                    let lbl = ui
-                                        .add(
-                                            egui::Label::new(mono(format!("{} {}", s.id, shorten(&s.name, 26))).color(text_col))
-                                                .sense(Sense::click()),
-                                        )
-                                        .on_hover_text(&s.name);
-                                    if s.shared.load(Ordering::SeqCst) {
-                                        ui.label(small("AI", PRIMARY));
+                                    let renaming_this = self.renaming.as_ref().is_some_and(|(id, _)| *id == s.id);
+                                    if renaming_this {
+                                        let buf = &mut self.renaming.as_mut().unwrap().1;
+                                        let r = ui.add(
+                                            egui::TextEdit::singleline(buf)
+                                                .font(egui::TextStyle::Monospace)
+                                                .desired_width(150.0),
+                                        );
+                                        r.request_focus();
+                                        let esc = ui.input(|i| i.key_pressed(Key::Escape));
+                                        if r.lost_focus() && !esc {
+                                            commit_rename = Some((s.id, buf.clone()));
+                                        } else if esc {
+                                            commit_rename = Some((s.id, String::new()));
+                                        }
+                                    } else {
+                                        let lbl = ui
+                                            .add(
+                                                egui::Label::new(mono(format!("{} {}", s.id, shorten(&s.name(), 26))).color(text_col))
+                                                    .sense(Sense::click()),
+                                            )
+                                            .on_hover_text(format!("{}\nDouble-click to rename", s.name()));
+                                        if lbl.double_clicked() {
+                                            self.renaming = Some((s.id, s.name()));
+                                        } else if lbl.clicked() {
+                                            pick = Some(s.id);
+                                        }
                                     }
-                                    if lbl.clicked() {
-                                        self.selected = Some(s.id);
+                                    if s.shared.load(Ordering::SeqCst) {
+                                        ui.label(small(if s.read_only.load(Ordering::SeqCst) { "AI·ro" } else { "AI" }, PRIMARY));
                                     }
                                     if ui.add(egui::Label::new(small("✕", OUTLINE)).sense(Sense::click())).clicked() {
                                         close = Some(s.id);
@@ -556,25 +937,78 @@ impl eframe::App for App {
                                 ACCENT,
                             );
                         }
-                        if tab.response.interact(Sense::click()).clicked() && close != Some(s.id) {
-                            self.selected = Some(s.id);
+                        if tab.response.interact(Sense::click()).clicked() && close != Some(s.id) && self.renaming.is_none() {
+                            pick = Some(s.id);
                         }
+                    }
+                    if let Some(id) = pick {
+                        self.select(id);
+                    }
+                    if let Some((id, name)) = commit_rename {
+                        if !name.trim().is_empty() {
+                            self.hub.rename(id, &name);
+                        }
+                        self.renaming = None;
                     }
                     if let Some(id) = close {
                         self.hub.remove(id);
+                        if self.selected == Some(id) {
+                            self.selected = None;
+                        }
                     }
                     if let Some(cur) = self.current() {
                         let shared = cur.shared.load(Ordering::SeqCst);
+                        let alive = cur.alive.load(Ordering::SeqCst);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if shared {
                                 if secondary_btn(ui, "Stop sharing", false).clicked() {
                                     cur.shared.store(false, Ordering::SeqCst);
-                                    self.hub.log(Source::System, cur.id, "stopped sharing with AI");
+                                    self.hub.log(Source::System, "you", cur.id, "stopped sharing with AI");
                                 }
-                                pill(ui, PRIMARY, &format!("Shared with AI #{}", cur.id), PRIMARY);
+                                let mut ro = cur.read_only.load(Ordering::SeqCst);
+                                if ui.checkbox(&mut ro, "AI read-only").on_hover_text("AI can read the screen but not type or run commands (except read-only ones)").changed() {
+                                    cur.read_only.store(ro, Ordering::SeqCst);
+                                    self.hub.log(Source::System, "you", cur.id, if ro { "set AI to read-only" } else { "AI may type again" });
+                                }
+                                if cur.ai_waiting.load(Ordering::SeqCst) {
+                                    pill(ui, TERTIARY, "AI waiting for you to stop typing", TERTIARY);
+                                } else {
+                                    pill(ui, PRIMARY, &format!("Shared with AI #{}", cur.id), PRIMARY);
+                                }
                             } else if primary_btn(ui, "Share with AI", false).clicked() {
                                 cur.shared.store(true, Ordering::SeqCst);
-                                self.hub.log(Source::System, cur.id, "shared with AI (agents can now see and control it)");
+                                self.hub.log(Source::System, "you", cur.id, "shared with AI (agents can now see and control it)");
+                            }
+                            let code_btn = secondary_btn(ui, &format!("Code {}  ⧉", cur.code), false)
+                                .on_hover_text("Copy a message you can paste into any AI so it joins exactly this session");
+                            if code_btn.clicked() {
+                                ui.ctx().copy_text(format!(
+                                    "Join my termshare terminal session with join code {} (call the join_session tool with code \"{}\", then use the returned session id).",
+                                    cur.code, cur.code
+                                ));
+                                self.copied = Some(("code", Instant::now()));
+                                self.notice = Some((format!("Copied join message for session {} ({})", cur.id, cur.code), Instant::now()));
+                            }
+                            // split panes
+                            let split_label = if self.other.is_some() { "Unsplit" } else { "Split" };
+                            if secondary_btn(ui, split_label, false).on_hover_text("Show two sessions side by side").clicked() {
+                                if self.other.is_some() {
+                                    self.other = None;
+                                    self.active_second = false;
+                                } else if let Some(o) = sessions.iter().find(|x| x.id != cur.id) {
+                                    self.other = Some(o.id);
+                                } else if let Ok(n) = self.hub.spawn(None, false) {
+                                    self.other = Some(n.id);
+                                }
+                            }
+                            if self.other.is_some() {
+                                let lbl = if self.split_vertical { "▥" } else { "▤" };
+                                if secondary_btn(ui, lbl, false).on_hover_text("Switch side-by-side / stacked").clicked() {
+                                    self.split_vertical = !self.split_vertical;
+                                }
+                            }
+                            if !alive && secondary_btn(ui, "Reconnect", false).clicked() {
+                                self.hub.reconnect(cur.id);
                             }
                         });
                     }
@@ -588,7 +1022,7 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if let Some(s) = &cur {
-                        ui.label(mono(s.name.clone()).color(ON_VAR));
+                        ui.label(mono(s.name()).color(ON_VAR));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let (r, c) = s.parser.lock().unwrap().screen().size();
                             ui.label(mono(format!("{}×{}", c.get(), r.get())).color(ON_VAR));
@@ -610,7 +1044,42 @@ impl eframe::App for App {
                     });
                     return;
                 };
-                self.terminal(ui, &ctx, &s);
+                let other = self.other.and_then(|o| self.hub.get(o));
+                match other {
+                    None => {
+                        self.terminal(ui, &ctx, &s, true);
+                    }
+                    Some(o) => {
+                        let full = ui.available_rect_before_wrap();
+                        let gap = 14.0;
+                        let (ra, rb) = if self.split_vertical {
+                            let w = (full.width() - gap) / 2.0;
+                            (
+                                Rect::from_min_size(full.min, Vec2::new(w, full.height())),
+                                Rect::from_min_size(Pos2::new(full.min.x + w + gap, full.min.y), Vec2::new(w, full.height())),
+                            )
+                        } else {
+                            let h = (full.height() - gap) / 2.0;
+                            (
+                                Rect::from_min_size(full.min, Vec2::new(full.width(), h)),
+                                Rect::from_min_size(Pos2::new(full.min.x, full.min.y + h + gap), Vec2::new(full.width(), h)),
+                            )
+                        };
+                        let (first, second) = if self.active_second { (o.clone(), s.clone()) } else { (s.clone(), o.clone()) };
+                        let mut ua = ui.new_child(egui::UiBuilder::new().max_rect(ra));
+                        let click_a = self.terminal(&mut ua, &ctx, &first, !self.active_second);
+                        let mut ub = ui.new_child(egui::UiBuilder::new().max_rect(rb));
+                        let click_b = self.terminal(&mut ub, &ctx, &second, self.active_second);
+                        let active_rect = if self.active_second { rb } else { ra };
+                        ui.painter().rect_stroke(active_rect.expand(3.0), 4.0, Stroke::new(1.0, ACCENT.linear_multiply(0.6)), egui::StrokeKind::Outside);
+                        if (click_a && self.active_second) || (click_b && !self.active_second) {
+                            std::mem::swap(&mut self.selected, &mut self.other);
+                            self.active_second = !self.active_second;
+                            self.sel = None;
+                        }
+                        ui.allocate_rect(full, Sense::hover());
+                    }
+                }
             });
 
         // --- "Connect AI agent" dialog ---
@@ -710,7 +1179,7 @@ impl eframe::App for App {
                     ui.add_space(8.0);
                     let mut req = self.hub.require_approval.load(Ordering::SeqCst);
                     if ui.checkbox(&mut req, "Require my approval for AI actions").changed() {
-                        self.hub.require_approval.store(req, Ordering::SeqCst);
+                        self.hub.set_require_approval(req);
                     }
                     ui.add_space(4.0);
                     if secondary_btn(ui, "Close", true).clicked() {
@@ -721,11 +1190,200 @@ impl eframe::App for App {
                 self.show_connect = false;
             }
         }
+
+        self.settings_window(&ctx);
+        self.replay_window(&ctx);
     }
 }
 
+fn list_recordings() -> Vec<std::path::PathBuf> {
+    let mut v: Vec<_> = std::fs::read_dir(crate::hub::recordings_dir())
+        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "cast")).collect())
+        .unwrap_or_default();
+    v.sort();
+    v.reverse();
+    v
+}
+
+fn window_frame() -> Frame {
+    Frame::new()
+        .fill(CONT)
+        .stroke(Stroke::new(1.0, OUTLINE_VAR))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(16))
+}
+
 impl App {
-    fn terminal(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, s: &Arc<Session>) {
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
+        let mut open = true;
+        let mut st = self.hub.settings.lock().unwrap().clone();
+        let before = (st.font_size, st.port, st.auto_allow_readonly, st.close_to_tray, st.restore_sessions, st.auto_reconnect, st.record_sessions, st.notifications);
+        let mut replay_pick: Option<std::path::PathBuf> = None;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(460.0)
+            .vscroll(true)
+            .frame(window_frame())
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Terminal").strong());
+                ui.horizontal(|ui| {
+                    ui.label(small("Font size", ON_VAR));
+                    ui.add(egui::Slider::new(&mut st.font_size, 10.0..=26.0).step_by(1.0));
+                });
+                ui.add_space(6.0);
+                ui.label(RichText::new("AI access").strong());
+                let mut manual = self.hub.manual_enter.load(Ordering::SeqCst);
+                ui.horizontal(|ui| {
+                    ui.label(small("AI commands", ON_VAR));
+                    let a = ui.selectable_value(&mut manual, false, "Run automatically");
+                    let b = ui.selectable_value(&mut manual, true, "Type only: I press Enter");
+                    if a.clicked() || b.clicked() {
+                        self.hub.set_manual_enter(manual);
+                    }
+                });
+                let mut req = self.hub.require_approval.load(Ordering::SeqCst);
+                if ui.checkbox(&mut req, "Require my approval for AI actions").changed() {
+                    self.hub.set_require_approval(req);
+                }
+                ui.checkbox(&mut st.auto_allow_readonly, "Skip approval for clearly read-only commands (ls, df, cat…)");
+                ui.label(small("Dangerous commands (rm -rf, dd, shutdown…) always ask, even when approval is off.", ON_VAR));
+                ui.horizontal(|ui| {
+                    ui.label(small("MCP port (restart to apply)", ON_VAR));
+                    ui.add(egui::DragValue::new(&mut st.port).range(1024..=65000));
+                });
+                ui.add_space(6.0);
+                ui.label(RichText::new("MCP connection").strong());
+                let status = self.hub.mcp_status.lock().unwrap().clone();
+                let token = self.token.clone();
+                snippet(ui, "set_url", "Endpoint", &status, &status, &mut self.copied);
+                ui.add_space(4.0);
+                snippet(
+                    ui,
+                    "set_tok",
+                    "Authorization header",
+                    &format!("Authorization: Bearer {}…", &token[..token.len().min(6)]),
+                    &format!("Authorization: Bearer {token}"),
+                    &mut self.copied,
+                );
+                if secondary_btn(ui, "More connection options…", true).clicked() {
+                    self.show_connect = true;
+                }
+                ui.label(small("Each tab also has a join code: paste it into an AI that is already connected so it attaches to exactly that session.", ON_VAR));
+                ui.add_space(6.0);
+                ui.label(RichText::new("App").strong());
+                ui.checkbox(&mut st.close_to_tray, "Closing the window keeps termshare running in the tray");
+                ui.checkbox(&mut st.restore_sessions, "Reopen my sessions when termshare starts");
+                ui.checkbox(&mut st.auto_reconnect, "Reconnect dropped ssh sessions automatically");
+                ui.checkbox(&mut st.notifications, "Show a notification when an approval is waiting");
+                ui.checkbox(&mut st.record_sessions, "Record new sessions (output only) for replay");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if secondary_btn(ui, "Open data folder", false).clicked() {
+                        open_folder(&crate::settings::data_dir());
+                    }
+                    if secondary_btn(ui, "Crash log", false).clicked() {
+                        reveal(&crate::settings::crash_log_path());
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Recordings").strong());
+                    if ui.small_button("Refresh").clicked() {
+                        self.recordings = list_recordings();
+                    }
+                    if ui.small_button("Open folder").clicked() {
+                        open_folder(&crate::hub::recordings_dir());
+                    }
+                });
+                if self.recordings.is_empty() {
+                    ui.label(small("No recordings yet. Turn on recording above, then open a session.", ON_VAR));
+                }
+                egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                    for p in self.recordings.iter().take(40) {
+                        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        if ui.button(mono(name)).clicked() {
+                            replay_pick = Some(p.clone());
+                        }
+                    }
+                });
+            });
+        if let Some(p) = replay_pick {
+            self.replay = Replay::load(&p);
+            if self.replay.is_none() {
+                self.toast("Could not read that recording");
+            }
+        }
+        let after = (st.font_size, st.port, st.auto_allow_readonly, st.close_to_tray, st.restore_sessions, st.auto_reconnect, st.record_sessions, st.notifications);
+        if before != after {
+            self.font = FontId::monospace(st.font_size);
+            self.hub.update_settings(|s| {
+                s.font_size = st.font_size;
+                s.port = st.port;
+                s.auto_allow_readonly = st.auto_allow_readonly;
+                s.close_to_tray = st.close_to_tray;
+                s.restore_sessions = st.restore_sessions;
+                s.auto_reconnect = st.auto_reconnect;
+                s.record_sessions = st.record_sessions;
+                s.notifications = st.notifications;
+            });
+        }
+        if !open {
+            self.show_settings = false;
+        }
+    }
+
+    fn replay_window(&mut self, ctx: &egui::Context) {
+        let Some(r) = self.replay.as_mut() else { return };
+        let (cw, ch) = ctx.fonts_mut(|f| (f.glyph_width(&self.font, 'M'), f.row_height(&self.font)));
+        let mut open = true;
+        egui::Window::new(format!("Replay · {}", r.name))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([720.0, 460.0])
+            .frame(window_frame())
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if secondary_btn(ui, if r.playing { "Pause" } else if r.t >= r.total { "Replay" } else { "Play" }, false).clicked() {
+                        if r.t >= r.total {
+                            r.seek(0.0);
+                        }
+                        r.playing = !r.playing;
+                        r.last = Instant::now();
+                    }
+                    for sp in [1.0, 2.0, 4.0, 8.0] {
+                        ui.selectable_value(&mut r.speed, sp, format!("{sp}×"));
+                    }
+                    let mut t = r.t;
+                    ui.spacing_mut().slider_width = (ui.available_width() - 120.0).max(80.0);
+                    if ui.add(egui::Slider::new(&mut t, 0.0..=r.total.max(0.1)).show_value(false)).changed() {
+                        r.seek(t);
+                        r.last = Instant::now();
+                    }
+                    ui.label(small(format!("{:.0}s / {:.0}s", r.t, r.total), ON_VAR));
+                });
+                ui.add_space(4.0);
+                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                    let size = Vec2::new(r.size.0 as f32 * cw, r.size.1 as f32 * ch);
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let painter = ui.painter_at(rect);
+                    painter.rect_filled(rect, 0.0, LOWEST);
+                    paint_cells(&painter, rect.min, r.parser.screen(), &self.font, cw, ch, None);
+                });
+            });
+        if !open {
+            self.replay = None;
+        }
+    }
+
+    /// Returns true when the pane was clicked (so the caller can give it focus).
+    fn terminal(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, s: &Arc<Session>, active: bool) -> bool {
         let (cw, ch) = ctx.fonts_mut(|f| (f.glyph_width(&self.font, 'M'), f.row_height(&self.font)));
         let avail = ui.available_size();
         let cols = ((avail.x / cw).floor() as u16).max(2);
@@ -733,10 +1391,11 @@ impl App {
         s.resize(cols, rows);
 
         let (rect, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
-        if resp.clicked() {
+        let pane_clicked = resp.clicked() || resp.drag_started();
+        if pane_clicked {
             resp.request_focus();
         }
-        if !ctx.egui_wants_keyboard_input() {
+        if active && !ctx.egui_wants_keyboard_input() {
             resp.request_focus();
         }
         ctx.memory_mut(|m| {
@@ -809,7 +1468,7 @@ impl App {
                 if let Some(o) = out {
                     self.sel = None;
                     *s.scroll.lock().unwrap() = 0;
-                    s.write(o.as_bytes());
+                    s.write_human(o.as_bytes());
                 }
             }
         }
@@ -827,41 +1486,32 @@ impl App {
         let painter = ui.painter_at(rect);
         let mut parser = s.parser.lock().unwrap();
         let scroll = *s.scroll.lock().unwrap();
+        parser.screen_mut().set_scrollback(usize::MAX);
+        let sb_len = parser.screen().scrollback();
         parser.screen_mut().set_scrollback(scroll);
+        let eff_scroll = parser.screen().scrollback();
         let screen = parser.screen();
-        let (srows, scols) = screen.size();
-        let (srows, scols) = (srows.get(), scols.get());
+        let (_, scols) = screen.size();
+        let (srows, scols) = (screen.size().0.get(), scols.get());
         let origin = rect.min;
         let range = self.sel.as_ref().filter(|x| x.a != x.b).map(|x| {
             if x.a <= x.b { (x.a, x.b) } else { (x.b, x.a) }
         });
-        let in_sel = |r: u16, c: u16| range.is_some_and(|(a, b)| (r, c) >= a && (r, c) <= b);
-        for r in 0..srows {
-            for c in 0..scols {
-                let Some(cell) = screen.cell(r, c) else { continue };
-                if cell.is_wide_continuation() {
-                    continue;
-                }
-                let (mut fg, mut bg) = (xterm_color(cell.fgcolor(), DEF_FG), xterm_color(cell.bgcolor(), DEF_BG));
-                if cell.inverse() {
-                    std::mem::swap(&mut fg, &mut bg);
-                }
-                if in_sel(r, c) {
-                    bg = Color32::from_rgb(52, 92, 160);
-                    fg = Color32::WHITE;
-                }
-                let w = if cell.is_wide() { 2.0 } else { 1.0 };
-                let pos = Pos2::new(origin.x + c as f32 * cw, origin.y + r as f32 * ch);
-                if bg != DEF_BG {
-                    painter.rect_filled(Rect::from_min_size(pos, Vec2::new(cw * w, ch)), 0.0, bg);
-                }
-                let txt = cell.contents();
-                if !txt.is_empty() && txt != " " {
-                    painter.text(pos, egui::Align2::LEFT_TOP, txt, self.font.clone(), fg);
-                }
-                if cell.underline() {
-                    let y = pos.y + ch - 1.0;
-                    painter.line_segment([Pos2::new(pos.x, y), Pos2::new(pos.x + cw * w, y)], (1.0, fg));
+        paint_cells(&painter, origin, screen, &self.font, cw, ch, range);
+        // gutter: rows touched by AI commands get an accent bar
+        {
+            let marks = s.marks.lock().unwrap();
+            let base = sb_len.saturating_sub(eff_scroll);
+            let gp = ui.painter();
+            for r in 0..srows {
+                let abs = base + r as usize;
+                if marks.iter().any(|m| abs >= m.start && (abs < m.end || m.end <= m.start && abs == m.start)) {
+                    let y = origin.y + r as f32 * ch;
+                    gp.rect_filled(
+                        Rect::from_min_size(Pos2::new(origin.x - 6.0, y), Vec2::new(3.0, ch)),
+                        1.0,
+                        ACCENT,
+                    );
                 }
             }
         }
@@ -912,6 +1562,7 @@ impl App {
             );
         }
         parser.screen_mut().set_scrollback(0);
+        pane_clicked
     }
 }
 

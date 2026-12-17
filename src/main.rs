@@ -3,15 +3,43 @@
 
 mod hub;
 mod mcp;
+mod notify;
+mod safety;
+mod settings;
+mod tray;
 mod ui;
 
+use std::sync::atomic::Ordering;
+
 fn main() -> eframe::Result {
-    let hub = hub::Hub::new();
+    settings::install_panic_hook();
+    let crashed = settings::take_crash_flag();
+    let cfg = settings::Settings::load();
+    let port: u16 = std::env::var("TERMSHARE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(cfg.port);
+
+    // One window per MCP port: a second launch just brings the first one forward.
+    let mut show_listener = None;
+    if std::env::var("TERMSHARE_MULTI").is_err() {
+        match settings::acquire_instance(settings::lock_port(port)) {
+            settings::Instance::Primary(l) => show_listener = Some(l),
+            settings::Instance::Secondary => return Ok(()),
+        }
+    }
+
+    let hub = hub::Hub::new(cfg);
     if std::env::args().any(|a| a == "--no-approval") {
-        hub.require_approval.store(false, std::sync::atomic::Ordering::SeqCst);
+        hub.require_approval.store(false, Ordering::SeqCst);
+    }
+    if let Some(l) = show_listener {
+        let hub = hub.clone();
+        settings::serve_instance(l, move || {
+            let ctx = hub.repaint.lock().unwrap().clone();
+            if let Some(ctx) = ctx {
+                tray::show_window(&ctx, &hub);
+            }
+        });
     }
     let token = mcp::load_or_create_token();
-    let port: u16 = std::env::var("TERMSHARE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(47821);
 
     {
         let (hub, token) = (hub.clone(), token.clone());
@@ -38,6 +66,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "termshare",
         options,
-        Box::new(move |cc| Ok(Box::new(ui::App::new(cc, hub, token)))),
+        Box::new(move |cc| Ok(Box::new(ui::App::new(cc, hub, token, crashed)))),
     )
 }

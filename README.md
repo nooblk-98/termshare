@@ -30,6 +30,10 @@ Endpoints (HTTP, bearer token in `Authorization`):
 
 The token lives in `%APPDATA%\termshare\token`.
 
+## Agent skill
+
+`skills/termshare/SKILL.md` teaches an AI how to use termshare: connecting, joining a session by its join code, the tools, and the approval modes. Copy the `termshare` folder into `~/.claude/skills/` (Claude Code) or give the file to any agent.
+
 ## Safety
 - Listens on 127.0.0.1 only; bearer token required; browser-origin requests rejected.
 - "Require my approval" (on by default): every AI command/input/connect waits for Allow/Deny in the UI.

@@ -2,21 +2,24 @@
 //! between the human (GUI) and AI agents (MCP). Every session keeps a vt100
 //! screen model plus a raw output log so both sides see the same shell.
 
+use crate::safety::Class;
+use crate::settings::{self, SavedSession, Settings};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
+
+pub const SCROLLBACK: usize = 5000;
+const RAW_CAP: usize = 4 * 1024 * 1024;
 
 fn nz(v: u16) -> std::num::NonZeroU16 {
     std::num::NonZeroU16::new(v.max(1)).unwrap()
 }
 
-pub const SCROLLBACK: usize = 5000;
-const RAW_CAP: usize = 4 * 1024 * 1024;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
     Ai,
     System,
@@ -24,6 +27,7 @@ pub enum Source {
 
 pub struct LogEntry {
     pub source: Source,
+    pub agent: String,
     pub session: u32,
     pub text: String,
     pub time: String,
@@ -56,27 +60,118 @@ impl RawLog {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shell {
+    Posix,
+    PowerShell,
+}
+
+pub const HOOK_NONE: u8 = 0;
+pub const HOOK_INSTALLING: u8 = 1;
+pub const HOOK_READY: u8 = 2;
+pub const HOOK_LEGACY: u8 = 3;
+
+#[derive(Clone, Copy, Debug)]
+pub struct PromptEvent {
+    /// Absolute raw offset where the OSC 133;D marker starts.
+    pub at: u64,
+    pub code: i32,
+}
+
+/// Rows of the terminal (absolute, including scrollback) touched by an AI command.
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct Mark {
+    pub start: usize,
+    pub end: usize,
+    pub agent: String,
+}
+
+struct Io {
+    writer: Box<dyn Write + Send>,
+    master: Box<dyn MasterPty + Send>,
+    child: Box<dyn Child + Send + Sync>,
+}
+
+/// asciicast v2 writer (output only, so typed passwords are never recorded).
+struct Recorder {
+    file: std::fs::File,
+    t0: Instant,
+}
+
+impl Recorder {
+    fn open(id: u32, title: &str, cols: u16, rows: u16) -> Option<Recorder> {
+        let dir = recordings_dir();
+        std::fs::create_dir_all(&dir).ok()?;
+        let safe: String = title.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).take(30).collect();
+        let name = format!("{}-{}-{}.cast", chrono::Local::now().format("%Y%m%d-%H%M%S"), id, safe);
+        let mut file = std::fs::File::create(dir.join(name)).ok()?;
+        let header = serde_json::json!({
+            "version": 2, "width": cols, "height": rows,
+            "timestamp": chrono::Utc::now().timestamp(), "title": title,
+            "env": { "TERM": "xterm-256color" }
+        });
+        writeln!(file, "{header}").ok()?;
+        Some(Recorder { file, t0: Instant::now() })
+    }
+
+    fn output(&mut self, data: &[u8]) {
+        let ev = serde_json::json!([self.t0.elapsed().as_secs_f64(), "o", String::from_utf8_lossy(data)]);
+        let _ = writeln!(self.file, "{ev}");
+    }
+}
+
+pub fn recordings_dir() -> std::path::PathBuf {
+    settings::data_dir().join("recordings")
+}
+
 pub struct Session {
     pub id: u32,
-    pub name: String,
+    /// Random join code the user pastes to an AI so it can attach to exactly this session.
+    pub code: String,
+    pub title: Mutex<String>,
+    pub ssh_args: Option<String>,
+    pub shell: Shell,
     /// Visible to / controllable by AI agents over MCP. Manual sessions start private.
     pub shared: AtomicBool,
+    /// AI may read but not type.
+    pub read_only: AtomicBool,
+    /// User chose "Allow for this session" on an approval.
+    pub auto_allow: AtomicBool,
+    pub ai_waiting: AtomicBool,
+    pub closed: AtomicBool,
+    pub hook: AtomicU8,
     pub parser: Mutex<vt100::Parser>,
     pub raw: Mutex<RawLog>,
     pub alive: AtomicBool,
     pub scroll: Mutex<usize>,
-    writer: Mutex<Box<dyn Write + Send>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
-    child: Mutex<Box<dyn Child + Send + Sync>>,
+    pub marks: Mutex<Vec<Mark>>,
+    events: Mutex<Vec<PromptEvent>>,
+    io: Mutex<Option<Io>>,
     size: Mutex<(u16, u16)>,
+    last_human: Mutex<Instant>,
+    born: Mutex<Instant>,
+    attempts: AtomicU32,
+    recorder: Mutex<Option<Recorder>>,
 }
 
 impl Session {
+    pub fn name(&self) -> String {
+        self.title.lock().unwrap().clone()
+    }
+
+    /// Raw write (AI side and internal use).
     pub fn write(&self, data: &[u8]) {
-        if let Ok(mut w) = self.writer.lock() {
-            let _ = w.write_all(data);
-            let _ = w.flush();
+        if let Some(io) = self.io.lock().unwrap().as_mut() {
+            let _ = io.writer.write_all(data);
+            let _ = io.writer.flush();
         }
+    }
+
+    /// Keystrokes typed by the human: also marks "the human is typing".
+    pub fn write_human(&self, data: &[u8]) {
+        *self.last_human.lock().unwrap() = Instant::now();
+        self.write(data);
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
@@ -85,17 +180,16 @@ impl Session {
             return;
         }
         *size = (cols, rows);
-        let _ = self.master.lock().unwrap().resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        });
+        if let Some(io) = self.io.lock().unwrap().as_ref() {
+            let _ = io.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+        }
         self.parser.lock().unwrap().screen_mut().set_size(nz(rows), nz(cols));
     }
 
     pub fn kill(&self) {
-        let _ = self.child.lock().unwrap().kill();
+        if let Some(io) = self.io.lock().unwrap().as_mut() {
+            let _ = io.child.kill();
+        }
         self.alive.store(false, Ordering::SeqCst);
     }
 
@@ -113,35 +207,88 @@ impl Session {
             if self.alive.load(Ordering::SeqCst) { "alive" } else { "exited" }
         )
     }
+
+    /// Absolute row of the cursor (scrollback length + visible row).
+    pub fn abs_cursor(&self) -> usize {
+        let mut p = self.parser.lock().unwrap();
+        p.screen_mut().set_scrollback(usize::MAX);
+        let len = p.screen().scrollback();
+        p.screen_mut().set_scrollback(0);
+        len + p.screen().cursor_position().0 as usize
+    }
+
+    fn feed_local(&self, text: &str) {
+        self.raw.lock().unwrap().push(text.as_bytes());
+        self.parser.lock().unwrap().process(text.as_bytes());
+    }
+
+    pub fn is_typing(&self) -> bool {
+        self.last_human.lock().unwrap().elapsed() < Duration::from_millis(700)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Once,
+    Session,
+    AlwaysReadOnly,
+    Deny,
 }
 
 pub struct Pending {
     pub id: u32,
     pub session: Option<u32>,
+    pub agent: String,
     pub what: String,
-    tx: Option<oneshot::Sender<bool>>,
+    pub class: Class,
+    tx: Option<oneshot::Sender<Decision>>,
+}
+
+pub struct RunResult {
+    pub output: String,
+    pub code: Option<i32>,
+    pub done: bool,
 }
 
 pub struct Hub {
     sessions: Mutex<Vec<Arc<Session>>>,
     next_id: AtomicU32,
     pub require_approval: AtomicBool,
+    /// Manual mode: AI text is typed but Enter is left to the human.
+    pub manual_enter: AtomicBool,
+    /// Kill switch: while set, every AI tool call is refused.
+    pub paused: AtomicBool,
     pub pending: Mutex<Vec<Pending>>,
     pub activity: Mutex<Vec<LogEntry>>,
     pub repaint: Mutex<Option<eframe::egui::Context>>,
     pub mcp_status: Mutex<String>,
+    pub settings: Mutex<Settings>,
+    /// MCP client sessions: Mcp-Session-Id -> client name.
+    pub clients: Mutex<HashMap<String, String>>,
+    pub show_requested: AtomicBool,
+    pub quit_requested: AtomicBool,
+    pub window_focused: AtomicBool,
+    restoring: AtomicBool,
 }
 
 impl Hub {
-    pub fn new() -> Arc<Hub> {
+    pub fn new(settings: Settings) -> Arc<Hub> {
         Arc::new(Hub {
             sessions: Mutex::new(vec![]),
             next_id: AtomicU32::new(1),
-            require_approval: AtomicBool::new(true),
+            require_approval: AtomicBool::new(settings.require_approval),
+            manual_enter: AtomicBool::new(settings.manual_enter),
+            paused: AtomicBool::new(false),
             pending: Mutex::new(vec![]),
             activity: Mutex::new(vec![]),
             repaint: Mutex::new(None),
             mcp_status: Mutex::new("starting".into()),
+            settings: Mutex::new(settings),
+            clients: Mutex::new(HashMap::new()),
+            show_requested: AtomicBool::new(false),
+            quit_requested: AtomicBool::new(false),
+            window_focused: AtomicBool::new(true),
+            restoring: AtomicBool::new(false),
         })
     }
 
@@ -151,28 +298,50 @@ impl Hub {
         }
     }
 
-    pub fn log(&self, source: Source, session: u32, text: impl Into<String>) -> usize {
+    // ---------- settings ----------
+
+    pub fn update_settings(&self, f: impl FnOnce(&mut Settings)) {
+        let mut s = self.settings.lock().unwrap();
+        f(&mut s);
+        s.save();
+    }
+
+    pub fn set_manual_enter(&self, on: bool) {
+        self.manual_enter.store(on, Ordering::SeqCst);
+        self.update_settings(|s| s.manual_enter = on);
+    }
+
+    pub fn set_require_approval(&self, on: bool) {
+        self.require_approval.store(on, Ordering::SeqCst);
+        self.update_settings(|s| s.require_approval = on);
+    }
+
+    // ---------- activity + audit ----------
+
+    pub fn log(&self, source: Source, agent: &str, session: u32, text: impl Into<String>) -> usize {
+        let text = text.into();
+        let time = chrono::Local::now().format("%H:%M:%S").to_string();
         let idx = {
             let mut a = self.activity.lock().unwrap();
-            a.push(LogEntry {
-                source,
-                session,
-                text: text.into(),
-                time: chrono::Local::now().format("%H:%M:%S").to_string(),
-                status: None,
-            });
+            a.push(LogEntry { source, agent: agent.to_string(), session, text: text.clone(), time, status: None });
             a.len() - 1
         };
+        audit(serde_json::json!({
+            "ts": chrono::Local::now().to_rfc3339(), "id": idx, "who": agent, "session": session, "event": text
+        }));
         self.wake();
         idx
     }
 
     pub fn set_status(&self, idx: usize, status: String) {
         if let Some(e) = self.activity.lock().unwrap().get_mut(idx) {
-            e.status = Some(status);
+            e.status = Some(status.clone());
         }
+        audit(serde_json::json!({ "ts": chrono::Local::now().to_rfc3339(), "id": idx, "result": status }));
         self.wake();
     }
+
+    // ---------- sessions ----------
 
     pub fn sessions(&self) -> Vec<Arc<Session>> {
         self.sessions.lock().unwrap().clone()
@@ -182,31 +351,149 @@ impl Hub {
         self.sessions.lock().unwrap().iter().find(|s| s.id == id).cloned()
     }
 
+    /// Find a session by its join code (case-insensitive, dashes/spaces ignored).
+    pub fn by_code(&self, code: &str) -> Option<Arc<Session>> {
+        let want: String = code.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
+        if want.len() < 4 {
+            return None;
+        }
+        self.sessions.lock().unwrap().iter().find(|s| s.code == want).cloned()
+    }
+
     /// Session lookup for AI agents: only sessions the user has shared.
     pub fn get_shared(&self, id: u32) -> Option<Arc<Session>> {
         self.get(id).filter(|s| s.shared.load(Ordering::SeqCst))
     }
 
+    /// The user closes a tab.
     pub fn remove(&self, id: u32) {
         if let Some(s) = self.get(id) {
+            s.closed.store(true, Ordering::SeqCst);
             s.kill();
         }
         self.sessions.lock().unwrap().retain(|s| s.id != id);
+        self.persist();
+    }
+
+    pub fn rename(&self, id: u32, title: &str) {
+        if let Some(s) = self.get(id) {
+            let t = title.trim();
+            if !t.is_empty() {
+                *s.title.lock().unwrap() = t.chars().take(60).collect();
+            }
+        }
+        self.persist();
+    }
+
+    /// Remember open sessions so they can be restored on the next start.
+    pub fn persist(&self) {
+        if self.restoring.load(Ordering::SeqCst) {
+            return;
+        }
+        let list: Vec<SavedSession> = self
+            .sessions()
+            .iter()
+            .filter(|s| !s.closed.load(Ordering::SeqCst))
+            .map(|s| SavedSession { args: s.ssh_args.clone(), title: Some(s.name()) })
+            .collect();
+        self.update_settings(|st| st.last_sessions = list);
+    }
+
+    /// Re-open the sessions of the previous run (always private until shared again).
+    pub fn restore(self: &Arc<Self>) {
+        let list = self.settings.lock().unwrap().last_sessions.clone();
+        self.restoring.store(true, Ordering::SeqCst);
+        for s in list {
+            let _ = self.spawn_titled(s.args.as_deref(), s.title, false);
+        }
+        self.restoring.store(false, Ordering::SeqCst);
+        self.persist();
     }
 
     /// `ssh_args` is passed to the system ssh client (e.g. "user@host -p 2222").
     /// `None` starts a local shell.
     pub fn spawn(self: &Arc<Self>, ssh_args: Option<&str>, shared: bool) -> anyhow::Result<Arc<Session>> {
-        let (cols, rows) = (120u16, 32u16);
-        let pair = native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
+        self.spawn_titled(ssh_args, None, shared)
+    }
 
-        let (name, mut cmd) = match ssh_args {
+    pub fn spawn_titled(
+        self: &Arc<Self>,
+        ssh_args: Option<&str>,
+        title: Option<String>,
+        shared: bool,
+    ) -> anyhow::Result<Arc<Session>> {
+        let (cols, rows) = (120u16, 32u16);
+        let ssh_args = ssh_args.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
+        let override_shell = std::env::var("TERMSHARE_SHELL").ok();
+        let shell = if ssh_args.is_none() && override_shell.is_none() && cfg!(windows) {
+            Shell::PowerShell
+        } else {
+            Shell::Posix
+        };
+        let default_title = match (&ssh_args, &override_shell) {
+            (Some(a), _) => a.clone(),
+            (None, Some(sh)) => format!(
+                "local · {}",
+                std::path::Path::new(sh).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| sh.clone())
+            ),
+            (None, None) if cfg!(windows) => "PowerShell".to_string(),
+            _ => "local shell".to_string(),
+        };
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now);
+        let session = Arc::new(Session {
+            id,
+            code: new_code(),
+            title: Mutex::new(title.unwrap_or(default_title)),
+            ssh_args,
+            shell,
+            shared: AtomicBool::new(shared),
+            read_only: AtomicBool::new(false),
+            auto_allow: AtomicBool::new(false),
+            ai_waiting: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            hook: AtomicU8::new(HOOK_NONE),
+            parser: Mutex::new(vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK)),
+            raw: Mutex::new(RawLog::default()),
+            alive: AtomicBool::new(false),
+            scroll: Mutex::new(0),
+            marks: Mutex::new(vec![]),
+            events: Mutex::new(vec![]),
+            io: Mutex::new(None),
+            size: Mutex::new((cols, rows)),
+            last_human: Mutex::new(long_ago),
+            born: Mutex::new(Instant::now()),
+            attempts: AtomicU32::new(0),
+            recorder: Mutex::new(None),
+        });
+        self.attach(&session)?;
+        self.sessions.lock().unwrap().push(session.clone());
+        self.persist();
+        Ok(session)
+    }
+
+    /// Manual "Reconnect" for a session whose process ended.
+    pub fn reconnect(self: &Arc<Self>, id: u32) {
+        if let Some(s) = self.get(id) {
+            if !s.alive.load(Ordering::SeqCst) {
+                s.attempts.store(0, Ordering::SeqCst);
+                s.feed_local("\r\n\x1b[2m[termshare] reconnecting…\x1b[0m\r\n");
+                if let Err(e) = self.attach(&s) {
+                    s.feed_local(&format!("\x1b[31m[termshare] reconnect failed: {e}\x1b[0m\r\n"));
+                }
+                self.wake();
+            }
+        }
+    }
+
+    fn build_cmd(ssh_args: &Option<String>) -> CommandBuilder {
+        let mut cmd = match ssh_args {
             Some(args) => {
                 let mut c = CommandBuilder::new("ssh");
                 for a in args.split_whitespace() {
                     c.arg(a);
                 }
-                (args.trim().to_string(), c)
+                c
             }
             None => {
                 if let Ok(sh) = std::env::var("TERMSHARE_SHELL") {
@@ -217,54 +504,71 @@ impl Hub {
                             c.arg(a);
                         }
                     }
-                    let stem = std::path::Path::new(&sh)
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| sh.clone());
-                    (format!("local · {stem}"), c)
+                    c
                 } else if cfg!(windows) {
                     let mut c = CommandBuilder::new("powershell.exe");
                     c.arg("-NoLogo");
-                    ("PowerShell".to_string(), c)
+                    c
                 } else {
-                    let sh = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-                    ("local shell".to_string(), CommandBuilder::new(sh))
+                    CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()))
                 }
             }
         };
         cmd.env("TERM", "xterm-256color");
+        cmd
+    }
 
-        let child = pair.slave.spawn_command(cmd)?;
+    /// Start (or restart) the process behind a session and its reader thread.
+    fn attach(self: &Arc<Self>, s: &Arc<Session>) -> anyhow::Result<()> {
+        let (cols, rows) = *s.size.lock().unwrap();
+        let pair = native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
+        let child = pair.slave.spawn_command(Self::build_cmd(&s.ssh_args))?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
-
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        let session = Arc::new(Session {
-            id,
-            name,
-            shared: AtomicBool::new(shared),
-            parser: Mutex::new(vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK)),
-            raw: Mutex::new(RawLog::default()),
-            alive: AtomicBool::new(true),
-            scroll: Mutex::new(0),
-            writer: Mutex::new(writer),
-            master: Mutex::new(pair.master),
-            child: Mutex::new(child),
-            size: Mutex::new((cols, rows)),
-        });
-        self.sessions.lock().unwrap().push(session.clone());
+        *s.io.lock().unwrap() = Some(Io { writer, master: pair.master, child });
+        s.alive.store(true, Ordering::SeqCst);
+        *s.born.lock().unwrap() = Instant::now();
+        s.hook.store(HOOK_NONE, Ordering::SeqCst);
+        s.events.lock().unwrap().clear();
+        let record = self.settings.lock().unwrap().record_sessions;
+        *s.recorder.lock().unwrap() = if record { Recorder::open(s.id, &s.name(), cols, rows) } else { None };
 
         let hub = self.clone();
-        let s = session.clone();
+        let s = s.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
+            let mut carry: Vec<u8> = Vec::new();
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let data = &buf[..n];
-                        s.raw.lock().unwrap().push(data);
+                        let before = {
+                            let mut raw = s.raw.lock().unwrap();
+                            let t = raw.total();
+                            raw.push(data);
+                            t
+                        };
+                        if let Some(r) = s.recorder.lock().unwrap().as_mut() {
+                            r.output(data);
+                        }
+                        // prompt-completion markers (OSC 133;D) may straddle reads
+                        let mut joined = carry.clone();
+                        joined.extend_from_slice(data);
+                        let base = before.saturating_sub(carry.len() as u64);
+                        for (start, end, code) in scan_prompt_events(&joined) {
+                            if end > carry.len() {
+                                let mut ev = s.events.lock().unwrap();
+                                ev.push(PromptEvent { at: base + start as u64, code });
+                                if ev.len() > 64 {
+                                    ev.remove(0);
+                                }
+                            }
+                        }
+                        let keep = joined.len().min(24);
+                        carry = joined[joined.len() - keep..].to_vec();
+
                         let mut p = s.parser.lock().unwrap();
                         p.process(data);
                         // ConPTY asks for the cursor position and waits for an answer.
@@ -278,75 +582,252 @@ impl Hub {
                 }
             }
             s.alive.store(false, Ordering::SeqCst);
+            hub.on_exit(&s);
             hub.wake();
         });
-        Ok(session)
+        Ok(())
     }
 
-    // ---------- AI-side operations ----------
+    fn on_exit(self: &Arc<Self>, s: &Arc<Session>) {
+        if s.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let lived = s.born.lock().unwrap().elapsed();
+        if lived > Duration::from_secs(60) {
+            s.attempts.store(0, Ordering::SeqCst);
+        }
+        let auto = self.settings.lock().unwrap().auto_reconnect
+            && s.ssh_args.is_some()
+            && lived > Duration::from_secs(10)
+            && s.attempts.load(Ordering::SeqCst) < 3;
+        if auto {
+            let n = s.attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            let wait = [2u64, 5, 10][(n as usize - 1).min(2)];
+            s.feed_local(&format!(
+                "\r\n\x1b[33m[termshare] connection lost; reconnecting in {wait}s (attempt {n}/3)…\x1b[0m\r\n"
+            ));
+            let (hub, s) = (self.clone(), s.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(wait));
+                if !s.closed.load(Ordering::SeqCst) && !s.alive.load(Ordering::SeqCst) {
+                    if let Err(e) = hub.attach(&s) {
+                        s.feed_local(&format!("\x1b[31m[termshare] reconnect failed: {e}\x1b[0m\r\n"));
+                    }
+                    hub.wake();
+                }
+            });
+        } else {
+            s.feed_local("\r\n\x1b[2m[termshare] session ended\x1b[0m\r\n");
+        }
+    }
 
-    /// Ask the human to approve an AI action (no-op when approval is off).
-    pub async fn approve(&self, session: Option<u32>, what: String) -> bool {
-        if !self.require_approval.load(Ordering::SeqCst) {
-            return true;
+    // ---------- approvals ----------
+
+    /// Ask the human to approve an AI action. Dangerous commands always ask.
+    pub async fn approve(&self, session: Option<u32>, agent: &str, what: String, class: Class) -> bool {
+        if self.paused.load(Ordering::SeqCst) {
+            return false;
+        }
+        let dangerous = matches!(class, Class::Dangerous(_));
+        if !dangerous {
+            if !self.require_approval.load(Ordering::SeqCst) {
+                return true;
+            }
+            if session.and_then(|id| self.get(id)).is_some_and(|s| s.auto_allow.load(Ordering::SeqCst)) {
+                return true;
+            }
+            if class == Class::ReadOnly && self.settings.lock().unwrap().auto_allow_readonly {
+                return true;
+            }
         }
         let (tx, rx) = oneshot::channel();
         let id = {
             let mut p = self.pending.lock().unwrap();
             let id = p.iter().map(|x| x.id).max().unwrap_or(0) + 1;
-            p.push(Pending { id, session, what, tx: Some(tx) });
+            p.push(Pending { id, session, agent: agent.to_string(), what: what.clone(), class, tx: Some(tx) });
             id
         };
         self.wake();
-        let ok = matches!(tokio::time::timeout(Duration::from_secs(180), rx).await, Ok(Ok(true)));
+        if self.settings.lock().unwrap().notifications && !self.window_focused.load(Ordering::SeqCst) {
+            crate::notify::approval_needed(agent, &what);
+        }
+        let decision = match tokio::time::timeout(Duration::from_secs(180), rx).await {
+            Ok(Ok(d)) => d,
+            _ => Decision::Deny,
+        };
         self.pending.lock().unwrap().retain(|p| p.id != id);
+        match decision {
+            Decision::Session if !dangerous => {
+                if let Some(s) = session.and_then(|i| self.get(i)) {
+                    s.auto_allow.store(true, Ordering::SeqCst);
+                }
+            }
+            Decision::AlwaysReadOnly => self.update_settings(|s| s.auto_allow_readonly = true),
+            _ => {}
+        }
+        self.wake();
+        decision != Decision::Deny
+    }
+
+    pub fn resolve(&self, id: u32, d: Decision) {
+        let tx = self.pending.lock().unwrap().iter_mut().find(|p| p.id == id).and_then(|p| p.tx.take());
+        if let Some(tx) = tx {
+            let _ = tx.send(d);
+        }
+    }
+
+    // ---------- AI-side operations ----------
+
+    /// Wait (briefly) while the human is typing so the two inputs don't interleave.
+    pub async fn wait_idle(&self, s: &Session) {
+        let mut waited = 0;
+        while s.is_typing() && waited < 10_000 {
+            s.ai_waiting.store(true, Ordering::SeqCst);
+            self.wake();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            waited += 100;
+        }
+        if s.ai_waiting.swap(false, Ordering::SeqCst) {
+            self.wake();
+        }
+    }
+
+    /// Type text one character at a time so the human watches the AI type (capped at ~2.5 s).
+    pub async fn type_live(&self, s: &Session, text: &str) {
+        let n = text.chars().count().max(1) as u64;
+        let delay = (2500 / n).clamp(2, 28);
+        let mut buf = [0u8; 4];
+        for ch in text.chars() {
+            s.write(ch.encode_utf8(&mut buf).as_bytes());
+            if ch != '\r' && ch != '\n' {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+        }
+    }
+
+    pub async fn send_input(&self, s: &Arc<Session>, agent: &str, text: &str) {
+        self.wait_idle(s).await;
+        let text = if self.manual_enter.load(Ordering::SeqCst) { text.trim_end_matches(['\r', '\n']) } else { text };
+        self.log(Source::Ai, agent, s.id, format!("input: {}", text.escape_debug()));
+        self.type_live(s, text).await;
+    }
+
+    /// Install the invisible prompt hook (OSC 133) once per session. Returns whether it is active.
+    pub async fn ensure_hook(&self, s: &Arc<Session>) -> bool {
+        let t0 = Instant::now();
+        loop {
+            match s.hook.load(Ordering::SeqCst) {
+                HOOK_READY => return true,
+                HOOK_LEGACY => return false,
+                HOOK_INSTALLING if t0.elapsed() < Duration::from_secs(8) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                HOOK_INSTALLING => return false,
+                _ => {
+                    if s
+                        .hook
+                        .compare_exchange(HOOK_NONE, HOOK_INSTALLING, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        self.wait_idle(s).await;
+        let start = s.raw.lock().unwrap().total();
+        s.write(format!("{}\r", init_line(s.shell)).as_bytes());
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut ok = false;
+        while Instant::now() < deadline {
+            if s.events.lock().unwrap().iter().any(|e| e.at >= start) {
+                ok = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if ok {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            hide_init(&mut s.parser.lock().unwrap());
+            s.hook.store(HOOK_READY, Ordering::SeqCst);
+        } else {
+            s.hook.store(HOOK_LEGACY, Ordering::SeqCst);
+        }
         self.wake();
         ok
     }
 
-    pub fn resolve(&self, id: u32, allow: bool) {
-        let tx = self
-            .pending
-            .lock()
-            .unwrap()
-            .iter_mut()
-            .find(|p| p.id == id)
-            .and_then(|p| p.tx.take());
-        if let Some(tx) = tx {
-            let _ = tx.send(allow);
-        }
-    }
-
-    pub fn send_input(&self, s: &Session, text: &str) {
-        self.log(Source::Ai, s.id, format!("input: {}", text.escape_debug()));
-        s.write(text.as_bytes());
-    }
-
-    /// Run a command in the shared shell and wait for it to finish. Assumes a
-    /// POSIX shell on the other side (the marker uses printf and `$?`).
-    pub async fn run_command(&self, s: &Arc<Session>, cmd: &str, timeout: Duration) -> (String, Option<i32>, bool) {
-        let log_idx = self.log(Source::Ai, s.id, format!("$ {cmd}"));
-        let tag = format!("{:08x}", rand::random::<u32>());
+    /// Run a command in the shared shell and wait for it to finish.
+    pub async fn run_command(&self, s: &Arc<Session>, agent: &str, cmd: &str, timeout: Duration) -> RunResult {
+        let log_idx = self.log(Source::Ai, agent, s.id, format!("$ {cmd}"));
+        self.wait_idle(s).await;
+        let hooked = self.ensure_hook(s).await;
+        let mark_start = s.abs_cursor();
         let start = s.raw.lock().unwrap().total();
-        s.write(format!("{cmd}\r").as_bytes());
-        s.write(format!(" printf '\\n__TS_END_%s_%d__\\n' {tag} $?\r").as_bytes());
-
-        let needle = format!("__TS_END_{tag}_");
+        let manual = self.manual_enter.load(Ordering::SeqCst);
+        let timeout = if manual { timeout.max(Duration::from_secs(180)) } else { timeout };
         let deadline = Instant::now() + timeout;
-        loop {
-            let (bytes, _) = s.raw.lock().unwrap().since(start);
-            let text = clean(&bytes);
-            if let Some(pos) = find_marker(&text, &needle) {
-                let (before, code) = pos;
-                self.set_status(log_idx, format!("exit {}", code.map(|c| c.to_string()).unwrap_or("?".into())));
-                return (trim_echo(&before, &tag, cmd), code, true);
+
+        let result = if manual && !hooked {
+            self.type_live(s, cmd.trim_end_matches(['\r', '\n'])).await;
+            RunResult { output: "Typed into the terminal; the user must press Enter. No exit code is available in this shell.".into(), code: None, done: false }
+        } else if hooked {
+            if manual {
+                self.set_status(log_idx, "waiting for you to press Enter".into());
+                self.type_live(s, cmd.trim_end_matches(['\r', '\n'])).await;
+            } else {
+                self.type_live(s, &format!("{cmd}\r")).await;
             }
-            if Instant::now() > deadline || !s.alive.load(Ordering::SeqCst) {
-                self.set_status(log_idx, "timed out".into());
-                return (trim_echo(&text, &tag, cmd), None, false);
+            loop {
+                let ev = s.events.lock().unwrap().iter().find(|e| e.at >= start).copied();
+                if let Some(ev) = ev {
+                    let (bytes, _) = s.raw.lock().unwrap().since(start);
+                    let upto = (ev.at - start) as usize;
+                    let text = clean(&bytes[..upto.min(bytes.len())]);
+                    break RunResult { output: trim_echo(&text, "", cmd), code: Some(ev.code), done: true };
+                }
+                if Instant::now() > deadline || !s.alive.load(Ordering::SeqCst) {
+                    let (bytes, _) = s.raw.lock().unwrap().since(start);
+                    break RunResult { output: trim_echo(&clean(&bytes), "", cmd), code: None, done: false };
+                }
+                tokio::time::sleep(Duration::from_millis(60)).await;
             }
-            tokio::time::sleep(Duration::from_millis(80)).await;
+        } else {
+            // Legacy path: type a printf marker after the command (POSIX shells only).
+            let tag = format!("{:08x}", rand::random::<u32>());
+            self.type_live(s, &format!("{cmd}\r")).await;
+            s.write(format!(" printf '\\n__TS_END_%s_%d__\\n' {tag} $?\r").as_bytes());
+            let needle = format!("__TS_END_{tag}_");
+            loop {
+                let (bytes, _) = s.raw.lock().unwrap().since(start);
+                let text = clean(&bytes);
+                if let Some((before, code)) = find_marker(&text, &needle) {
+                    break RunResult { output: trim_echo(&before, &tag, cmd), code, done: true };
+                }
+                if Instant::now() > deadline || !s.alive.load(Ordering::SeqCst) {
+                    break RunResult { output: trim_echo(&text, &tag, cmd), code: None, done: false };
+                }
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+        };
+
+        let mark_end = s.abs_cursor();
+        {
+            let mut marks = s.marks.lock().unwrap();
+            marks.push(Mark { start: mark_start, end: mark_end.max(mark_start), agent: agent.to_string() });
+            if marks.len() > 200 {
+                marks.remove(0);
+            }
         }
+        self.set_status(
+            log_idx,
+            if result.done {
+                format!("exit {}", result.code.map(|c| c.to_string()).unwrap_or_else(|| "?".into()))
+            } else {
+                "timed out".into()
+            },
+        );
+        result
     }
 
     /// Poll until `pattern` shows up in output produced after now.
@@ -363,6 +844,94 @@ impl Hub {
                 return (false, text);
             }
             tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+    }
+}
+
+// ---------- helpers ----------
+
+/// 6 characters from an alphabet without look-alikes (no 0/O/1/I).
+fn new_code() -> String {
+    const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    (0..6).map(|_| A[(rand::random::<u32>() as usize) % A.len()] as char).collect()
+}
+
+fn audit(v: serde_json::Value) {
+    let path = settings::data_dir().join("audit.jsonl");
+    if std::fs::metadata(&path).map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false) {
+        let _ = std::fs::rename(&path, settings::data_dir().join("audit.1.jsonl"));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{v}");
+    }
+}
+
+pub fn audit_path() -> std::path::PathBuf {
+    settings::data_dir().join("audit.jsonl")
+}
+
+/// One-line, history-free command that makes the shell emit `OSC 133;D;<exit>` before each prompt.
+fn init_line(shell: Shell) -> String {
+    match shell {
+        Shell::Posix => concat!(
+            " : __ts_init; ",
+            "[ -n \"$BASH_VERSION\" ] && { __ts_pc() { local e=$?; printf '\\033]133;D;%s\\007' \"$e\"; return $e; }; ",
+            "PROMPT_COMMAND=\"__ts_pc${PROMPT_COMMAND:+;$PROMPT_COMMAND}\"; }; ",
+            "[ -n \"$ZSH_VERSION\" ] && { __ts_pc() { local e=$?; printf '\\033]133;D;%s\\007' \"$e\"; }; precmd_functions+=(__ts_pc); }; ",
+            "true"
+        )
+        .to_string(),
+        Shell::PowerShell => concat!(
+            "$__ts_init=1; function global:prompt { $ok=$?; ",
+            "$c= if ($ok) {0} elseif ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) {$LASTEXITCODE} else {1}; ",
+            "[Console]::Out.Write([string][char]27 + ']133;D;' + $c + [char]7); ",
+            "'PS ' + $executionContext.SessionState.Path.CurrentLocation + '> ' }"
+        )
+        .to_string(),
+    }
+}
+
+/// Find `ESC ] 133 ; D ; <code> (BEL | ESC \)`; returns (start, end, code).
+fn scan_prompt_events(buf: &[u8]) -> Vec<(usize, usize, i32)> {
+    const PAT: &[u8] = b"\x1b]133;D;";
+    let mut out = vec![];
+    let mut i = 0;
+    while i + PAT.len() < buf.len() {
+        if &buf[i..i + PAT.len()] == PAT {
+            let mut j = i + PAT.len();
+            let ds = j;
+            while j < buf.len() && (buf[j].is_ascii_digit() || (j == ds && buf[j] == b'-')) {
+                j += 1;
+            }
+            let code = std::str::from_utf8(&buf[ds..j]).ok().and_then(|t| t.parse::<i32>().ok()).unwrap_or(0);
+            if j < buf.len() && buf[j] == 0x07 {
+                out.push((i, j + 1, code));
+                i = j + 1;
+                continue;
+            }
+            if j + 1 < buf.len() && buf[j] == 0x1b && buf[j + 1] == b'\\' {
+                out.push((i, j + 2, code));
+                i = j + 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Remove the echoed init line from the local screen model (the remote shell is
+/// unaffected: it only uses relative cursor movement at a prompt).
+pub fn hide_init(p: &mut vt100::Parser) {
+    let (r1, c1) = p.screen().cursor_position();
+    let cols = p.screen().size().1.get();
+    let rows: Vec<String> = p.screen().rows(0, cols).collect();
+    let first = (0..=r1 as usize).rev().find(|&i| rows.get(i).is_some_and(|t| t.contains("__ts_init")));
+    if let Some(first) = first {
+        let n = r1 as usize - first;
+        if n > 0 {
+            let seq = format!("\x1b[{};1H\x1b[{}M\x1b[{};{}H", first + 1, n, r1 as usize - n + 1, c1 + 1);
+            p.process(seq.as_bytes());
         }
     }
 }
@@ -390,14 +959,14 @@ fn find_marker(text: &str, needle: &str) -> Option<(String, Option<i32>)> {
 }
 
 /// Remove the terminal echo of our own input: the first line (the command as typed)
-/// and the printf marker line (which may carry a prompt prefix).
+/// and, in legacy mode, the printf marker line (which may carry a prompt prefix).
 fn trim_echo(text: &str, tag: &str, cmd: &str) -> String {
     let first_cmd_line = cmd.lines().next().unwrap_or("").trim();
     let mut dropped_cmd = first_cmd_line.is_empty();
     let kept: Vec<&str> = text
         .lines()
         .filter(|l| {
-            if l.contains(tag) && l.contains("%d__") {
+            if !tag.is_empty() && l.contains(tag) && l.contains("%d__") {
                 return false;
             }
             if !dropped_cmd && l.contains(first_cmd_line) {
@@ -427,6 +996,7 @@ mod tests {
     fn trim_echo_drops_command_and_marker_lines() {
         let text = "bash$ echo hi\nhi\nbash$  printf '\\n__TS_END_%s_%d__\\n' abc $?\n";
         assert_eq!(trim_echo(text, "abc", "echo hi"), "hi");
+        assert_eq!(trim_echo("bash$ ls\na\nb\n", "", "ls"), "a\nb");
     }
 
     #[test]
@@ -437,5 +1007,25 @@ mod tests {
         let (d, next) = r.since(6);
         assert_eq!(d, b"world");
         assert_eq!(next, 11);
+    }
+
+    #[test]
+    fn prompt_events_bel_and_st_terminators() {
+        let ev = scan_prompt_events(b"out\x1b]133;D;3\x07$ \x1b]133;D;0\x1b\\x");
+        assert_eq!(ev.len(), 2);
+        assert_eq!((ev[0].0, ev[0].2), (3, 3));
+        assert_eq!(ev[1].2, 0);
+        assert!(scan_prompt_events(b"\x1b]133;D;").is_empty());
+    }
+
+    #[test]
+    fn hide_init_removes_the_echoed_line_and_keeps_the_prompt() {
+        let mut p = vt100::Parser::new(nz(8), nz(60), 100);
+        p.process(b"bash$ echo old\r\nold\r\nbash$  : __ts_init; long hook text\r\nbash$ ");
+        hide_init(&mut p);
+        let text = p.screen().contents();
+        assert!(!text.contains("__ts_init"), "{text}");
+        assert!(text.contains("echo old") && text.trim_end().ends_with("bash$"), "{text}");
+        assert_eq!(p.screen().cursor_position().0, 2);
     }
 }

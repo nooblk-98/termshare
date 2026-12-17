@@ -2,6 +2,7 @@
 //! Protected by a bearer token and an Origin check.
 
 use crate::hub::{Hub, Source, clean};
+use crate::safety::{self, Class};
 use axum::{
     Router,
     extract::{Path, State},
@@ -11,6 +12,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 #[derive(Clone)]
@@ -20,10 +22,7 @@ struct AppState {
 }
 
 pub fn token_path() -> std::path::PathBuf {
-    let base = std::env::var("APPDATA")
-        .or_else(|_| std::env::var("HOME").map(|h| format!("{h}/.config")))
-        .unwrap_or_else(|_| ".".into());
-    std::path::PathBuf::from(base).join("termshare").join("token")
+    crate::settings::data_dir().join("token")
 }
 
 pub fn load_or_create_token() -> String {
@@ -42,23 +41,27 @@ pub fn load_or_create_token() -> String {
     t
 }
 
+/// Bind `port`, or the next free one (up to 20 higher) when it is taken.
 pub async fn serve(hub: Arc<Hub>, token: String, port: u16) {
     let state = AppState { hub: hub.clone(), token };
     let app = Router::new()
         .route("/mcp", post(handle_all).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
         .route("/mcp/session/{id}", post(handle_bound).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
         .with_state(state);
-    match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
-        Ok(listener) => {
-            *hub.mcp_status.lock().unwrap() = format!("http://127.0.0.1:{port}/mcp");
-            hub.wake();
-            let _ = axum::serve(listener, app).await;
-        }
-        Err(e) => {
-            *hub.mcp_status.lock().unwrap() = format!("FAILED to bind port {port}: {e}");
-            hub.wake();
+    let mut last_err = String::new();
+    for p in port..=port.saturating_add(20) {
+        match tokio::net::TcpListener::bind(("127.0.0.1", p)).await {
+            Ok(listener) => {
+                *hub.mcp_status.lock().unwrap() = format!("http://127.0.0.1:{p}/mcp");
+                hub.wake();
+                let _ = axum::serve(listener, app).await;
+                return;
+            }
+            Err(e) => last_err = e.to_string(),
         }
     }
+    *hub.mcp_status.lock().unwrap() = format!("FAILED to bind ports {port}-{}: {last_err}", port.saturating_add(20));
+    hub.wake();
 }
 
 async fn handle_all(State(st): State<AppState>, headers: HeaderMap, body: String) -> Response {
@@ -89,6 +92,20 @@ async fn handle(st: AppState, headers: HeaderMap, body: String, bound: Option<u3
         return StatusCode::ACCEPTED.into_response(); // notification
     };
     let method = req["method"].as_str().unwrap_or("");
+    let mut new_sid: Option<String> = None;
+    if method == "initialize" {
+        let name = req["params"]["clientInfo"]["name"].as_str().unwrap_or("AI agent");
+        let ver = req["params"]["clientInfo"]["version"].as_str().unwrap_or("");
+        let label: String = if ver.is_empty() { name.to_string() } else { format!("{name} {ver}") };
+        let sid = format!("{:016x}", rand::random::<u64>());
+        st.hub.clients.lock().unwrap().insert(sid.clone(), label.chars().take(40).collect());
+        new_sid = Some(sid);
+    }
+    let agent = headers
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|sid| st.hub.clients.lock().unwrap().get(sid).cloned())
+        .unwrap_or_else(|| "AI agent".to_string());
     let result = match method {
         "initialize" => Ok(json!({
             "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2025-03-26"),
@@ -98,21 +115,29 @@ async fn handle(st: AppState, headers: HeaderMap, body: String, bound: Option<u3
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools(bound) })),
-        "tools/call" => Ok(call_tool(&st.hub, &req["params"], bound).await),
+        "tools/call" => Ok(call_tool(&st.hub, &req["params"], bound, &agent).await),
         _ => Err(json!({ "code": -32601, "message": "method not found" })),
     };
     let body = match result {
         Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
         Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": e }),
     };
-    ([("content-type", "application/json")], body.to_string()).into_response()
+    let mut resp = ([("content-type", "application/json")], body.to_string()).into_response();
+    if let Some(sid) = new_sid {
+        if let Ok(v) = sid.parse() {
+            resp.headers_mut().insert("mcp-session-id", v);
+        }
+    }
+    resp
 }
 
 fn tools(bound: Option<u32>) -> Value {
-    let sid = json!({ "type": "integer", "description": "Session id from list_sessions" });
+    let sid = json!({ "type": ["integer", "string"], "description": "Session id, or the join code the user gave you" });
     let mut list = json!([
         { "name": "list_sessions", "description": "List open terminal sessions shared with the user.",
           "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "join_session", "description": "Attach to the terminal session whose join code the user gave you (shown on its tab in termshare, e.g. K7QX2M). Returns the session id; this also shares that session with you. Use this first when the user pastes a code.",
+          "inputSchema": { "type": "object", "required": ["code"], "properties": { "code": { "type": "string" } } } },
         { "name": "connect", "description": "Open a new session. ssh_args are passed to ssh (e.g. \"user@host -p 22\"); omit for a local shell. The user may need to approve and type passwords themselves.",
           "inputSchema": { "type": "object", "properties": { "ssh_args": { "type": "string" } } } },
         { "name": "run_command", "description": "Run a command in the shared shell and wait for it to finish. Returns output and exit code. Assumes a POSIX shell (bash/sh) on the remote.",
@@ -134,7 +159,7 @@ fn tools(bound: Option<u32>) -> Value {
     if let Some(b) = bound {
         // Session-bound endpoint: `session` is optional (defaults to the bound one); no new connections.
         let arr = list.as_array_mut().unwrap();
-        arr.retain(|t| t["name"] != "connect");
+        arr.retain(|t| t["name"] != "connect" && t["name"] != "join_session");
         for t in arr.iter_mut() {
             if let Some(req) = t["inputSchema"]["required"].as_array_mut() {
                 req.retain(|r| r != "session");
@@ -152,24 +177,57 @@ fn text(t: impl Into<String>, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": t.into() }], "isError": is_error })
 }
 
-async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>) -> Value {
+async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &str) -> Value {
     let name = params["name"].as_str().unwrap_or("");
     let args = &params["arguments"];
-    let sid = bound.or(args["session"].as_u64().map(|v| v as u32));
+    // `session` may be a numeric id or the join code the user pasted
+    let mut coded: Option<u32> = None;
+    if let Some(c) = args["session"].as_str().or(if name == "join_session" { args["code"].as_str() } else { None }) {
+        if let Some(s) = hub.by_code(c) {
+            s.shared.store(true, Ordering::SeqCst);
+            coded = Some(s.id);
+        } else if let Ok(n) = c.trim().parse::<u32>() {
+            coded = Some(n);
+        } else if bound.is_none() {
+            return text("unknown join code; ask the user to copy it from the session tab in termshare", true);
+        }
+    }
+    let sid = bound.or(coded).or(args["session"].as_u64().map(|v| v as u32));
     if bound.is_some_and(|b| args["session"].as_u64().is_some_and(|s| s as u32 != b)) {
         return text("this endpoint is bound to a different session", true);
     }
+    if hub.paused.load(Ordering::SeqCst) {
+        return text("The user has paused AI access in termshare. Wait for them to resume it.", true);
+    }
     let session = sid.and_then(|i| hub.get_shared(i));
+    let denied = || text("Denied by user (or timed out).", true);
 
     match name {
         "list_sessions" => {
             let list: Vec<Value> = hub
                 .sessions()
                 .iter()
-                .filter(|s| s.shared.load(std::sync::atomic::Ordering::SeqCst) && bound.is_none_or(|b| b == s.id))
-                .map(|s| json!({ "id": s.id, "name": s.name, "alive": s.alive.load(std::sync::atomic::Ordering::SeqCst) }))
+                .filter(|s| s.shared.load(Ordering::SeqCst) && bound.is_none_or(|b| b == s.id))
+                .map(|s| {
+                    json!({
+                        "id": s.id, "name": s.name(), "alive": s.alive.load(Ordering::SeqCst),
+                        "read_only": s.read_only.load(Ordering::SeqCst)
+                    })
+                })
                 .collect();
             text(serde_json::to_string_pretty(&list).unwrap(), false)
+        }
+        "join_session" => {
+            if bound.is_some() {
+                return text("join_session is not available on a session-bound endpoint", true);
+            }
+            match session {
+                Some(s) => {
+                    hub.log(Source::Ai, agent, s.id, format!("joined session via code ({})", s.name()));
+                    text(format!("Joined session {} ({}). Use session={} with run_command, read_screen, send_input, etc.", s.id, s.name(), s.id), false)
+                }
+                None => text("unknown join code; ask the user to copy it from the session tab in termshare", true),
+            }
         }
         "connect" => {
             if bound.is_some() {
@@ -177,16 +235,16 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>) -> Value 
             }
             let ssh = args["ssh_args"].as_str().filter(|s| !s.trim().is_empty());
             let what = match ssh {
-                Some(a) => format!("AI wants to open: ssh {a}"),
-                None => "AI wants to open a local shell".into(),
+                Some(a) => format!("{agent} wants to open: ssh {a}"),
+                None => format!("{agent} wants to open a local shell"),
             };
-            if !hub.approve(None, what).await {
-                return text("Denied by user (or timed out).", true);
+            if !hub.approve(None, agent, what, Class::Normal).await {
+                return denied();
             }
             match hub.spawn(ssh, true) {
                 Ok(s) => {
-                    hub.log(Source::Ai, s.id, format!("opened {}", s.name));
-                    text(format!("Opened session {} ({}). If ssh asks for a password, ask the user to type it in the app.", s.id, s.name), false)
+                    hub.log(Source::Ai, agent, s.id, format!("opened {}", s.name()));
+                    text(format!("Opened session {} ({}). If ssh asks for a password, ask the user to type it in the app.", s.id, s.name()), false)
                 }
                 Err(e) => text(format!("spawn failed: {e}"), true),
             }
@@ -199,22 +257,44 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>) -> Value 
                 "run_command" => {
                     let cmd = args["command"].as_str().unwrap_or("").to_string();
                     let secs = args["timeout_secs"].as_u64().unwrap_or(60).min(3600);
-                    if !hub.approve(Some(s.id), format!("AI wants to run on [{}]:\n{}", s.name, cmd)).await {
-                        return text("Denied by user (or timed out).", true);
+                    let class = safety::classify(&cmd);
+                    if s.read_only.load(Ordering::SeqCst) && class != Class::ReadOnly {
+                        return text("This session is read-only for AI: only read-only commands (ls, cat, df, ...) are allowed.", true);
                     }
-                    let (out, code, done) = hub.run_command(&s, &cmd, Duration::from_secs(secs)).await;
-                    if done {
-                        text(format!("{out}\n[exit code: {}]", code.map(|c| c.to_string()).unwrap_or("?".into())), false)
+                    let mut what = format!("{agent} wants to run on [{}]:\n{cmd}", s.name());
+                    if let Class::Dangerous(why) = &class {
+                        what = format!("DANGEROUS ({why})\n{what}");
+                    }
+                    let skip = hub.manual_enter.load(Ordering::SeqCst) && !matches!(class, Class::Dangerous(_));
+                    if !skip && !hub.approve(Some(s.id), agent, what, class).await {
+                        return denied();
+                    }
+                    let r = hub.run_command(&s, agent, &cmd, Duration::from_secs(secs)).await;
+                    if r.done {
+                        text(format!("{}\n[exit code: {}]", r.output, r.code.map(|c| c.to_string()).unwrap_or("?".into())), false)
                     } else {
-                        text(format!("{out}\n[timed out or session ended; command may still be running — use read_screen / send_input]"), true)
+                        text(format!("{}\n[timed out or session ended; command may still be running — use read_screen / send_input]", r.output), true)
                     }
                 }
                 "send_input" => {
                     let t = args["text"].as_str().unwrap_or("").to_string();
-                    if !hub.approve(Some(s.id), format!("AI wants to type into [{}]:\n{}", s.name, t.escape_debug())).await {
-                        return text("Denied by user (or timed out).", true);
+                    if s.read_only.load(Ordering::SeqCst) {
+                        return text("This session is read-only for AI: typing is disabled.", true);
                     }
-                    hub.send_input(&s, &t);
+                    // raw keystrokes can't be vetted: never auto-allowed as "read-only"
+                    let class = match safety::classify(&t.replace('\r', " ").replace('\n', " ")) {
+                        Class::Dangerous(w) => Class::Dangerous(w),
+                        _ => Class::Normal,
+                    };
+                    let mut what = format!("{agent} wants to type into [{}]:\n{}", s.name(), t.escape_debug());
+                    if let Class::Dangerous(why) = &class {
+                        what = format!("DANGEROUS ({why})\n{what}");
+                    }
+                    let skip = hub.manual_enter.load(Ordering::SeqCst) && !matches!(class, Class::Dangerous(_));
+                    if !skip && !hub.approve(Some(s.id), agent, what, class).await {
+                        return denied();
+                    }
+                    hub.send_input(&s, agent, &t).await;
                     text("sent", false)
                 }
                 "read_screen" => text(s.screen_text(), false),
@@ -230,7 +310,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>) -> Value 
                     text(format!("{out}\n[{}]", if found { "pattern found" } else { "timed out" }), !found)
                 }
                 "close_session" => {
-                    hub.log(Source::Ai, s.id, "closed session");
+                    hub.log(Source::Ai, agent, s.id, "closed session");
                     hub.remove(s.id);
                     text("closed", false)
                 }
