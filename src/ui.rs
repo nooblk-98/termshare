@@ -6,7 +6,16 @@ use eframe::egui::{self, Color32, FontId, Key, Pos2, Rect, Sense, Vec2};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+/// Text selection in viewport (row, col) cells; cleared when the view scrolls.
+struct Sel {
+    session: u32,
+    a: (u16, u16),
+    b: (u16, u16),
+    scroll: usize,
+}
+
 pub struct App {
+    sel: Option<Sel>,
     hub: Arc<Hub>,
     token: String,
     selected: Option<u32>,
@@ -20,6 +29,7 @@ impl App {
         *hub.repaint.lock().unwrap() = Some(cc.egui_ctx.clone());
         cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
         Self {
+            sel: None,
             hub,
             token,
             selected: None,
@@ -200,7 +210,7 @@ impl App {
         let rows = ((avail.y / ch).floor() as u16).max(2);
         s.resize(cols, rows);
 
-        let (rect, resp) = ui.allocate_exact_size(avail, Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
         if resp.clicked() {
             resp.request_focus();
         }
@@ -219,6 +229,33 @@ impl App {
             )
         });
 
+        // ---- mouse selection ----
+        let cell_at = |p: Pos2| -> (u16, u16) {
+            let c = (((p.x - rect.min.x) / cw).floor().max(0.0) as u16).min(cols - 1);
+            let r = (((p.y - rect.min.y) / ch).floor().max(0.0) as u16).min(rows - 1);
+            (r, c)
+        };
+        let cur_scroll = *s.scroll.lock().unwrap();
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let c = cell_at(p);
+                self.sel = Some(Sel { session: s.id, a: c, b: c, scroll: cur_scroll });
+            }
+        } else if resp.dragged_by(egui::PointerButton::Primary) {
+            if let (Some(p), Some(sel)) = (resp.interact_pointer_pos(), self.sel.as_mut()) {
+                sel.b = cell_at(p);
+            }
+        } else if resp.clicked() {
+            self.sel = None;
+        }
+        if let Some(sel) = &self.sel {
+            if sel.session != s.id || sel.scroll != cur_scroll {
+                self.sel = None;
+            }
+        }
+        let has_sel = self.sel.as_ref().is_some_and(|x| x.a != x.b);
+        let mut copy_now = false;
+
         // ---- input ----
         if resp.has_focus() {
             let app_cursor = s.parser.lock().unwrap().screen().application_cursor();
@@ -227,7 +264,20 @@ impl App {
                 let out: Option<String> = match ev {
                     egui::Event::Text(t) => Some(t),
                     egui::Event::Paste(t) => Some(t),
-                    egui::Event::Copy => Some("\x03".into()),
+                    egui::Event::Copy => {
+                        if has_sel {
+                            copy_now = true;
+                            None
+                        } else {
+                            Some("\x03".into())
+                        }
+                    }
+                    egui::Event::Key { key: Key::C, pressed: true, modifiers, .. }
+                        if modifiers.ctrl && modifiers.shift =>
+                    {
+                        copy_now = true;
+                        None
+                    }
                     egui::Event::Cut => Some("\x18".into()),
                     egui::Event::Key { key, pressed: true, modifiers, .. } => {
                         key_bytes(key, modifiers, app_cursor)
@@ -235,6 +285,7 @@ impl App {
                     _ => None,
                 };
                 if let Some(o) = out {
+                    self.sel = None;
                     *s.scroll.lock().unwrap() = 0;
                     s.write(o.as_bytes());
                 }
@@ -259,6 +310,10 @@ impl App {
         let (srows, scols) = screen.size();
         let (srows, scols) = (srows.get(), scols.get());
         let origin = rect.min;
+        let range = self.sel.as_ref().filter(|x| x.a != x.b).map(|x| {
+            if x.a <= x.b { (x.a, x.b) } else { (x.b, x.a) }
+        });
+        let in_sel = |r: u16, c: u16| range.is_some_and(|(a, b)| (r, c) >= a && (r, c) <= b);
         for r in 0..srows {
             for c in 0..scols {
                 let Some(cell) = screen.cell(r, c) else { continue };
@@ -268,6 +323,10 @@ impl App {
                 let (mut fg, mut bg) = (xterm_color(cell.fgcolor(), DEF_FG), xterm_color(cell.bgcolor(), DEF_BG));
                 if cell.inverse() {
                     std::mem::swap(&mut fg, &mut bg);
+                }
+                if in_sel(r, c) {
+                    bg = Color32::from_rgb(52, 92, 160);
+                    fg = Color32::WHITE;
                 }
                 let w = if cell.is_wide() { 2.0 } else { 1.0 };
                 let pos = Pos2::new(origin.x + c as f32 * cw, origin.y + r as f32 * ch);
@@ -283,6 +342,29 @@ impl App {
                     painter.line_segment([Pos2::new(pos.x, y), Pos2::new(pos.x + cw * w, y)], (1.0, fg));
                 }
             }
+        }
+        if copy_now {
+            if let Some((a, b)) = range {
+                let mut out = String::new();
+                for r in a.0..=b.0 {
+                    let c0 = if r == a.0 { a.1 } else { 0 };
+                    let c1 = if r == b.0 { b.1 } else { scols - 1 };
+                    let mut line = String::new();
+                    for c in c0..=c1.min(scols - 1) {
+                        match screen.cell(r, c) {
+                            Some(cell) if cell.is_wide_continuation() => {}
+                            Some(cell) if !cell.contents().is_empty() => line.push_str(&cell.contents()),
+                            _ => line.push(' '),
+                        }
+                    }
+                    out.push_str(line.trim_end());
+                    if r != b.0 {
+                        out.push('\n');
+                    }
+                }
+                ctx.copy_text(out);
+            }
+            self.sel = None;
         }
         if scroll == 0 && !screen.hide_cursor() {
             let (cr, cc) = screen.cursor_position();
@@ -330,6 +412,7 @@ fn key_bytes(key: Key, m: egui::Modifiers, app_cursor: bool) -> Option<String> {
         Key::Insert => Some("\x1b[2~".into()),
         Key::PageUp => Some("\x1b[5~".into()),
         Key::PageDown => Some("\x1b[6~".into()),
+        Key::C | Key::X | Key::V if m.ctrl => None, // handled as Copy/Cut/Paste events
         k if m.ctrl && !m.alt => {
             // Ctrl+A..Z (C/X/V arrive as Copy/Cut/Paste events instead)
             let name = k.name();

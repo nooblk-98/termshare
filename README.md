@@ -37,4 +37,4 @@ list_sessions, connect, run_command, send_input, read_screen, read_output, wait_
 - Human keystrokes are not logged; only AI actions appear in the activity panel.
 
 ## Known limits
-`run_command` assumes a POSIX shell on the remote. No text selection/copy yet. Scrollback via mouse wheel.
+`run_command` assumes a POSIX shell on the remote. Select with the mouse; copy with Ctrl+C (when text is selected, otherwise it sends Ctrl-C to the shell) or Ctrl+Shift+C. Scrollback via mouse wheel.
