@@ -9,6 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
+fn nz(v: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(v.max(1)).unwrap()
+}
+
 pub const SCROLLBACK: usize = 5000;
 const RAW_CAP: usize = 4 * 1024 * 1024;
 
@@ -83,7 +87,7 @@ impl Session {
             pixel_width: 0,
             pixel_height: 0,
         });
-        self.parser.lock().unwrap().screen_mut().set_size(rows, cols);
+        self.parser.lock().unwrap().screen_mut().set_size(nz(rows), nz(cols));
     }
 
     pub fn kill(&self) {
@@ -178,7 +182,16 @@ impl Hub {
                 (args.trim().to_string(), c)
             }
             None => {
-                if cfg!(windows) {
+                if let Ok(sh) = std::env::var("TERMSHARE_SHELL") {
+                    // TERMSHARE_SHELL = program path; TERMSHARE_SHELL_ARGS = space-separated args
+                    let mut c = CommandBuilder::new(&sh);
+                    if let Ok(args) = std::env::var("TERMSHARE_SHELL_ARGS") {
+                        for a in args.split_whitespace() {
+                            c.arg(a);
+                        }
+                    }
+                    (format!("local ({sh})"), c)
+                } else if cfg!(windows) {
                     let mut c = CommandBuilder::new("powershell.exe");
                     c.arg("-NoLogo");
                     ("local PowerShell".to_string(), c)
@@ -199,7 +212,7 @@ impl Hub {
         let session = Arc::new(Session {
             id,
             name,
-            parser: Mutex::new(vt100::Parser::new(rows, cols, SCROLLBACK)),
+            parser: Mutex::new(vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK)),
             raw: Mutex::new(RawLog::default()),
             alive: AtomicBool::new(true),
             scroll: Mutex::new(0),
@@ -293,10 +306,10 @@ impl Hub {
             let text = clean(&bytes);
             if let Some(pos) = find_marker(&text, &needle) {
                 let (before, code) = pos;
-                return (trim_echo(&before, &tag), code, true);
+                return (trim_echo(&before, &tag, cmd), code, true);
             }
             if Instant::now() > deadline || !s.alive.load(Ordering::SeqCst) {
-                return (trim_echo(&text, &tag), None, false);
+                return (trim_echo(&text, &tag, cmd), None, false);
             }
             tokio::time::sleep(Duration::from_millis(80)).await;
         }
@@ -342,15 +355,23 @@ fn find_marker(text: &str, needle: &str) -> Option<(String, Option<i32>)> {
     None
 }
 
-/// Drop the echoed command line(s) and the echoed printf line from the output.
-fn trim_echo(text: &str, tag: &str) -> String {
-    let echo_marker = format!("%s_%d__\\n' {tag}");
-    let body = match text.find(&echo_marker) {
-        Some(i) => match text[i..].find('\n') {
-            Some(nl) => &text[i + nl + 1..],
-            None => "",
-        },
-        None => text,
-    };
-    body.trim_matches('\n').to_string()
+/// Remove the terminal echo of our own input: the first line (the command as typed)
+/// and the printf marker line (which may carry a prompt prefix).
+fn trim_echo(text: &str, tag: &str, cmd: &str) -> String {
+    let first_cmd_line = cmd.lines().next().unwrap_or("").trim();
+    let mut dropped_cmd = first_cmd_line.is_empty();
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|l| {
+            if l.contains(tag) && l.contains("%d__") {
+                return false;
+            }
+            if !dropped_cmd && l.contains(first_cmd_line) {
+                dropped_cmd = true;
+                return false;
+            }
+            true
+        })
+        .collect();
+    kept.join("\n").trim_matches('\n').to_string()
 }

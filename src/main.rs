@@ -6,6 +6,9 @@ mod ui;
 
 fn main() -> eframe::Result {
     let hub = hub::Hub::new();
+    if std::env::args().any(|a| a == "--no-approval") {
+        hub.require_approval.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
     let token = mcp::load_or_create_token();
     let port: u16 = std::env::var("TERMSHARE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(47821);
 

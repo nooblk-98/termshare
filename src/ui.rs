@@ -18,7 +18,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, hub: Arc<Hub>, token: String) -> Self {
         *hub.repaint.lock().unwrap() = Some(cc.egui_ctx.clone());
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
         Self {
             hub,
             token,
@@ -73,7 +73,7 @@ impl eframe::App for App {
             self.selected = sessions.first().map(|s| s.id);
         }
 
-        egui::Panel::top("top").show_inside(ui, |ui| {
+        egui::Panel::top("top").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("ssh");
                 let r = ui.add(
@@ -121,7 +121,7 @@ impl eframe::App for App {
             });
         });
 
-        egui::Panel::right("side").default_size(340.0).show_inside(ui, |ui| {
+        egui::Panel::right("side").default_size(340.0).show(ui, |ui| {
             ui.heading("AI / MCP");
             let status = self.hub.mcp_status.lock().unwrap().clone();
             ui.label(format!("endpoint: {status}"));
@@ -180,7 +180,7 @@ impl eframe::App for App {
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(DEF_BG).inner_margin(6.0))
-            .show_inside(ui, |ui| {
+            .show(ui, |ui| {
                 let Some(s) = self.current() else {
                     ui.centered_and_justified(|ui| {
                         ui.label("Open a session: type user@host above, or start a local shell.");
@@ -257,6 +257,7 @@ impl App {
         parser.screen_mut().set_scrollback(scroll);
         let screen = parser.screen();
         let (srows, scols) = screen.size();
+        let (srows, scols) = (srows.get(), scols.get());
         let origin = rect.min;
         for r in 0..srows {
             for c in 0..scols {

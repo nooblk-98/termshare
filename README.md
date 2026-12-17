@@ -13,6 +13,14 @@ Requires the Rust toolchain plus a linker (Visual Studio Build Tools "Desktop de
 
     cargo run --release
 
+Without Visual Studio Build Tools, use the GNU toolchain instead (MinGW via
+`winget install BrechtSanders.WinLibs.POSIX.UCRT`, then
+`rustup toolchain install stable-x86_64-pc-windows-gnu` and `rustup override set stable-x86_64-pc-windows-gnu`).
+Build from PowerShell/cmd (Git Bash's `link` shadows the MSVC linker).
+
+Dev options: `--no-approval` launch flag; `TERMSHARE_SHELL` / `TERMSHARE_SHELL_ARGS` choose the "Local shell" program
+(e.g. Git Bash or wsl.exe, needed for `run_command`, which expects a POSIX shell); `TERMSHARE_PORT` changes the MCP port.
+
 ## Connect an AI (Claude Code)
 The app shows the endpoint and a bearer token (stored in `%APPDATA%\termshare\token`).
 Use the "Copy Claude Code setup command" button, or:
