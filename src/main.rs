@@ -1,4 +1,5 @@
-#![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
+// Pure GUI app on Windows: never opens a console window (debug builds included).
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod hub;
 mod mcp;
@@ -26,7 +27,12 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1200.0, 720.0])
-            .with_title("termshare"),
+            .with_min_inner_size([860.0, 480.0])
+            .with_title("termshare")
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+                    .expect("valid icon"),
+            ),
         ..Default::default()
     };
     eframe::run_native(

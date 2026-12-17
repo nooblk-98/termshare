@@ -4,7 +4,7 @@
 use crate::hub::{Hub, Source, clean};
 use axum::{
     Router,
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
@@ -45,7 +45,8 @@ pub fn load_or_create_token() -> String {
 pub async fn serve(hub: Arc<Hub>, token: String, port: u16) {
     let state = AppState { hub: hub.clone(), token };
     let app = Router::new()
-        .route("/mcp", post(handle).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
+        .route("/mcp", post(handle_all).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
+        .route("/mcp/session/{id}", post(handle_bound).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
         .with_state(state);
     match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
         Ok(listener) => {
@@ -60,7 +61,16 @@ pub async fn serve(hub: Arc<Hub>, token: String, port: u16) {
     }
 }
 
-async fn handle(State(st): State<AppState>, headers: HeaderMap, body: String) -> Response {
+async fn handle_all(State(st): State<AppState>, headers: HeaderMap, body: String) -> Response {
+    handle(st, headers, body, None).await
+}
+
+/// Endpoint bound to one session: tools default to it and nothing else is reachable.
+async fn handle_bound(State(st): State<AppState>, Path(id): Path<u32>, headers: HeaderMap, body: String) -> Response {
+    handle(st, headers, body, Some(id)).await
+}
+
+async fn handle(st: AppState, headers: HeaderMap, body: String, bound: Option<u32>) -> Response {
     // Reject browsers (DNS-rebinding / CSRF): MCP clients send no Origin header.
     if let Some(o) = headers.get("origin") {
         let o = o.to_str().unwrap_or("");
@@ -87,8 +97,8 @@ async fn handle(State(st): State<AppState>, headers: HeaderMap, body: String) ->
             "instructions": "Shared terminal: the human sees everything you run, live, and can type in the same shell. Use run_command for normal commands; send_input for interactive programs."
         })),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools() })),
-        "tools/call" => Ok(call_tool(&st.hub, &req["params"]).await),
+        "tools/list" => Ok(json!({ "tools": tools(bound) })),
+        "tools/call" => Ok(call_tool(&st.hub, &req["params"], bound).await),
         _ => Err(json!({ "code": -32601, "message": "method not found" })),
     };
     let body = match result {
@@ -98,9 +108,9 @@ async fn handle(State(st): State<AppState>, headers: HeaderMap, body: String) ->
     ([("content-type", "application/json")], body.to_string()).into_response()
 }
 
-fn tools() -> Value {
+fn tools(bound: Option<u32>) -> Value {
     let sid = json!({ "type": "integer", "description": "Session id from list_sessions" });
-    json!([
+    let mut list = json!([
         { "name": "list_sessions", "description": "List open terminal sessions shared with the user.",
           "inputSchema": { "type": "object", "properties": {} } },
         { "name": "connect", "description": "Open a new session. ssh_args are passed to ssh (e.g. \"user@host -p 22\"); omit for a local shell. The user may need to approve and type passwords themselves.",
@@ -120,29 +130,51 @@ fn tools() -> Value {
             "session": sid, "pattern": { "type": "string" }, "timeout_secs": { "type": "integer" } } } },
         { "name": "close_session", "description": "Close a session.",
           "inputSchema": { "type": "object", "required": ["session"], "properties": { "session": sid } } }
-    ])
+    ]);
+    if let Some(b) = bound {
+        // Session-bound endpoint: `session` is optional (defaults to the bound one); no new connections.
+        let arr = list.as_array_mut().unwrap();
+        arr.retain(|t| t["name"] != "connect");
+        for t in arr.iter_mut() {
+            if let Some(req) = t["inputSchema"]["required"].as_array_mut() {
+                req.retain(|r| r != "session");
+            }
+            if t["inputSchema"]["properties"]["session"].is_object() {
+                t["inputSchema"]["properties"]["session"]["description"] =
+                    json!(format!("Optional; this endpoint is bound to session {b}"));
+            }
+        }
+    }
+    list
 }
 
 fn text(t: impl Into<String>, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": t.into() }], "isError": is_error })
 }
 
-async fn call_tool(hub: &Arc<Hub>, params: &Value) -> Value {
+async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>) -> Value {
     let name = params["name"].as_str().unwrap_or("");
     let args = &params["arguments"];
-    let sid = args["session"].as_u64().map(|v| v as u32);
-    let session = sid.and_then(|i| hub.get(i));
+    let sid = bound.or(args["session"].as_u64().map(|v| v as u32));
+    if bound.is_some_and(|b| args["session"].as_u64().is_some_and(|s| s as u32 != b)) {
+        return text("this endpoint is bound to a different session", true);
+    }
+    let session = sid.and_then(|i| hub.get_shared(i));
 
     match name {
         "list_sessions" => {
             let list: Vec<Value> = hub
                 .sessions()
                 .iter()
+                .filter(|s| s.shared.load(std::sync::atomic::Ordering::SeqCst) && bound.is_none_or(|b| b == s.id))
                 .map(|s| json!({ "id": s.id, "name": s.name, "alive": s.alive.load(std::sync::atomic::Ordering::SeqCst) }))
                 .collect();
             text(serde_json::to_string_pretty(&list).unwrap(), false)
         }
         "connect" => {
+            if bound.is_some() {
+                return text("connect is not available on a session-bound endpoint", true);
+            }
             let ssh = args["ssh_args"].as_str().filter(|s| !s.trim().is_empty());
             let what = match ssh {
                 Some(a) => format!("AI wants to open: ssh {a}"),
@@ -151,7 +183,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value) -> Value {
             if !hub.approve(None, what).await {
                 return text("Denied by user (or timed out).", true);
             }
-            match hub.spawn(ssh) {
+            match hub.spawn(ssh, true) {
                 Ok(s) => {
                     hub.log(Source::Ai, s.id, format!("opened {}", s.name));
                     text(format!("Opened session {} ({}). If ssh asks for a password, ask the user to type it in the app.", s.id, s.name), false)
@@ -161,7 +193,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value) -> Value {
         }
         _ => {
             let Some(s) = session else {
-                return text("unknown or missing 'session' (see list_sessions)", true);
+                return text("unknown session, or it is not shared with AI (the user can enable 'Share with AI' on its tab)", true);
             };
             match name {
                 "run_command" => {

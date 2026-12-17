@@ -26,6 +26,8 @@ pub struct LogEntry {
     pub source: Source,
     pub session: u32,
     pub text: String,
+    pub time: String,
+    pub status: Option<String>,
 }
 
 /// Raw output with absolute offsets so readers can ask "everything since N".
@@ -57,6 +59,8 @@ impl RawLog {
 pub struct Session {
     pub id: u32,
     pub name: String,
+    /// Visible to / controllable by AI agents over MCP. Manual sessions start private.
+    pub shared: AtomicBool,
     pub parser: Mutex<vt100::Parser>,
     pub raw: Mutex<RawLog>,
     pub alive: AtomicBool,
@@ -147,8 +151,26 @@ impl Hub {
         }
     }
 
-    pub fn log(&self, source: Source, session: u32, text: impl Into<String>) {
-        self.activity.lock().unwrap().push(LogEntry { source, session, text: text.into() });
+    pub fn log(&self, source: Source, session: u32, text: impl Into<String>) -> usize {
+        let idx = {
+            let mut a = self.activity.lock().unwrap();
+            a.push(LogEntry {
+                source,
+                session,
+                text: text.into(),
+                time: chrono::Local::now().format("%H:%M:%S").to_string(),
+                status: None,
+            });
+            a.len() - 1
+        };
+        self.wake();
+        idx
+    }
+
+    pub fn set_status(&self, idx: usize, status: String) {
+        if let Some(e) = self.activity.lock().unwrap().get_mut(idx) {
+            e.status = Some(status);
+        }
         self.wake();
     }
 
@@ -160,6 +182,11 @@ impl Hub {
         self.sessions.lock().unwrap().iter().find(|s| s.id == id).cloned()
     }
 
+    /// Session lookup for AI agents: only sessions the user has shared.
+    pub fn get_shared(&self, id: u32) -> Option<Arc<Session>> {
+        self.get(id).filter(|s| s.shared.load(Ordering::SeqCst))
+    }
+
     pub fn remove(&self, id: u32) {
         if let Some(s) = self.get(id) {
             s.kill();
@@ -169,7 +196,7 @@ impl Hub {
 
     /// `ssh_args` is passed to the system ssh client (e.g. "user@host -p 2222").
     /// `None` starts a local shell.
-    pub fn spawn(self: &Arc<Self>, ssh_args: Option<&str>) -> anyhow::Result<Arc<Session>> {
+    pub fn spawn(self: &Arc<Self>, ssh_args: Option<&str>, shared: bool) -> anyhow::Result<Arc<Session>> {
         let (cols, rows) = (120u16, 32u16);
         let pair = native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
 
@@ -190,11 +217,15 @@ impl Hub {
                             c.arg(a);
                         }
                     }
-                    (format!("local ({sh})"), c)
+                    let stem = std::path::Path::new(&sh)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| sh.clone());
+                    (format!("local · {stem}"), c)
                 } else if cfg!(windows) {
                     let mut c = CommandBuilder::new("powershell.exe");
                     c.arg("-NoLogo");
-                    ("local PowerShell".to_string(), c)
+                    ("PowerShell".to_string(), c)
                 } else {
                     let sh = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
                     ("local shell".to_string(), CommandBuilder::new(sh))
@@ -212,6 +243,7 @@ impl Hub {
         let session = Arc::new(Session {
             id,
             name,
+            shared: AtomicBool::new(shared),
             parser: Mutex::new(vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK)),
             raw: Mutex::new(RawLog::default()),
             alive: AtomicBool::new(true),
@@ -293,7 +325,7 @@ impl Hub {
     /// Run a command in the shared shell and wait for it to finish. Assumes a
     /// POSIX shell on the other side (the marker uses printf and `$?`).
     pub async fn run_command(&self, s: &Arc<Session>, cmd: &str, timeout: Duration) -> (String, Option<i32>, bool) {
-        self.log(Source::Ai, s.id, format!("$ {cmd}"));
+        let log_idx = self.log(Source::Ai, s.id, format!("$ {cmd}"));
         let tag = format!("{:08x}", rand::random::<u32>());
         let start = s.raw.lock().unwrap().total();
         s.write(format!("{cmd}\r").as_bytes());
@@ -306,9 +338,11 @@ impl Hub {
             let text = clean(&bytes);
             if let Some(pos) = find_marker(&text, &needle) {
                 let (before, code) = pos;
+                self.set_status(log_idx, format!("exit {}", code.map(|c| c.to_string()).unwrap_or("?".into())));
                 return (trim_echo(&before, &tag, cmd), code, true);
             }
             if Instant::now() > deadline || !s.alive.load(Ordering::SeqCst) {
+                self.set_status(log_idx, "timed out".into());
                 return (trim_echo(&text, &tag, cmd), None, false);
             }
             tokio::time::sleep(Duration::from_millis(80)).await;
