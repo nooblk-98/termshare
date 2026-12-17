@@ -5,7 +5,7 @@
 use crate::safety::Class;
 use crate::settings::{self, SavedSession, Settings};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,6 +25,7 @@ pub enum Source {
     System,
 }
 
+#[derive(Clone)]
 pub struct LogEntry {
     pub source: Source,
     pub agent: String,
@@ -32,6 +33,115 @@ pub struct LogEntry {
     pub text: String,
     pub time: String,
     pub status: Option<String>,
+}
+
+/// One MCP client session (keyed by its `Mcp-Session-Id`). Kept small and
+/// human-facing: name, times, call count, sessions it touched, paused flag.
+#[derive(Clone, Debug)]
+pub struct ClientInfo {
+    pub name: String,
+    pub first_seen: Instant,
+    pub first_seen_text: String,
+    pub last_seen: Instant,
+    pub last_seen_text: String,
+    pub calls: u64,
+    pub sessions: Vec<u32>,
+    pub paused: bool,
+}
+
+impl ClientInfo {
+    pub fn new(name: &str) -> Self {
+        let now = Instant::now();
+        let text = chrono::Local::now().format("%H:%M:%S").to_string();
+        ClientInfo {
+            name: name.to_string(),
+            first_seen: now,
+            first_seen_text: text.clone(),
+            last_seen: now,
+            last_seen_text: text,
+            calls: 0,
+            sessions: vec![],
+            paused: false,
+        }
+    }
+
+    pub fn record_call(&mut self, session: Option<u32>) {
+        self.calls = self.calls.saturating_add(1);
+        self.last_seen = Instant::now();
+        self.last_seen_text = chrono::Local::now().format("%H:%M:%S").to_string();
+        if let Some(id) = session
+            && !self.sessions.contains(&id)
+        {
+            self.sessions.push(id);
+            self.sessions.sort_unstable();
+        }
+    }
+}
+
+/// What the MCP server should do with an incoming `Mcp-Session-Id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClientAccess {
+    Active { name: String, paused: bool },
+    Revoked,
+    Unknown,
+}
+
+/// An agent command currently running on a session (drives the tab's running
+/// indicator and Stop button).
+#[derive(Clone, Debug)]
+pub struct RunningCmd {
+    pub agent: String,
+    pub cmd: String,
+    pub started: Instant,
+    pub stopped_at: Option<Instant>,
+}
+
+/// One per-session AI mode. Mapping onto the existing flags:
+///   Private   => shared=false, read_only=false, manual_enter=false
+///   Read-only => shared=true,  read_only=true,  manual_enter=false
+///   Type-only => shared=true,  read_only=false, manual_enter=true
+///   Auto      => shared=true,  read_only=false, manual_enter=false
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionMode {
+    Private,
+    ReadOnly,
+    TypeOnly,
+    Auto,
+}
+
+impl SessionMode {
+    pub const ALL: [SessionMode; 4] = [SessionMode::Private, SessionMode::ReadOnly, SessionMode::TypeOnly, SessionMode::Auto];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SessionMode::Private => "Private",
+            SessionMode::ReadOnly => "Read-only",
+            SessionMode::TypeOnly => "Type-only",
+            SessionMode::Auto => "Auto",
+        }
+    }
+
+    pub fn from_flags(shared: bool, read_only: bool, manual_enter: bool) -> SessionMode {
+        if !shared {
+            SessionMode::Private
+        } else if read_only {
+            SessionMode::ReadOnly
+        } else if manual_enter {
+            SessionMode::TypeOnly
+        } else {
+            SessionMode::Auto
+        }
+    }
+
+    /// Returns `(shared, read_only, manual_enter)`.
+    pub fn flags(self) -> (bool, bool, bool) {
+        match self {
+            SessionMode::Private => (false, false, false),
+            SessionMode::ReadOnly => (true, true, false),
+            SessionMode::TypeOnly => (true, false, true),
+            SessionMode::Auto => (true, false, false),
+        }
+    }
 }
 
 /// Raw output with absolute offsets so readers can ask "everything since N".
@@ -139,6 +249,14 @@ pub struct Session {
     /// User chose "Allow for this session" on an approval.
     pub auto_allow: AtomicBool,
     pub ai_waiting: AtomicBool,
+    /// Per-session "type only: the human presses Enter" flag (seeded from the
+    /// global default setting when a session opens).
+    pub manual_enter: AtomicBool,
+    /// True while an agent is actively typing into this session.
+    pub ai_typing: AtomicBool,
+    pub typing_agent: Mutex<String>,
+    /// Agent command currently running in this session, if any.
+    pub running: Mutex<Option<RunningCmd>>,
     pub closed: AtomicBool,
     pub hook: AtomicU8,
     pub parser: Mutex<vt100::Parser>,
@@ -225,6 +343,25 @@ impl Session {
     pub fn is_typing(&self) -> bool {
         self.last_human.lock().unwrap().elapsed() < Duration::from_millis(700)
     }
+
+    pub fn mode(&self) -> SessionMode {
+        SessionMode::from_flags(
+            self.shared.load(Ordering::SeqCst),
+            self.read_only.load(Ordering::SeqCst),
+            self.manual_enter.load(Ordering::SeqCst),
+        )
+    }
+
+    pub fn set_mode(&self, mode: SessionMode) {
+        let (shared, read_only, manual_enter) = mode.flags();
+        self.shared.store(shared, Ordering::SeqCst);
+        self.read_only.store(read_only, Ordering::SeqCst);
+        self.manual_enter.store(manual_enter, Ordering::SeqCst);
+    }
+
+    pub fn running(&self) -> Option<RunningCmd> {
+        self.running.lock().unwrap().clone()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,6 +385,8 @@ pub struct RunResult {
     pub output: String,
     pub code: Option<i32>,
     pub done: bool,
+    /// The human pressed Stop (Ctrl-C was sent) while this command ran.
+    pub stopped: bool,
 }
 
 pub struct Hub {
@@ -263,8 +402,12 @@ pub struct Hub {
     pub repaint: Mutex<Option<eframe::egui::Context>>,
     pub mcp_status: Mutex<String>,
     pub settings: Mutex<Settings>,
-    /// MCP client sessions: Mcp-Session-Id -> client name.
-    pub clients: Mutex<HashMap<String, String>>,
+    /// MCP client sessions: Mcp-Session-Id -> client info.
+    pub clients: Mutex<HashMap<String, ClientInfo>>,
+    /// Revoked Mcp-Session-Ids: refused until the client re-initializes.
+    pub revoked_clients: Mutex<HashSet<String>>,
+    /// Current MCP bearer token (rotatable from the connect wizard).
+    pub token: Mutex<String>,
     pub show_requested: AtomicBool,
     pub quit_requested: AtomicBool,
     pub window_focused: AtomicBool,
@@ -272,7 +415,7 @@ pub struct Hub {
 }
 
 impl Hub {
-    pub fn new(settings: Settings) -> Arc<Hub> {
+    pub fn new(settings: Settings, token: String) -> Arc<Hub> {
         Arc::new(Hub {
             sessions: Mutex::new(vec![]),
             next_id: AtomicU32::new(1),
@@ -285,11 +428,110 @@ impl Hub {
             mcp_status: Mutex::new("starting".into()),
             settings: Mutex::new(settings),
             clients: Mutex::new(HashMap::new()),
+            revoked_clients: Mutex::new(HashSet::new()),
+            token: Mutex::new(token),
             show_requested: AtomicBool::new(false),
             quit_requested: AtomicBool::new(false),
             window_focused: AtomicBool::new(true),
             restoring: AtomicBool::new(false),
         })
+    }
+
+    // ---------- connected MCP clients ----------
+
+    pub fn client_connected(&self, sid: &str, name: &str) {
+        let mut clients = self.clients.lock().unwrap();
+        if clients.len() >= 200
+            && let Some(oldest) = clients.iter().min_by_key(|(_, c)| c.first_seen).map(|(k, _)| k.clone())
+        {
+            clients.remove(&oldest);
+        }
+        clients.insert(sid.to_string(), ClientInfo::new(name));
+        drop(clients);
+        self.revoked_clients.lock().unwrap().remove(sid);
+        self.wake();
+    }
+
+    /// Look up an incoming session id, recording the request as client activity.
+    pub fn client_request(&self, sid: &str, session: Option<u32>) -> ClientAccess {
+        if sid.is_empty() {
+            return ClientAccess::Unknown;
+        }
+        if self.revoked_clients.lock().unwrap().contains(sid) {
+            return ClientAccess::Revoked;
+        }
+        let access = {
+            let mut clients = self.clients.lock().unwrap();
+            match clients.get_mut(sid) {
+                Some(info) => {
+                    info.record_call(session);
+                    ClientAccess::Active { name: info.name.clone(), paused: info.paused }
+                }
+                None => ClientAccess::Unknown,
+            }
+        };
+        if matches!(access, ClientAccess::Active { .. }) {
+            self.wake();
+        }
+        access
+    }
+
+    pub fn set_client_paused(&self, sid: &str, paused: bool) -> bool {
+        let changed = {
+            let mut clients = self.clients.lock().unwrap();
+            match clients.get_mut(sid) {
+                Some(info) => {
+                    info.paused = paused;
+                    true
+                }
+                None => false,
+            }
+        };
+        if changed {
+            self.wake();
+        }
+        changed
+    }
+
+    /// Disconnect/revoke a client session id. The id is refused (404) until the
+    /// client re-initializes and gets a fresh Mcp-Session-Id.
+    pub fn revoke_client(&self, sid: &str) -> bool {
+        let removed = self.clients.lock().unwrap().remove(sid).is_some();
+        self.revoked_clients.lock().unwrap().insert(sid.to_string());
+        self.wake();
+        removed
+    }
+
+    pub fn client_snapshot(&self) -> Vec<(String, ClientInfo)> {
+        let mut v: Vec<_> = self.clients.lock().unwrap().iter().map(|(k, c)| (k.clone(), c.clone())).collect();
+        v.sort_by_key(|(_, c)| c.first_seen);
+        v
+    }
+
+    /// Rotate the MCP token: write the token file, update server auth, and clear
+    /// live client sessions (old tokens are refused immediately).
+    pub fn rotate_token(&self) -> String {
+        let t = crate::mcp::new_token();
+        let _ = crate::mcp::save_token(&t);
+        *self.token.lock().unwrap() = t.clone();
+        self.clients.lock().unwrap().clear();
+        self.revoked_clients.lock().unwrap().clear();
+        self.wake();
+        t
+    }
+
+    /// Stop the agent command running on a session: send Ctrl-C and log it.
+    pub fn stop_agent(&self, s: &Arc<Session>) -> bool {
+        let Some(run) = s.running() else { return false };
+        if let Some(r) = s.running.lock().unwrap().as_mut()
+            && r.stopped_at.is_none()
+        {
+            r.stopped_at = Some(Instant::now());
+        }
+        s.write(b"\x03");
+        let cmd = run.cmd.lines().next().unwrap_or("").chars().take(80).collect::<String>();
+        self.log(Source::System, "you", s.id, format!("stopped {} (Ctrl-C): {cmd}", run.agent));
+        true
     }
 
     pub fn wake(&self) {
@@ -451,6 +693,10 @@ impl Hub {
             read_only: AtomicBool::new(false),
             auto_allow: AtomicBool::new(false),
             ai_waiting: AtomicBool::new(false),
+            manual_enter: AtomicBool::new(self.manual_enter.load(Ordering::SeqCst)),
+            ai_typing: AtomicBool::new(false),
+            typing_agent: Mutex::new(String::new()),
+            running: Mutex::new(None),
             closed: AtomicBool::new(false),
             hook: AtomicU8::new(HOOK_NONE),
             parser: Mutex::new(vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK)),
@@ -670,9 +916,19 @@ impl Hub {
     }
 
     pub fn resolve(&self, id: u32, d: Decision) {
-        let tx = self.pending.lock().unwrap().iter_mut().find(|p| p.id == id).and_then(|p| p.tx.take());
+        let tx = {
+            let mut pending = self.pending.lock().unwrap();
+            match pending.iter().position(|p| p.id == id) {
+                Some(i) if pending[i].tx.is_some() => {
+                    let p = pending.remove(i);
+                    p.tx
+                }
+                _ => None,
+            }
+        };
         if let Some(tx) = tx {
             let _ = tx.send(d);
+            self.wake();
         }
     }
 
@@ -693,7 +949,16 @@ impl Hub {
     }
 
     /// Type text one character at a time so the human watches the AI type (capped at ~2.5 s).
-    pub async fn type_live(&self, s: &Session, text: &str) {
+    pub async fn type_live(&self, s: &Session, agent: &str, text: &str) {
+        struct TypingGuard<'a>(&'a AtomicBool);
+        impl Drop for TypingGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        s.ai_typing.store(true, Ordering::SeqCst);
+        *s.typing_agent.lock().unwrap() = agent.to_string();
+        let _guard = TypingGuard(&s.ai_typing);
         let n = text.chars().count().max(1) as u64;
         let delay = (2500 / n).clamp(2, 28);
         let mut buf = [0u8; 4];
@@ -703,13 +968,15 @@ impl Hub {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
         }
+        self.wake();
     }
 
     pub async fn send_input(&self, s: &Arc<Session>, agent: &str, text: &str) {
         self.wait_idle(s).await;
-        let text = if self.manual_enter.load(Ordering::SeqCst) { text.trim_end_matches(['\r', '\n']) } else { text };
+        let manual = s.manual_enter.load(Ordering::SeqCst);
+        let text = if manual { text.trim_end_matches(['\r', '\n']) } else { text };
         self.log(Source::Ai, agent, s.id, format!("input: {}", text.escape_debug()));
-        self.type_live(s, text).await;
+        self.type_live(s, agent, text).await;
     }
 
     /// Install the invisible prompt hook (OSC 133) once per session. Returns whether it is active.
@@ -764,19 +1031,38 @@ impl Hub {
         let hooked = self.ensure_hook(s).await;
         let mark_start = s.abs_cursor();
         let start = s.raw.lock().unwrap().total();
-        let manual = self.manual_enter.load(Ordering::SeqCst);
+        let manual = s.manual_enter.load(Ordering::SeqCst);
         let timeout = if manual { timeout.max(Duration::from_secs(180)) } else { timeout };
         let deadline = Instant::now() + timeout;
+        let stop_grace_over = || {
+            s.running
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|r| r.stopped_at.is_some_and(|t| t.elapsed() > Duration::from_secs(1)))
+        };
+        *s.running.lock().unwrap() = Some(RunningCmd {
+            agent: agent.to_string(),
+            cmd: cmd.to_string(),
+            started: Instant::now(),
+            stopped_at: None,
+        });
+        self.wake();
 
         let result = if manual && !hooked {
-            self.type_live(s, cmd.trim_end_matches(['\r', '\n'])).await;
-            RunResult { output: "Typed into the terminal; the user must press Enter. No exit code is available in this shell.".into(), code: None, done: false }
+            self.type_live(s, agent, cmd.trim_end_matches(['\r', '\n'])).await;
+            RunResult {
+                output: "Typed into the terminal; the user must press Enter. No exit code is available in this shell.".into(),
+                code: None,
+                done: false,
+                stopped: false,
+            }
         } else if hooked {
             if manual {
                 self.set_status(log_idx, "waiting for you to press Enter".into());
-                self.type_live(s, cmd.trim_end_matches(['\r', '\n'])).await;
+                self.type_live(s, agent, cmd.trim_end_matches(['\r', '\n'])).await;
             } else {
-                self.type_live(s, &format!("{cmd}\r")).await;
+                self.type_live(s, agent, &format!("{cmd}\r")).await;
             }
             loop {
                 let ev = s.events.lock().unwrap().iter().find(|e| e.at >= start).copied();
@@ -784,32 +1070,38 @@ impl Hub {
                     let (bytes, _) = s.raw.lock().unwrap().since(start);
                     let upto = (ev.at - start) as usize;
                     let text = clean(&bytes[..upto.min(bytes.len())]);
-                    break RunResult { output: trim_echo(&text, "", cmd), code: Some(ev.code), done: true };
+                    break RunResult { output: trim_echo(&text, "", cmd), code: Some(ev.code), done: true, stopped: false };
                 }
-                if Instant::now() > deadline || !s.alive.load(Ordering::SeqCst) {
+                if Instant::now() > deadline || !s.alive.load(Ordering::SeqCst) || stop_grace_over() {
                     let (bytes, _) = s.raw.lock().unwrap().since(start);
-                    break RunResult { output: trim_echo(&clean(&bytes), "", cmd), code: None, done: false };
+                    break RunResult { output: trim_echo(&clean(&bytes), "", cmd), code: None, done: false, stopped: false };
                 }
                 tokio::time::sleep(Duration::from_millis(60)).await;
             }
         } else {
             // Legacy path: type a printf marker after the command (POSIX shells only).
             let tag = format!("{:08x}", rand::random::<u32>());
-            self.type_live(s, &format!("{cmd}\r")).await;
+            self.type_live(s, agent, &format!("{cmd}\r")).await;
             s.write(format!(" printf '\\n__TS_END_%s_%d__\\n' {tag} $?\r").as_bytes());
             let needle = format!("__TS_END_{tag}_");
             loop {
                 let (bytes, _) = s.raw.lock().unwrap().since(start);
                 let text = clean(&bytes);
                 if let Some((before, code)) = find_marker(&text, &needle) {
-                    break RunResult { output: trim_echo(&before, &tag, cmd), code, done: true };
+                    break RunResult { output: trim_echo(&before, &tag, cmd), code, done: true, stopped: false };
                 }
-                if Instant::now() > deadline || !s.alive.load(Ordering::SeqCst) {
-                    break RunResult { output: trim_echo(&text, &tag, cmd), code: None, done: false };
+                if Instant::now() > deadline || !s.alive.load(Ordering::SeqCst) || stop_grace_over() {
+                    break RunResult { output: trim_echo(&text, &tag, cmd), code: None, done: false, stopped: false };
                 }
                 tokio::time::sleep(Duration::from_millis(80)).await;
             }
         };
+        let was_stopped = s.running.lock().unwrap().as_ref().is_some_and(|r| r.stopped_at.is_some());
+        *s.running.lock().unwrap() = None;
+        let mut result = result;
+        if was_stopped {
+            result.stopped = true;
+        }
 
         let mark_end = s.abs_cursor();
         {
@@ -821,7 +1113,9 @@ impl Hub {
         }
         self.set_status(
             log_idx,
-            if result.done {
+            if result.stopped {
+                "stopped by user".into()
+            } else if result.done {
                 format!("exit {}", result.code.map(|c| c.to_string()).unwrap_or_else(|| "?".into()))
             } else {
                 "timed out".into()
@@ -979,9 +1273,157 @@ fn trim_echo(text: &str, tag: &str, cmd: &str) -> String {
     kept.join("\n").trim_matches('\n').to_string()
 }
 
+// ---------- activity timeline helpers ----------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ActivityStatus {
+    #[default]
+    All,
+    Ok,
+    Failed,
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ActivityFilter {
+    pub agent: Option<String>,
+    pub session: Option<u32>,
+    pub status: ActivityStatus,
+}
+
+pub fn exit_code_of(status: &str) -> Option<i32> {
+    status.strip_prefix("exit ").and_then(|s| s.trim().parse::<i32>().ok())
+}
+
+pub fn activity_matches(f: &ActivityFilter, e: &LogEntry) -> bool {
+    if let Some(a) = &f.agent
+        && &e.agent != a
+    {
+        return false;
+    }
+    if let Some(s) = f.session
+        && e.session != s
+    {
+        return false;
+    }
+    match f.status {
+        ActivityStatus::All => true,
+        ActivityStatus::Ok => e.status.as_deref().and_then(exit_code_of) == Some(0),
+        ActivityStatus::Failed => e.status.as_deref().and_then(exit_code_of).is_some_and(|c| c != 0),
+        ActivityStatus::Other => e.status.as_deref().and_then(exit_code_of).is_none(),
+    }
+}
+
+/// Markdown runbook: a timeline of who ran what and the exit status.
+pub fn activity_markdown(entries: &[LogEntry], generated: &str) -> String {
+    let mut out = String::from("# termshare runbook\n\n");
+    out.push_str(&format!("Generated {generated}\n\n"));
+    out.push_str("| Time | Who | Session | Action | Status |\n|---|---|---|---|---|\n");
+    for e in entries {
+        let who = if e.agent == "you" && matches!(e.source, Source::System) {
+            "you".to_string()
+        } else {
+            let kind = match e.source {
+                Source::Ai => "agent",
+                Source::System => "system",
+            };
+            format!("{} ({kind})", e.agent)
+        };
+        let session = if e.session == 0 { "—".to_string() } else { format!("#{}", e.session) };
+        let action = e.text.replace('|', "\\|").replace('\r', "").replace('\n', "<br>").replace('`', "'");
+        let status = e.status.clone().unwrap_or_else(|| "—".into()).replace('|', "\\|");
+        out.push_str(&format!(
+            "| {} | {} | {} | `{}` | {} |\n",
+            e.time,
+            who.replace('|', "\\|"),
+            session,
+            action,
+            status
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_mode_maps_to_existing_flags() {
+        assert_eq!(SessionMode::Private.flags(), (false, false, false));
+        assert_eq!(SessionMode::ReadOnly.flags(), (true, true, false));
+        assert_eq!(SessionMode::TypeOnly.flags(), (true, false, true));
+        assert_eq!(SessionMode::Auto.flags(), (true, false, false));
+        for m in SessionMode::ALL {
+            let (shared, ro, manual) = m.flags();
+            assert_eq!(SessionMode::from_flags(shared, ro, manual), m);
+        }
+        // Read-only wins if both flags are somehow set.
+        assert_eq!(SessionMode::from_flags(true, true, true), SessionMode::ReadOnly);
+    }
+
+    #[test]
+    fn client_registry_tracks_activity_pause_and_revoke() {
+        let hub = Hub::new(Settings::default(), "tok".into());
+        assert_eq!(hub.client_request("sid-1", None), ClientAccess::Unknown);
+        hub.client_connected("sid-1", "Claude Code");
+        assert_eq!(hub.client_request("sid-1", Some(2)), ClientAccess::Active { name: "Claude Code".into(), paused: false });
+        assert_eq!(hub.client_request("sid-1", Some(2)), ClientAccess::Active { name: "Claude Code".into(), paused: false });
+        assert_eq!(hub.client_request("sid-1", Some(4)), ClientAccess::Active { name: "Claude Code".into(), paused: false });
+        {
+            let clients = hub.clients.lock().unwrap();
+            let c = clients.get("sid-1").unwrap();
+            assert_eq!(c.calls, 3);
+            assert_eq!(c.sessions, vec![2, 4]);
+            assert!(c.last_seen >= c.first_seen);
+        }
+        assert!(hub.set_client_paused("sid-1", true));
+        assert_eq!(hub.client_request("sid-1", None), ClientAccess::Active { name: "Claude Code".into(), paused: true });
+        assert!(hub.set_client_paused("sid-1", false));
+        assert_eq!(hub.client_snapshot().len(), 1);
+
+        assert!(hub.revoke_client("sid-1"));
+        assert!(hub.client_snapshot().is_empty());
+        assert_eq!(hub.client_request("sid-1", Some(1)), ClientAccess::Revoked);
+        // Re-initializing under the same id clears the revoked marker.
+        hub.client_connected("sid-1", "Claude Code");
+        assert_eq!(hub.client_request("sid-1", None), ClientAccess::Active { name: "Claude Code".into(), paused: false });
+    }
+
+    #[test]
+    fn activity_filter_and_markdown_runbook() {
+        let mk = |agent: &str, session: u32, text: &str, status: Option<&str>| LogEntry {
+            source: if agent == "you" { Source::System } else { Source::Ai },
+            agent: agent.into(),
+            session,
+            text: text.into(),
+            time: "12:00:00".into(),
+            status: status.map(str::to_string),
+        };
+        let entries = vec![
+            mk("Claude Code", 1, "df -h", Some("exit 0")),
+            mk("Codex", 2, "cat a | sort", Some("exit 1")),
+            mk("Claude Code", 1, "ls", None),
+        ];
+        let mut f = ActivityFilter { agent: Some("Claude Code".into()), ..Default::default() };
+        assert_eq!(entries.iter().filter(|e| activity_matches(&f, e)).count(), 2);
+        f.session = Some(1);
+        f.status = ActivityStatus::Ok;
+        assert_eq!(entries.iter().filter(|e| activity_matches(&f, e)).count(), 1);
+        f.status = ActivityStatus::Failed;
+        assert_eq!(entries.iter().filter(|e| activity_matches(&f, e)).count(), 0);
+        let failed = ActivityFilter { agent: None, session: None, status: ActivityStatus::Failed };
+        assert!(activity_matches(&failed, &entries[1]));
+        let other = ActivityFilter { agent: None, session: None, status: ActivityStatus::Other };
+        assert!(activity_matches(&other, &entries[2]));
+        assert_eq!(exit_code_of("stopped by user"), None);
+        assert_eq!(exit_code_of("exit 130"), Some(130));
+
+        let md = activity_markdown(&entries, "2026-12-17 12:00:00");
+        assert!(md.starts_with("# termshare runbook"));
+        assert!(md.contains("| 12:00:00 | Claude Code (agent) | #1 | `df -h` | exit 0 |"));
+        assert!(md.contains("| 12:00:00 | Codex (agent) | #2 | `cat a \\| sort` | exit 1 |"));
+    }
 
     #[test]
     fn marker_ignores_echoed_printf_and_reads_exit_code() {

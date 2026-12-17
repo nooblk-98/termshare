@@ -26,7 +26,8 @@ fn main() -> eframe::Result {
         }
     }
 
-    let hub = hub::Hub::new(cfg);
+    let token = mcp::load_or_create_token();
+    let hub = hub::Hub::new(cfg, token);
     if std::env::args().any(|a| a == "--no-approval") {
         hub.require_approval.store(false, Ordering::SeqCst);
     }
@@ -39,16 +40,15 @@ fn main() -> eframe::Result {
             }
         });
     }
-    let token = mcp::load_or_create_token();
 
     {
-        let (hub, token) = (hub.clone(), token.clone());
+        let hub = hub.clone();
         std::thread::spawn(move || {
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
                 .unwrap()
-                .block_on(mcp::serve(hub, token, port));
+                .block_on(mcp::serve(hub, port));
         });
     }
 
@@ -66,6 +66,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "termshare",
         options,
-        Box::new(move |cc| Ok(Box::new(ui::App::new(cc, hub, token, crashed)))),
+        Box::new(move |cc| Ok(Box::new(ui::App::new(cc, hub, crashed)))),
     )
 }
