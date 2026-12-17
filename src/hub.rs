@@ -409,3 +409,33 @@ fn trim_echo(text: &str, tag: &str, cmd: &str) -> String {
         .collect();
     kept.join("\n").trim_matches('\n').to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marker_ignores_echoed_printf_and_reads_exit_code() {
+        let text = "$ printf '\\n__TS_END_%s_%d__\\n' abc123 $?\nout\n__TS_END_abc123_3__\n";
+        let (before, code) = find_marker(text, "__TS_END_abc123_").expect("marker");
+        assert_eq!(code, Some(3));
+        assert!(before.contains("out"));
+        assert!(find_marker("echo __TS_END_abc123_%d__", "__TS_END_abc123_").is_none());
+    }
+
+    #[test]
+    fn trim_echo_drops_command_and_marker_lines() {
+        let text = "bash$ echo hi\nhi\nbash$  printf '\\n__TS_END_%s_%d__\\n' abc $?\n";
+        assert_eq!(trim_echo(text, "abc", "echo hi"), "hi");
+    }
+
+    #[test]
+    fn raw_log_returns_data_since_offset() {
+        let mut r = RawLog::default();
+        r.push(b"hello ");
+        r.push(b"world");
+        let (d, next) = r.since(6);
+        assert_eq!(d, b"world");
+        assert_eq!(next, 11);
+    }
+}

@@ -148,6 +148,44 @@ fn apply_style(ctx: &egui::Context) {
     });
 }
 
+/// Plain-text briefing a user can paste into any AI chat so it can join the session over HTTP.
+fn agent_instructions(url: &str, token: &str, bound: Option<u32>) -> String {
+    let (scope, sid) = match bound {
+        Some(id) => (
+            format!("This endpoint is bound to terminal session {id}: the \"session\" argument is optional and it can only control that session."),
+            format!("{id}"),
+        ),
+        None => (
+            "Start with list_sessions to see the terminal sessions I have shared with you, then pass the session id to the other tools.".to_string(),
+            "1".to_string(),
+        ),
+    };
+    "You can see and control my live terminal through termshare, a local MCP server (JSON-RPC 2.0 over HTTP).
+
+Endpoint: @URL@
+Header:   Authorization: Bearer @TOKEN@
+
+@SCOPE@
+
+Call a tool with an HTTP POST, for example (use curl.exe on Windows):
+  curl -s -X POST @URL@ -H \"Authorization: Bearer @TOKEN@\" -H \"Content-Type: application/json\" -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"read_screen\",\"arguments\":{\"session\":@SID@}}}'
+
+Tools (all via method \"tools/call\"):
+  list_sessions            - shared sessions
+  read_screen(session)     - what is on screen right now
+  read_output(session, since) - raw output since a byte cursor (returns the next cursor)
+  run_command(session, command, timeout_secs) - run a command and get output + exit code (needs a POSIX shell)
+  send_input(session, text) - raw keystrokes (use \\r for Enter, \\u0003 for Ctrl-C), for prompts/editors
+  wait_for(session, pattern, timeout_secs)
+  close_session(session)
+
+Rules: it is the same shell I am typing in, so read_screen first and do not interrupt what I am doing. Ask before anything destructive. I may have to approve each action in the app, so wait for it. Never print or store the token."
+        .replace("@URL@", url)
+        .replace("@TOKEN@", token)
+        .replace("@SCOPE@", &scope)
+        .replace("@SID@", &sid)
+}
+
 fn shorten(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
@@ -659,6 +697,17 @@ impl eframe::App for App {
                         snippet(ui, "cli", "CLI example (Claude Code syntax; other clients differ)", &cli(&tok_masked), &cli(&token), &mut self.copied);
                     }
                     ui.add_space(8.0);
+                    ui.label(small(
+                        "Chat already open, or a tool without MCP support? Paste a ready-made briefing into it. It contains your token, so paste it only into an AI you trust.",
+                        ON_VAR,
+                    ));
+                    let just = self.copied.is_some_and(|(k, t)| k == "brief" && t.elapsed() < Duration::from_millis(1800));
+                    if primary_btn(ui, if just { "Copied instructions" } else { "Copy instructions for any AI" }, true).clicked() {
+                        ui.ctx().copy_text(agent_instructions(&url, &token, scoped_session.as_ref().map(|s| s.id)));
+                        self.copied = Some(("brief", Instant::now()));
+                        ui.ctx().request_repaint_after(Duration::from_millis(1900));
+                    }
+                    ui.add_space(8.0);
                     let mut req = self.hub.require_approval.load(Ordering::SeqCst);
                     if ui.checkbox(&mut req, "Require my approval for AI actions").changed() {
                         self.hub.require_approval.store(req, Ordering::SeqCst);
@@ -897,5 +946,27 @@ fn key_bytes(key: Key, m: egui::Modifiers, app_cursor: bool) -> Option<String> {
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::agent_instructions;
+
+    #[test]
+    fn briefing_fills_placeholders_and_has_valid_json_example() {
+        let t = agent_instructions("http://127.0.0.1:47821/mcp", "TOKEN123", None);
+        assert!(t.contains("http://127.0.0.1:47821/mcp") && t.contains("TOKEN123"));
+        assert!(!t.contains('@'), "unreplaced placeholder: {t}");
+        let body = t.split("-d '").nth(1).unwrap().split('\'').next().unwrap();
+        let v: serde_json::Value = serde_json::from_str(body).expect("example body must be valid JSON");
+        assert_eq!(v["params"]["name"], "read_screen");
+    }
+
+    #[test]
+    fn bound_briefing_mentions_the_session() {
+        let t = agent_instructions("http://127.0.0.1:47821/mcp/session/7", "T", Some(7));
+        assert!(t.contains("bound to terminal session 7"));
+        assert!(t.contains("\"session\":7"));
     }
 }
