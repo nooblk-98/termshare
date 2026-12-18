@@ -264,6 +264,8 @@ pub struct Session {
     pub alive: AtomicBool,
     pub scroll: Mutex<usize>,
     pub marks: Mutex<Vec<Mark>>,
+    /// Absolute rows where the person pressed Enter (their command lines).
+    pub human_rows: Mutex<Vec<usize>>,
     events: Mutex<Vec<PromptEvent>>,
     io: Mutex<Option<Io>>,
     size: Mutex<(u16, u16)>,
@@ -289,6 +291,16 @@ impl Session {
     /// Keystrokes typed by the human: also marks "the human is typing".
     pub fn write_human(&self, data: &[u8]) {
         *self.last_human.lock().unwrap() = Instant::now();
+        if data.iter().any(|b| *b == b'\r' || *b == b'\n') {
+            let row = self.abs_cursor();
+            let mut rows = self.human_rows.lock().unwrap();
+            if rows.last() != Some(&row) {
+                rows.push(row);
+                if rows.len() > 500 {
+                    rows.remove(0);
+                }
+            }
+        }
         self.write(data);
     }
 
@@ -718,6 +730,7 @@ impl Hub {
             alive: AtomicBool::new(false),
             scroll: Mutex::new(0),
             marks: Mutex::new(vec![]),
+            human_rows: Mutex::new(vec![]),
             events: Mutex::new(vec![]),
             io: Mutex::new(None),
             size: Mutex::new((cols, rows)),
@@ -931,18 +944,25 @@ impl Hub {
     }
 
     pub fn resolve(&self, id: u32, d: Decision) {
-        let tx = {
+        let taken = {
             let mut pending = self.pending.lock().unwrap();
             match pending.iter().position(|p| p.id == id) {
                 Some(i) if pending[i].tx.is_some() => {
                     let p = pending.remove(i);
-                    p.tx
+                    p.tx.map(|tx| (tx, p.what, p.session))
                 }
                 _ => None,
             }
         };
-        if let Some(tx) = tx {
+        if let Some((tx, what, session)) = taken {
+            let verb = match d {
+                Decision::Deny => "denied",
+                Decision::Once => "allowed",
+                Decision::Session => "allowed for this session:",
+                Decision::AlwaysReadOnly => "always allowed read-only:",
+            };
             let _ = tx.send(d);
+            self.log(Source::System, "you", session.unwrap_or(0), format!("you {verb} {what}"));
             self.wake();
         }
     }

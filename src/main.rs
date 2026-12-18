@@ -1,12 +1,15 @@
 // Pure GUI app on Windows: never opens a console window (debug builds included).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod approval_routing;
+mod gutter;
 mod hub;
 mod icons;
 mod mcp;
 mod notify;
 mod safety;
 mod settings;
+mod timeline;
 mod tray;
 mod ui;
 

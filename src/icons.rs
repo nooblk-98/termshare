@@ -1,6 +1,7 @@
 //! Small vector icon set painted with egui's painter (no font glyphs, no
 //! network fetches). Used for tab strip, panel controls, toolbar and dialogs.
 
+use crate::ui::pal;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
@@ -27,6 +28,10 @@ pub enum Icon {
     Plug,
     ChevronUp,
     ChevronDown,
+    Lock,
+    Eye,
+    Keyboard,
+    Bolt,
 }
 
 fn pt(c: Pos2, r: f32, x: f32, y: f32) -> Pos2 {
@@ -170,6 +175,51 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line(pt(c, r, -0.42, -0.2), pt(c, r, 0.0, 0.24));
             line(pt(c, r, 0.0, 0.24), pt(c, r, 0.42, -0.2));
         }
+        Icon::Lock => {
+            let body = Rect::from_center_size(c + Vec2::new(0.0, r * 0.2), Vec2::new(r * 0.95, r * 0.7));
+            painter.rect_stroke(body, CornerRadius::same(2), st, StrokeKind::Inside);
+            let shackle = vec![
+                pt(c, r, -0.26, -0.15),
+                pt(c, r, -0.26, -0.4),
+                pt(c, r, -0.1, -0.6),
+                pt(c, r, 0.1, -0.6),
+                pt(c, r, 0.26, -0.4),
+                pt(c, r, 0.26, -0.15),
+            ];
+            painter.add(egui::Shape::line(shackle, st));
+        }
+        Icon::Eye => {
+            let mut top = Vec::new();
+            let mut bottom = Vec::new();
+            for i in 0..=16 {
+                let x = -0.78 + 1.56 * (i as f32 / 16.0);
+                let y = 0.42 * (1.0 - (x / 0.78) * (x / 0.78));
+                top.push(pt(c, r, x, -y));
+                bottom.push(pt(c, r, x, y));
+            }
+            painter.add(egui::Shape::line(top, st));
+            painter.add(egui::Shape::line(bottom, st));
+            painter.circle_stroke(c, r * 0.2, st);
+        }
+        Icon::Keyboard => {
+            let body = Rect::from_center_size(c, Vec2::new(r * 1.6, r * 0.96));
+            painter.rect_stroke(body, CornerRadius::same(2), st, StrokeKind::Inside);
+            for i in 0..4 {
+                painter.circle_filled(pt(c, r, -0.48 + i as f32 * 0.32, -0.14), r * 0.06, color);
+            }
+            line(pt(c, r, -0.32, 0.18), pt(c, r, 0.32, 0.18));
+        }
+        Icon::Bolt => {
+            let pts = vec![
+                pt(c, r, 0.18, -0.72),
+                pt(c, r, -0.4, 0.1),
+                pt(c, r, -0.02, 0.1),
+                pt(c, r, -0.18, 0.72),
+                pt(c, r, 0.4, -0.12),
+                pt(c, r, 0.02, -0.12),
+            ];
+            painter.add(egui::Shape::closed_line(pts, thin));
+        }
     }
 }
 
@@ -192,9 +242,9 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: impl IconSize, tooltip: &str, 
     let size = size.px();
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size + 8.0), Sense::click());
     let fill = if active {
-        HIGH
+        pal().high
     } else if resp.hovered() {
-        HIGHEST
+        pal().highest
     } else {
         Color32::TRANSPARENT
     };
@@ -202,11 +252,11 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: impl IconSize, tooltip: &str, 
         ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
     }
     let color = if active {
-        PRIMARY
+        pal().primary
     } else if resp.hovered() {
-        ON
+        pal().on
     } else {
-        ON_VAR
+        pal().on_var
     };
     paint_icon(ui.painter(), rect.shrink(6.0), icon, color);
     resp.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -215,7 +265,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: impl IconSize, tooltip: &str, 
 /// Pill/button with a painted icon and text (used instead of ad-hoc glyphs).
 pub fn icon_text_button(ui: &mut Ui, icon: Icon, text: &str, primary: bool, full: bool) -> Response {
     let font = FontId::proportional(13.5);
-    let text_color = if primary { ON_PRIMARY } else { ON };
+    let text_color = if primary { pal().on_primary } else { pal().on };
     let text_w = ui
         .ctx()
         .fonts_mut(|f| f.layout_no_wrap(text.to_string(), font.clone(), text_color).size().x);
@@ -226,16 +276,16 @@ pub fn icon_text_button(ui: &mut Ui, icon: Icon, text: &str, primary: bool, full
     };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
     let fill = if primary {
-        if resp.hovered() { PRIMARY.linear_multiply(0.88) } else { PRIMARY }
+        if resp.hovered() { pal().primary.linear_multiply(0.88) } else { pal().primary }
     } else if resp.hovered() {
-        HIGHEST
+        pal().highest
     } else {
-        HIGH
+        pal().high
     };
     let corner = CornerRadius::same(6);
     ui.painter().rect_filled(rect, corner, fill);
     if !primary {
-        ui.painter().rect_stroke(rect, corner, Stroke::new(1.0, OUTLINE_VAR), StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, corner, Stroke::new(1.0, pal().outline_var), StrokeKind::Inside);
     }
     let group_w = 16.0 + 6.0 + text_w;
     let start_x = rect.center().x - group_w * 0.5;
@@ -251,11 +301,3 @@ pub fn icon_text_button(ui: &mut Ui, icon: Icon, text: &str, primary: bool, full
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-// Palette used by icons (kept in sync with ui.rs tokens).
-const ON: Color32 = Color32::from_rgb(0xE2, 0xE2, 0xE9);
-const ON_VAR: Color32 = Color32::from_rgb(0xC2, 0xC6, 0xD6);
-const OUTLINE_VAR: Color32 = Color32::from_rgb(0x42, 0x47, 0x54);
-const PRIMARY: Color32 = Color32::from_rgb(0xAD, 0xC6, 0xFF);
-const ON_PRIMARY: Color32 = Color32::from_rgb(0x00, 0x2E, 0x6A);
-const HIGH: Color32 = Color32::from_rgb(0x28, 0x2A, 0x2F);
-const HIGHEST: Color32 = Color32::from_rgb(0x33, 0x35, 0x3A);
