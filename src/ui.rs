@@ -2,7 +2,9 @@
 //! from the vt100 screen), status footer, and the AI / MCP inspector sidebar.
 //! Colours follow the dark Material-style tokens of the design mock.
 
-use crate::hub::{Decision, Hub, Session, Source};
+use crate::hub::{
+    ActivityFilter, ActivityStatus, Decision, Hub, LogEntry, Session, SessionMode, Source, activity_markdown, activity_matches,
+};
 use crate::safety::Class;
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2,
@@ -40,19 +42,34 @@ struct Sel {
     scroll: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnTab {
+    Claude,
+    Codex,
+    OpenCode,
+    Other,
+}
+
 pub struct App {
     sel: Option<Sel>,
     hub: Arc<Hub>,
-    token: String,
     selected: Option<u32>,
     ssh_input: String,
     error: String,
     font: FontId,
     logo: egui::TextureHandle,
     show_connect: bool,
-    conn_fmt: usize,
+    conn_tab: ConnTab,
     conn_scope: usize,
+    conn_test_started: Option<Instant>,
+    confirm_regen: bool,
+    /// Approval card that was clicked to receive Enter/Esc shortcuts.
+    approval_focus: Option<u32>,
     copied: Option<(&'static str, Instant)>,
+    act_agent: Option<String>,
+    act_session: Option<u32>,
+    act_status: ActivityStatus,
+    expanded_activity: std::collections::HashSet<usize>,
     /// Session shown in the second split pane (if any).
     other: Option<u32>,
     /// Which pane holds focus: false = first (left/top), true = second.
@@ -140,7 +157,7 @@ impl Replay {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, hub: Arc<Hub>, token: String, crashed: bool) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, hub: Arc<Hub>, crashed: bool) -> Self {
         *hub.repaint.lock().unwrap() = Some(cc.egui_ctx.clone());
         cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark)); // dark title bar
         install_fonts(&cc.egui_ctx);
@@ -171,16 +188,22 @@ impl App {
             notice: None,
             _tray: tray,
             hub,
-            token,
             selected,
             ssh_input: String::new(),
             error: String::new(),
             font: FontId::monospace(font_size),
             logo,
             show_connect: false,
-            conn_fmt: 0,
+            conn_tab: ConnTab::Claude,
             conn_scope: 0,
+            conn_test_started: None,
+            confirm_regen: false,
+            approval_focus: None,
             copied: None,
+            act_agent: None,
+            act_session: None,
+            act_status: ActivityStatus::All,
+            expanded_activity: std::collections::HashSet::new(),
         }
     }
 
@@ -203,11 +226,7 @@ impl App {
     }
 
     fn export_activity(&mut self) {
-        let dir = std::env::var("USERPROFILE")
-            .map(|h| std::path::PathBuf::from(h).join("Documents"))
-            .ok()
-            .filter(|d| d.is_dir())
-            .unwrap_or_else(crate::settings::data_dir);
+        let dir = export_dir();
         let path = dir.join(format!("termshare-activity-{}.jsonl", chrono::Local::now().format("%Y%m%d-%H%M%S")));
         match std::fs::copy(crate::hub::audit_path(), &path) {
             Ok(_) => {
@@ -217,6 +236,219 @@ impl App {
             Err(e) => self.toast(format!("Nothing to export yet ({e})")),
         }
     }
+
+    fn export_runbook(&mut self) {
+        let entries = self.hub.activity.lock().unwrap().clone();
+        if entries.is_empty() {
+            self.toast("Nothing to export yet");
+            return;
+        }
+        let dir = export_dir();
+        let path = dir.join(format!("termshare-runbook-{}.md", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+        let generated = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+        match std::fs::write(&path, activity_markdown(&entries, &generated)) {
+            Ok(_) => {
+                reveal(&path);
+                self.toast(format!("Runbook exported to {}", path.display()));
+            }
+            Err(e) => self.toast(format!("Could not export runbook: {e}")),
+        }
+    }
+}
+
+fn export_dir() -> std::path::PathBuf {
+    std::env::var("USERPROFILE")
+        .map(|h| std::path::PathBuf::from(h).join("Documents"))
+        .ok()
+        .filter(|d| d.is_dir())
+        .unwrap_or_else(crate::settings::data_dir)
+}
+
+// ---------- agent colours + per-session mode control ----------
+
+pub const AGENT_PALETTE: [Color32; 8] = [
+    Color32::from_rgb(0xAD, 0xC6, 0xFF),
+    Color32::from_rgb(0x4E, 0xDE, 0xA3),
+    Color32::from_rgb(0xFF, 0xB7, 0x86),
+    Color32::from_rgb(0xE8, 0x9E, 0xF0),
+    Color32::from_rgb(0xF2, 0xCC, 0x7A),
+    Color32::from_rgb(0x7F, 0xD8, 0xE8),
+    Color32::from_rgb(0xFF, 0x9E, 0xB5),
+    Color32::from_rgb(0xB8, 0xC4, 0xE0),
+];
+
+pub fn agent_color_index(name: &str) -> usize {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (h as usize) % AGENT_PALETTE.len()
+}
+
+pub fn agent_color(name: &str) -> Color32 {
+    if name == "you" {
+        PRIMARY
+    } else {
+        AGENT_PALETTE[agent_color_index(name)]
+    }
+}
+
+fn fmt_elapsed(d: Duration) -> String {
+    let s = d.as_secs();
+    format!("{:02}:{:02}", s / 60, s % 60)
+}
+
+fn truncate_output(text: &str, max_lines: usize, max_chars: usize) -> String {
+    let total_lines = text.lines().count();
+    let mut out = text.lines().take(max_lines).collect::<Vec<_>>().join("\n");
+    let mut cut = total_lines > max_lines;
+    if out.chars().count() > max_chars {
+        out = out.chars().take(max_chars).collect();
+        cut = true;
+    }
+    if cut {
+        out.push('…');
+    }
+    out
+}
+
+fn mode_chip(mode: SessionMode) -> &'static str {
+    match mode {
+        SessionMode::Private => "Private",
+        SessionMode::ReadOnly => "AI·ro",
+        SessionMode::TypeOnly => "AI·type",
+        SessionMode::Auto => "AI·auto",
+    }
+}
+
+fn mode_description(mode: SessionMode) -> &'static str {
+    match mode {
+        SessionMode::Private => "Agents cannot see or control this session.",
+        SessionMode::ReadOnly => "Agents can look, and only read-only commands (ls, df, cat…) are allowed.",
+        SessionMode::TypeOnly => "Agents type commands without Enter; you press Enter to run them.",
+        SessionMode::Auto => "Agents can run commands (your approval rules still apply).",
+    }
+}
+
+/// Segmented control for the four per-session AI modes. Returns the clicked mode.
+fn session_mode_control(ui: &mut egui::Ui, current: SessionMode) -> Option<SessionMode> {
+    let mut picked = None;
+    Frame::new()
+        .fill(LOWEST)
+        .stroke(Stroke::new(1.0, OUTLINE_VAR))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(2))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().button_padding = Vec2::new(7.0, 4.0);
+            ui.horizontal(|ui| {
+                for m in SessionMode::ALL {
+                    let selected = m == current;
+                    let b = egui::Button::new(RichText::new(m.label()).size(11.5).color(if selected { ON } else { ON_VAR }))
+                        .fill(if selected { HIGH } else { Color32::TRANSPARENT })
+                        .stroke(if selected { Stroke::new(1.0, ACCENT) } else { Stroke::NONE })
+                        .corner_radius(CornerRadius::same(6));
+                    if ui.add(b).on_hover_text(mode_description(m)).clicked() {
+                        picked = Some(m);
+                    }
+                }
+            });
+        });
+    picked
+}
+
+fn set_session_mode(hub: &Arc<Hub>, s: &Arc<Session>, mode: SessionMode) {
+    let old = s.mode();
+    if old == mode {
+        return;
+    }
+    s.set_mode(mode);
+    let msg = match (old, mode) {
+        (SessionMode::Private, _) => format!("shared with AI (mode: {})", mode.label()),
+        (_, SessionMode::Private) => "stopped sharing with AI".to_string(),
+        _ => format!("AI mode: {}", mode.label()),
+    };
+    hub.log(Source::System, "you", s.id, msg);
+    hub.wake();
+}
+
+// ---------- connect wizard snippets (pure, unit-tested) ----------
+
+pub fn mask_token(token: &str) -> String {
+    let prefix: String = token.chars().take(6).collect();
+    format!("{prefix}…")
+}
+
+fn toml_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+pub fn claude_mcp_command(url: &str, token: &str) -> String {
+    format!("claude mcp add --transport http termshare {url} --header \"Authorization: Bearer {token}\"")
+}
+
+pub fn codex_toml(url: &str, token: &str) -> String {
+    format!(
+        "[mcp_servers.termshare]\nurl = {}\nhttp_headers = {{ Authorization = {} }}\n",
+        toml_quote(url),
+        toml_quote(&format!("Bearer {token}"))
+    )
+}
+
+pub fn codex_env_toml(url: &str) -> String {
+    format!("[mcp_servers.termshare]\nurl = {}\nbearer_token_env_var = \"TERMSHARE_TOKEN\"\n", toml_quote(url))
+}
+
+pub fn codex_env_export(token: &str) -> String {
+    format!("$env:TERMSHARE_TOKEN = {}", toml_quote(token))
+}
+
+pub fn opencode_config(url: &str, token: &str) -> String {
+    let v = serde_json::json!({
+        "$schema": "https://opencode.ai/config.json",
+        "mcp": {
+            "servers": {
+                "termshare": {
+                    "type": "remote",
+                    "url": url,
+                    "headers": { "Authorization": format!("Bearer {token}") }
+                }
+            }
+        }
+    });
+    serde_json::to_string_pretty(&v).unwrap_or_default()
+}
+
+pub fn opencode_cli(url: &str, token: &str) -> String {
+    format!("opencode mcp add termshare --url \"{url}\" --header \"Authorization=Bearer {token}\"")
+}
+
+pub fn mcp_servers_json(name: &str, url: &str, token: &str) -> String {
+    let v = serde_json::json!({
+        "mcpServers": {
+            name: {
+                "type": "http",
+                "url": url,
+                "headers": { "Authorization": format!("Bearer {token}") }
+            }
+        }
+    });
+    serde_json::to_string_pretty(&v).unwrap_or_default()
 }
 
 /// Select a file in Explorer (Windows) or open its folder elsewhere.
@@ -558,6 +790,11 @@ fn xterm_color(c: vt100::Color, default: Color32) -> Color32 {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // A click anywhere drops approval keyboard focus; clicking a card's header
+        // below re-arms it for that card only.
+        if ctx.input(|i| i.pointer.any_click()) {
+            self.approval_focus = None;
+        }
 
         // window state: focus tracking (for toasts), tray hide-on-close, "show" requests
         self.hub.window_focused.store(ctx.input(|i| i.focused), Ordering::SeqCst);
@@ -590,14 +827,18 @@ impl eframe::App for App {
         let status = self.hub.mcp_status.lock().unwrap().clone();
         let listening = status.starts_with("http");
         let port = status.rsplit(':').next().and_then(|x| x.strip_suffix("/mcp")).unwrap_or("?").to_string();
-        let activity: Vec<(Source, String, u32, String, String, Option<String>)> = self
+        let activity: Vec<LogEntry> = self.hub.activity.lock().unwrap().clone();
+        let pending_all: Vec<(u32, Option<u32>, String, String, Class)> = self
             .hub
-            .activity
+            .pending
             .lock()
             .unwrap()
             .iter()
-            .map(|e| (e.source, e.agent.clone(), e.session, e.text.clone(), e.time.clone(), e.status.clone()))
+            .map(|p| (p.id, p.session, p.agent.clone(), p.what.clone(), p.class.clone()))
             .collect();
+        if self.approval_focus.is_some_and(|fid| !pending_all.iter().any(|(id, ..)| *id == fid)) {
+            self.approval_focus = None;
+        }
         let paused = self.hub.paused.load(Ordering::SeqCst);
 
         // --- banners: crash notice, transient toast ---
@@ -738,11 +979,14 @@ impl eframe::App for App {
                 }
             });
 
-        // --- right sidebar: AI / MCP ---
+        // --- right sidebar: AI / MCP hub ---
+        let mut do_export_json = false;
+        let mut do_export_md = false;
         egui::Panel::right("side")
             .exact_size(340.0)
             .frame(Frame::new().fill(LOW).inner_margin(Margin::same(16)))
             .show(ui, |ui| {
+                let hub = self.hub.clone();
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("AI / MCP").strong().size(18.0));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -753,131 +997,341 @@ impl eframe::App for App {
                         }
                     });
                 });
+                if !pending_all.is_empty() {
+                    ui.horizontal(|ui| {
+                        pill(ui, ERROR, &format!("{} pending approval{}", pending_all.len(), if pending_all.len() == 1 { "" } else { "s" }), ERROR);
+                    });
+                }
                 ui.add_space(4.0);
-
                 if connect_button(ui, "Connect AI agent").clicked() {
                     self.show_connect = true;
+                    self.confirm_regen = false;
+                    self.conn_test_started = None;
                 }
-                let mut req = self.hub.require_approval.load(Ordering::SeqCst);
-                if ui.checkbox(&mut req, "Require my approval for AI actions").changed() {
-                    self.hub.set_require_approval(req);
-                }
-                let mut manual = self.hub.manual_enter.load(Ordering::SeqCst);
-                ui.label(small("When AI sends a command", ON_VAR));
-                ui.horizontal(|ui| {
-                    let a = ui.selectable_value(&mut manual, false, "Run automatically");
-                    let b = ui.selectable_value(&mut manual, true, "Type only: I press Enter");
-                    if a.changed() || b.changed() || a.clicked() || b.clicked() {
-                        self.hub.set_manual_enter(manual);
-                    }
-                });
                 let pause_label = if paused { "▶  Resume AI access" } else { "⏸  Pause AI" };
                 let pause_resp = if paused { primary_btn(ui, pause_label, true) } else { secondary_btn(ui, pause_label, true) };
                 if pause_resp.on_hover_text("Instantly refuses every AI tool call until resumed").clicked() {
-                    self.hub.paused.store(!paused, Ordering::SeqCst);
-                    self.hub.log(Source::System, "you", 0, if paused { "resumed AI access" } else { "paused AI access" });
+                    hub.paused.store(!paused, Ordering::SeqCst);
+                    hub.log(Source::System, "you", 0, if paused { "resumed AI access" } else { "paused AI access" });
                 }
                 if paused {
                     ui.label(small("AI access is paused: all tool calls are being refused.", TERTIARY));
                 }
+                ui.add_space(4.0);
 
-                // pending approvals
-                let pending: Vec<(u32, Option<u32>, String, String, Class)> = self
-                    .hub
-                    .pending
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(|p| (p.id, p.session, p.agent.clone(), p.what.clone(), p.class.clone()))
-                    .collect();
-                for (id, sess, agent, what, class) in pending {
-                    let mut decision = None;
-                    let dangerous = matches!(class, Class::Dangerous(_));
-                    card(ui, if dangerous { ERROR } else { TERTIARY }, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(small(if dangerous { "Dangerous command: approval required" } else { "Pending approval" }, if dangerous { ERROR } else { TERTIARY }));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let who = match sess {
-                                    Some(s) => format!("[{} #{s}]", shorten(&agent, 18)),
-                                    None => format!("[{}]", shorten(&agent, 18)),
-                                };
-                                ui.label(mono(who).color(PRIMARY));
-                            });
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    // ---- approvals ----
+                    ui.label(
+                        RichText::new(if pending_all.is_empty() { "Approvals".to_string() } else { format!("Approvals ({})", pending_all.len()) })
+                            .strong()
+                            .size(14.0),
+                    );
+                    let mut req = hub.require_approval.load(Ordering::SeqCst);
+                    if ui.checkbox(&mut req, "Require my approval for AI actions").changed() {
+                        hub.set_require_approval(req);
+                    }
+                    if pending_all.is_empty() {
+                        ui.label(small("No approvals waiting.", ON_VAR));
+                    }
+                    for (id, sess, agent, what, class) in pending_all.clone() {
+                        let mut decision: Option<Decision> = None;
+                        let mut focus_resp: Option<egui::Response> = None;
+                        let mut card_rect: Option<Rect> = None;
+                        let dangerous = matches!(class, Class::Dangerous(_));
+                        let color = agent_color(&agent);
+                        let stroke = if dangerous { ERROR } else { color };
+                        ui.push_id(("approval", id), |ui| {
+                            let frame = Frame::new()
+                                .fill(CONT)
+                                .stroke(Stroke::new(1.0, stroke))
+                                .corner_radius(CornerRadius::same(12))
+                                .inner_margin(Margin::same(12))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    let head = ui.horizontal(|ui| {
+                                        dot(ui, color);
+                                        ui.label(small(shorten(&agent, 20), ON).strong());
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            let (label, col) = match &class {
+                                                Class::ReadOnly => ("Read-only".to_string(), SUCCESS),
+                                                Class::Normal => ("Normal".to_string(), TERTIARY),
+                                                Class::Dangerous(why) => (format!("Dangerous · {why}"), ERROR),
+                                            };
+                                            pill(ui, col, &label, col);
+                                        });
+                                    });
+                                    let fr = ui
+                                        .interact(head.response.rect, ui.scope_id().with("focus"), Sense::click())
+                                        .on_hover_text("Click to focus this card: Enter = Allow once, Esc = Deny");
+                                    if fr.clicked() {
+                                        fr.request_focus();
+                                        self.approval_focus = Some(id);
+                                    }
+                                    let focused_now = self.approval_focus == Some(id) || ui.memory(|m| m.has_focus(fr.id));
+                                    focus_resp = Some(fr);
+                                    let target = match sess {
+                                        Some(i) => match hub.get(i) {
+                                            Some(s) => format!("session #{} · {}", s.id, shorten(&s.name(), 26)),
+                                            None => format!("session #{i} (closed)"),
+                                        },
+                                        None => "new connection".to_string(),
+                                    };
+                                    ui.label(small(format!("Target: {target}"), ON_VAR));
+                                    Frame::new()
+                                        .fill(LOWEST)
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(Margin::same(8))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.add(egui::Label::new(mono(what.clone())).wrap());
+                                        });
+                                    match &class {
+                                        Class::ReadOnly => ui.label(small("Risk: Read-only — only inspects state.", SUCCESS)),
+                                        Class::Normal => ui.label(small("Risk: Normal — changes state and needs your OK.", TERTIARY)),
+                                        Class::Dangerous(why) => ui.label(small(format!("Risk: Dangerous — {why}"), ERROR)),
+                                    };
+                                    if focused_now {
+                                        ui.label(small("Card focused: Enter = Allow once · Esc = Deny", PRIMARY));
+                                    }
+                                    ui.columns(2, |c| {
+                                        if primary_btn(&mut c[0], "Allow once", true).clicked() {
+                                            decision = Some(Decision::Once);
+                                        }
+                                        if secondary_btn(&mut c[1], "Deny", true).clicked() {
+                                            decision = Some(Decision::Deny);
+                                        }
+                                    });
+                                    if !dangerous {
+                                        if sess.is_some() && secondary_btn(ui, "Allow for this session", true).clicked() {
+                                            decision = Some(Decision::Session);
+                                        }
+                                        if class == Class::ReadOnly && secondary_btn(ui, "Always allow read-only commands", true).clicked() {
+                                            decision = Some(Decision::AlwaysReadOnly);
+                                        }
+                                    }
+                                });
+                            card_rect = Some(frame.response.rect);
                         });
-                        Frame::new()
-                            .fill(LOWEST)
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::same(8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(mono(what));
-                            });
-                        ui.columns(2, |c| {
-                            if primary_btn(&mut c[0], "Allow once", true).clicked() {
+                        let focused = self.approval_focus == Some(id)
+                            || focus_resp.as_ref().is_some_and(|r| ui.memory(|m| m.has_focus(r.id)));
+                        if focused {
+                            if ui.input(|i| i.key_pressed(Key::Enter)) {
                                 decision = Some(Decision::Once);
                             }
-                            if secondary_btn(&mut c[1], "Deny", true).clicked() {
+                            if ui.input(|i| i.key_pressed(Key::Escape)) {
                                 decision = Some(Decision::Deny);
                             }
-                        });
-                        if !dangerous {
-                            if sess.is_some() && secondary_btn(ui, "Allow for this session", true).clicked() {
-                                decision = Some(Decision::Session);
-                            }
-                            if class == Class::ReadOnly && secondary_btn(ui, "Always allow read-only commands", true).clicked() {
-                                decision = Some(Decision::AlwaysReadOnly);
+                            if let Some(r) = card_rect {
+                                ui.painter().rect_stroke(r.expand(1.5), CornerRadius::same(12), Stroke::new(1.5, ACCENT), egui::StrokeKind::Outside);
                             }
                         }
-                    });
-                    if let Some(d) = decision {
-                        self.hub.resolve(id, d);
+                        if let Some(d) = decision {
+                            self.approval_focus = None;
+                            hub.resolve(id, d);
+                        }
+                        ui.add_space(4.0);
                     }
-                }
 
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("AI activity").strong().size(14.0));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Export").on_hover_text("Save the full audit log (JSON lines)").clicked() {
-                            self.export_activity();
+                    ui.separator();
+
+                    // ---- per-session AI control ----
+                    ui.label(RichText::new("Session AI control").strong().size(14.0));
+                    if let Some(s) = hub.sessions().iter().find(|s| self.selected == Some(s.id)).cloned() {
+                        ui.label(small(format!("Session #{} · {}", s.id, shorten(&s.name(), 28)), ON_VAR));
+                        if let Some(m) = session_mode_control(ui, s.mode()) {
+                            set_session_mode(&hub, &s, m);
                         }
-                        ui.label(small(format!("{} events", activity.len()), ON_VAR));
+                        ui.label(small(mode_description(s.mode()), ON_VAR));
+                    } else {
+                        ui.label(small("No active session. Open a local shell or connect to a host.", ON_VAR));
+                    }
+
+                    ui.separator();
+
+                    // ---- connected agents ----
+                    let clients = hub.client_snapshot();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Connected agents").strong().size(14.0));
+                        ui.label(small(format!("{} live", clients.len()), ON_VAR));
                     });
-                });
-                egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-                    for (src, agent, sess, text, time, st) in &activity {
-                        card(ui, OUTLINE_VAR, |ui| {
+                    if clients.is_empty() {
+                        ui.label(small("No agents connected yet. Use Connect AI agent above.", ON_VAR));
+                    }
+                    for (sid, info) in &clients {
+                        let col = agent_color(&info.name);
+                        let mut toggle_pause: Option<bool> = None;
+                        let mut disconnect = false;
+                        card(ui, if info.paused { TERTIARY } else { col }, |ui| {
                             ui.horizontal(|ui| {
-                                let tag = match (src, *sess) {
-                                    (Source::Ai, n) => format!("[{} #{n}]", shorten(agent, 16)),
-                                    (Source::System, 0) => "[you]".to_string(),
-                                    (Source::System, n) => format!("[you #{n}]"),
-                                };
-                                ui.label(mono(tag).color(PRIMARY));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match st {
-                                    Some(s) if s == "exit 0" => ui.label(small(s.clone(), SUCCESS)),
-                                    Some(s) => ui.label(small(s.clone(), TERTIARY)),
-                                    None => ui.label(small(time.clone(), ON_VAR)),
+                                dot(ui, col);
+                                ui.label(small(shorten(&info.name, 24), ON).strong());
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if info.paused {
+                                        pill(ui, TERTIARY, "Paused", TERTIARY);
+                                    } else {
+                                        ui.label(small(format!("{} call{}", info.calls, if info.calls == 1 { "" } else { "s" }), ON_VAR));
+                                    }
                                 });
                             });
-                            ui.label(mono(text.clone()).color(ON_VAR));
+                            let ago = info.last_seen.elapsed().as_secs();
+                            ui.label(small(
+                                format!("first seen {} · last call {} ({ago}s ago)", info.first_seen_text, info.last_seen_text),
+                                ON_VAR,
+                            ));
+                            let touched = if info.sessions.is_empty() {
+                                "no sessions touched yet".to_string()
+                            } else {
+                                format!("sessions {}", info.sessions.iter().map(|i| format!("#{i}")).collect::<Vec<_>>().join(", "))
+                            };
+                            ui.label(small(touched, ON_VAR));
+                            ui.horizontal(|ui| {
+                                if ui.small_button(if info.paused { "Resume" } else { "Pause" }).clicked() {
+                                    toggle_pause = Some(!info.paused);
+                                }
+                                if ui
+                                    .small_button("Disconnect")
+                                    .on_hover_text("Refuse this agent's session id until it reconnects")
+                                    .clicked()
+                                {
+                                    disconnect = true;
+                                }
+                            });
                         });
+                        if let Some(p) = toggle_pause {
+                            hub.set_client_paused(sid, p);
+                            hub.log(Source::System, "you", 0, format!("{} agent {}", if p { "paused" } else { "resumed" }, info.name));
+                        }
+                        if disconnect {
+                            hub.revoke_client(sid);
+                            self.toast(format!("Disconnected {}; it must reconnect", info.name));
+                        }
+                    }
+
+                    ui.separator();
+
+                    // ---- activity timeline ----
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Activity").strong().size(14.0));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("Runbook .md").on_hover_text("Export Markdown runbook (who ran what, exit status)").clicked() {
+                                do_export_md = true;
+                            }
+                            if ui.small_button("JSONL").on_hover_text("Export the full audit log (JSON lines)").clicked() {
+                                do_export_json = true;
+                            }
+                        });
+                    });
+                    let mut agents: Vec<String> = activity.iter().map(|e| e.agent.clone()).collect();
+                    agents.sort();
+                    agents.dedup();
+                    let mut sess_ids: Vec<u32> = activity.iter().map(|e| e.session).filter(|n| *n > 0).collect();
+                    sess_ids.sort_unstable();
+                    sess_ids.dedup();
+                    ui.horizontal_wrapped(|ui| {
+                        egui::ComboBox::from_id_salt("act_agent")
+                            .selected_text(self.act_agent.clone().unwrap_or_else(|| "All agents".into()))
+                            .width(98.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.act_agent, None, "All agents");
+                                for a in &agents {
+                                    ui.selectable_value(&mut self.act_agent, Some(a.clone()), a);
+                                }
+                            });
+                        egui::ComboBox::from_id_salt("act_session")
+                            .selected_text(self.act_session.map(|s| format!("#{s}")).unwrap_or_else(|| "All sessions".into()))
+                            .width(96.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.act_session, None, "All sessions");
+                                for s in &sess_ids {
+                                    ui.selectable_value(&mut self.act_session, Some(*s), format!("#{s}"));
+                                }
+                            });
+                        egui::ComboBox::from_id_salt("act_status")
+                            .selected_text(match self.act_status {
+                                ActivityStatus::All => "All statuses",
+                                ActivityStatus::Ok => "Exit 0",
+                                ActivityStatus::Failed => "Non-zero exit",
+                                ActivityStatus::Other => "Other / none",
+                            })
+                            .width(100.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.act_status, ActivityStatus::All, "All statuses");
+                                ui.selectable_value(&mut self.act_status, ActivityStatus::Ok, "Exit 0");
+                                ui.selectable_value(&mut self.act_status, ActivityStatus::Failed, "Non-zero exit");
+                                ui.selectable_value(&mut self.act_status, ActivityStatus::Other, "Other / none");
+                            });
+                    });
+                    let filter = ActivityFilter { agent: self.act_agent.clone(), session: self.act_session, status: self.act_status };
+                    let shown_count = activity.iter().filter(|e| activity_matches(&filter, e)).count();
+                    ui.label(small(format!("Showing {shown_count} of {} events", activity.len()), ON_VAR));
+                    if activity.is_empty() {
+                        ui.label(small("No activity yet. Agent commands and input appear here.", ON_VAR));
+                    }
+                    for (idx, e) in activity.iter().enumerate() {
+                        if !activity_matches(&filter, e) {
+                            continue;
+                        }
+                        let color = agent_color(&e.agent);
+                        let tag = match (e.source, e.session) {
+                            (Source::Ai, n) => format!("[{} #{n}]", shorten(&e.agent, 16)),
+                            (Source::System, 0) => format!("[{}]", shorten(&e.agent, 16)),
+                            (Source::System, n) => format!("[{} #{n}]", shorten(&e.agent, 16)),
+                        };
+                        let long = e.text.lines().count() > 4 || e.text.chars().count() > 240;
+                        let expanded = self.expanded_activity.contains(&idx);
+                        let shown = if long && !expanded { truncate_output(&e.text, 4, 240) } else { e.text.clone() };
+                        let mut toggle = false;
+                        card(ui, OUTLINE_VAR, |ui| {
+                            ui.horizontal(|ui| {
+                                dot(ui, color);
+                                ui.label(mono(tag.clone()).color(color));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &e.status {
+                                    Some(s) if s == "exit 0" => ui.label(small(s.clone(), SUCCESS)),
+                                    Some(s) => ui.label(small(s.clone(), TERTIARY)),
+                                    None => ui.label(small(e.time.clone(), ON_VAR)),
+                                });
+                            });
+                            ui.add(egui::Label::new(mono(shown).color(ON_VAR)).wrap());
+                            if long {
+                                let label = if expanded { "Show less".to_string() } else { format!("Show all ({} lines)", e.text.lines().count()) };
+                                if ui.small_button(label).clicked() {
+                                    toggle = true;
+                                }
+                            }
+                        });
+                        if toggle {
+                            if expanded {
+                                self.expanded_activity.remove(&idx);
+                            } else {
+                                self.expanded_activity.insert(idx);
+                            }
+                        }
                     }
                 });
             });
+        if do_export_json {
+            self.export_activity();
+        }
+        if do_export_md {
+            self.export_runbook();
+        }
 
-        // --- session tabs (left column) ---
+        // --- session tabs + active-session toolbar (left column) ---
         egui::Panel::top("tabs")
             .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(12, 6)))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let mut close = None;
-                    let mut pick = None;
-                    let mut commit_rename: Option<(u32, String)> = None;
+                let mut close = None;
+                let mut pick = None;
+                let mut stop_id = None;
+                let mut commit_rename: Option<(u32, String)> = None;
+                ui.horizontal_wrapped(|ui| {
                     for s in &sessions {
                         let alive = s.alive.load(Ordering::SeqCst);
                         let selected = self.selected == Some(s.id);
                         let in_other = self.other == Some(s.id);
+                        let mode = s.mode();
+                        let pending_here = pending_all.iter().filter(|(_, sess, _, _, _)| *sess == Some(s.id)).count();
+                        let run = s.running();
                         let (fill, stroke, text_col) = if selected {
                             (HIGH, OUTLINE_VAR, ON)
                         } else if in_other {
@@ -891,41 +1345,72 @@ impl eframe::App for App {
                             .corner_radius(CornerRadius::same(6))
                             .inner_margin(Margin::symmetric(10, 4))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    dot(ui, if alive { SUCCESS } else { OUTLINE });
-                                    let renaming_this = self.renaming.as_ref().is_some_and(|(id, _)| *id == s.id);
-                                    if renaming_this {
-                                        let buf = &mut self.renaming.as_mut().unwrap().1;
-                                        let r = ui.add(
-                                            egui::TextEdit::singleline(buf)
-                                                .font(egui::TextStyle::Monospace)
-                                                .desired_width(150.0),
-                                        );
-                                        r.request_focus();
-                                        let esc = ui.input(|i| i.key_pressed(Key::Escape));
-                                        if r.lost_focus() && !esc {
-                                            commit_rename = Some((s.id, buf.clone()));
-                                        } else if esc {
-                                            commit_rename = Some((s.id, String::new()));
+                                ui.vertical(|ui| {
+                                    ui.horizontal(|ui| {
+                                        dot(ui, if alive { SUCCESS } else { OUTLINE });
+                                        let renaming_this = self.renaming.as_ref().is_some_and(|(id, _)| *id == s.id);
+                                        if renaming_this {
+                                            let buf = &mut self.renaming.as_mut().unwrap().1;
+                                            let r = ui.add(
+                                                egui::TextEdit::singleline(buf)
+                                                    .font(egui::TextStyle::Monospace)
+                                                    .desired_width(150.0),
+                                            );
+                                            r.request_focus();
+                                            let esc = ui.input(|i| i.key_pressed(Key::Escape));
+                                            if r.lost_focus() && !esc {
+                                                commit_rename = Some((s.id, buf.clone()));
+                                            } else if esc {
+                                                commit_rename = Some((s.id, String::new()));
+                                            }
+                                        } else {
+                                            let lbl = ui
+                                                .add(
+                                                    egui::Label::new(mono(format!("{} {}", s.id, shorten(&s.name(), 24))).color(text_col))
+                                                        .sense(Sense::click()),
+                                                )
+                                                .on_hover_text(format!("{}\nDouble-click to rename", s.name()));
+                                            if lbl.double_clicked() {
+                                                self.renaming = Some((s.id, s.name()));
+                                            } else if lbl.clicked() {
+                                                pick = Some(s.id);
+                                            }
                                         }
-                                    } else {
-                                        let lbl = ui
-                                            .add(
-                                                egui::Label::new(mono(format!("{} {}", s.id, shorten(&s.name(), 26))).color(text_col))
-                                                    .sense(Sense::click()),
-                                            )
-                                            .on_hover_text(format!("{}\nDouble-click to rename", s.name()));
-                                        if lbl.double_clicked() {
-                                            self.renaming = Some((s.id, s.name()));
-                                        } else if lbl.clicked() {
-                                            pick = Some(s.id);
+                                        if mode != SessionMode::Private {
+                                            ui.label(small(mode_chip(mode), PRIMARY)).on_hover_text(mode_description(mode));
                                         }
-                                    }
-                                    if s.shared.load(Ordering::SeqCst) {
-                                        ui.label(small(if s.read_only.load(Ordering::SeqCst) { "AI·ro" } else { "AI" }, PRIMARY));
-                                    }
-                                    if ui.add(egui::Label::new(small("✕", OUTLINE)).sense(Sense::click())).clicked() {
-                                        close = Some(s.id);
+                                        if s.ai_typing.load(Ordering::SeqCst) {
+                                            let who = s.typing_agent.lock().unwrap().clone();
+                                            let col = agent_color(if who.is_empty() { "AI" } else { &who });
+                                            pill(ui, col, "AI is typing…", col);
+                                        }
+                                        if pending_here > 0 {
+                                            pill(
+                                                ui,
+                                                ERROR,
+                                                &format!("{pending_here} approval{}", if pending_here == 1 { "" } else { "s" }),
+                                                ERROR,
+                                            );
+                                        }
+                                        if ui.add(egui::Label::new(small("✕", OUTLINE)).sense(Sense::click())).clicked() {
+                                            close = Some(s.id);
+                                        }
+                                    });
+                                    if let Some(r) = &run {
+                                        let col = agent_color(&r.agent);
+                                        ui.horizontal(|ui| {
+                                            dot(ui, col);
+                                            let cmd = r.cmd.lines().next().unwrap_or("");
+                                            ui.label(small(format!("{} running: {}", shorten(&r.agent, 14), shorten(cmd, 22)), ON));
+                                            ui.label(mono(fmt_elapsed(r.started.elapsed())).color(col));
+                                            if ui
+                                                .small_button("Stop")
+                                                .on_hover_text("Send Ctrl-C to stop this command")
+                                                .clicked()
+                                            {
+                                                stop_id = Some(s.id);
+                                            }
+                                        });
                                     }
                                 });
                             });
@@ -937,82 +1422,69 @@ impl eframe::App for App {
                                 ACCENT,
                             );
                         }
-                        if tab.response.interact(Sense::click()).clicked() && close != Some(s.id) && self.renaming.is_none() {
-                            pick = Some(s.id);
-                        }
-                    }
-                    if let Some(id) = pick {
-                        self.select(id);
-                    }
-                    if let Some((id, name)) = commit_rename {
-                        if !name.trim().is_empty() {
-                            self.hub.rename(id, &name);
-                        }
-                        self.renaming = None;
-                    }
-                    if let Some(id) = close {
-                        self.hub.remove(id);
-                        if self.selected == Some(id) {
-                            self.selected = None;
-                        }
-                    }
-                    if let Some(cur) = self.current() {
-                        let shared = cur.shared.load(Ordering::SeqCst);
-                        let alive = cur.alive.load(Ordering::SeqCst);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if shared {
-                                if secondary_btn(ui, "Stop sharing", false).clicked() {
-                                    cur.shared.store(false, Ordering::SeqCst);
-                                    self.hub.log(Source::System, "you", cur.id, "stopped sharing with AI");
-                                }
-                                let mut ro = cur.read_only.load(Ordering::SeqCst);
-                                if ui.checkbox(&mut ro, "AI read-only").on_hover_text("AI can read the screen but not type or run commands (except read-only ones)").changed() {
-                                    cur.read_only.store(ro, Ordering::SeqCst);
-                                    self.hub.log(Source::System, "you", cur.id, if ro { "set AI to read-only" } else { "AI may type again" });
-                                }
-                                if cur.ai_waiting.load(Ordering::SeqCst) {
-                                    pill(ui, TERTIARY, "AI waiting for you to stop typing", TERTIARY);
-                                } else {
-                                    pill(ui, PRIMARY, &format!("Shared with AI #{}", cur.id), PRIMARY);
-                                }
-                            } else if primary_btn(ui, "Share with AI", false).clicked() {
-                                cur.shared.store(true, Ordering::SeqCst);
-                                self.hub.log(Source::System, "you", cur.id, "shared with AI (agents can now see and control it)");
-                            }
-                            let code_btn = secondary_btn(ui, &format!("Code {}  ⧉", cur.code), false)
-                                .on_hover_text("Copy a message you can paste into any AI so it joins exactly this session");
-                            if code_btn.clicked() {
-                                ui.ctx().copy_text(format!(
-                                    "Join my termshare terminal session with join code {} (call the join_session tool with code \"{}\", then use the returned session id).",
-                                    cur.code, cur.code
-                                ));
-                                self.copied = Some(("code", Instant::now()));
-                                self.notice = Some((format!("Copied join message for session {} ({})", cur.id, cur.code), Instant::now()));
-                            }
-                            // split panes
-                            let split_label = if self.other.is_some() { "Unsplit" } else { "Split" };
-                            if secondary_btn(ui, split_label, false).on_hover_text("Show two sessions side by side").clicked() {
-                                if self.other.is_some() {
-                                    self.other = None;
-                                    self.active_second = false;
-                                } else if let Some(o) = sessions.iter().find(|x| x.id != cur.id) {
-                                    self.other = Some(o.id);
-                                } else if let Ok(n) = self.hub.spawn(None, false) {
-                                    self.other = Some(n.id);
-                                }
-                            }
-                            if self.other.is_some() {
-                                let lbl = if self.split_vertical { "▥" } else { "▤" };
-                                if secondary_btn(ui, lbl, false).on_hover_text("Switch side-by-side / stacked").clicked() {
-                                    self.split_vertical = !self.split_vertical;
-                                }
-                            }
-                            if !alive && secondary_btn(ui, "Reconnect", false).clicked() {
-                                self.hub.reconnect(cur.id);
-                            }
-                        });
                     }
                 });
+                if let Some(id) = pick {
+                    self.select(id);
+                }
+                if let Some((id, name)) = commit_rename {
+                    if !name.trim().is_empty() {
+                        self.hub.rename(id, &name);
+                    }
+                    self.renaming = None;
+                }
+                if let Some(id) = close {
+                    self.hub.remove(id);
+                    if self.selected == Some(id) {
+                        self.selected = None;
+                    }
+                }
+                if let Some(id) = stop_id
+                    && let Some(s) = self.hub.get(id)
+                {
+                    self.hub.stop_agent(&s);
+                }
+                if let Some(cur) = self.current() {
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if let Some(m) = session_mode_control(ui, cur.mode()) {
+                            set_session_mode(&self.hub, &cur, m);
+                        }
+                        if cur.ai_waiting.load(Ordering::SeqCst) {
+                            pill(ui, TERTIARY, "AI waiting for you to stop typing", TERTIARY);
+                        }
+                        let code_btn = secondary_btn(ui, &format!("Code {}  ⧉", cur.code), false)
+                            .on_hover_text("Copy a message you can paste into any AI so it joins exactly this session");
+                        if code_btn.clicked() {
+                            ui.ctx().copy_text(format!(
+                                "Join my termshare terminal session with join code {} (call the join_session tool with code \"{}\", then use the returned session id).",
+                                cur.code, cur.code
+                            ));
+                            self.copied = Some(("code", Instant::now()));
+                            self.notice = Some((format!("Copied join message for session {} ({})", cur.id, cur.code), Instant::now()));
+                        }
+                        let split_label = if self.other.is_some() { "Unsplit" } else { "Split" };
+                        if secondary_btn(ui, split_label, false).on_hover_text("Show two sessions side by side").clicked() {
+                            if self.other.is_some() {
+                                self.other = None;
+                                self.active_second = false;
+                            } else if let Some(o) = sessions.iter().find(|x| x.id != cur.id) {
+                                self.other = Some(o.id);
+                            } else if let Ok(n) = self.hub.spawn(None, false) {
+                                self.other = Some(n.id);
+                            }
+                        }
+                        if self.other.is_some() {
+                            let lbl = if self.split_vertical { "▥" } else { "▤" };
+                            if secondary_btn(ui, lbl, false).on_hover_text("Switch side-by-side / stacked").clicked() {
+                                self.split_vertical = !self.split_vertical;
+                            }
+                        }
+                        if !cur.alive.load(Ordering::SeqCst) && secondary_btn(ui, "Reconnect", false).clicked() {
+                            self.hub.reconnect(cur.id);
+                        }
+                    });
+                }
             });
 
         // --- status footer ---
@@ -1082,10 +1554,11 @@ impl eframe::App for App {
                 }
             });
 
-        // --- "Connect AI agent" dialog ---
+        // --- "Connect AI agent" wizard ---
         if self.show_connect {
             let mut open = true;
-            let tok_masked = format!("{}…", &self.token[..self.token.len().min(6)]);
+            let mut regen = false;
+            let hub = self.hub.clone();
             let scoped_session = if self.conn_scope == 1 { self.current() } else { None };
             if let Some(sc) = &scoped_session {
                 sc.shared.store(true, Ordering::SeqCst); // binding an agent to a session shares it
@@ -1098,19 +1571,21 @@ impl eframe::App for App {
                 Some(sc) => format!("termshare-session-{}", sc.id),
                 None => "termshare".to_string(),
             };
-            let token = self.token.clone();
-            let json = |t: &str| {
-                format!(
-                    "{{\n  \"mcpServers\": {{\n    \"{name}\": {{\n      \"type\": \"http\",\n      \"url\": \"{url}\",\n      \"headers\": {{ \"Authorization\": \"Bearer {t}\" }}\n    }}\n  }}\n}}"
-                )
-            };
-            let cli = |t: &str| format!("claude mcp add --transport http {name} {url} --header \"Authorization: Bearer {t}\"");
+            let token = hub.token.lock().unwrap().clone();
+            let masked = mask_token(&token);
+            let clients = hub.client_snapshot();
+            let has_cur = self.current().is_some();
+            let cur_label = self
+                .current()
+                .map(|c| format!("Only session {}", c.id))
+                .unwrap_or_else(|| "Only current session".to_string());
             egui::Window::new("Connect an AI agent")
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .fixed_size([500.0, 0.0])
+                .min_width(560.0)
+                .max_width(560.0)
                 .frame(
                     Frame::new()
                         .fill(CONT)
@@ -1119,73 +1594,182 @@ impl eframe::App for App {
                         .inner_margin(Margin::same(16)),
                 )
                 .show(&ctx, |ui| {
+                    ui.set_width(ui.available_width());
+                    let screen_h = ctx.input(|i| i.viewport().inner_rect.map(|r| r.height()).unwrap_or(720.0));
+                    let list_h = (screen_h - 360.0).clamp(80.0, 300.0);
                     ui.label(small(
-                        "Any MCP-compatible agent can share your terminals. Add termshare as an HTTP MCP server with the details below.",
+                        "Connect an external AI agent (Claude Code, Codex, OpenCode or any MCP client). The agent can then see and control the sessions you share.",
                         ON_VAR,
                     ));
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(small("Scope", ON_VAR));
                         ui.selectable_value(&mut self.conn_scope, 0, "All shared sessions");
-                        let cur_label = match self.current() {
-                            Some(c) => format!("Only session {}", c.id),
-                            None => "Only current session".to_string(),
-                        };
-                        ui.add_enabled_ui(self.current().is_some(), |ui| {
-                            ui.selectable_value(&mut self.conn_scope, 1, cur_label);
+                        ui.add_enabled_ui(has_cur, |ui| {
+                            ui.selectable_value(&mut self.conn_scope, 1, cur_label.clone());
                         });
                     });
                     if scoped_session.is_some() {
                         ui.label(small(
-                            "This endpoint controls only that session, so an agent can join mid-way without knowing ids. The session is shared with AI while this scope is selected.",
+                            "This endpoint controls only that session, so an agent can join mid-way without knowing ids. The session becomes shared while this scope is selected.",
                             TERTIARY,
                         ));
                     } else {
-                        ui.label(small("Agents see only the sessions you have shared (use Share with AI on a tab).", ON_VAR));
+                        ui.label(small(
+                            "Agents see only sessions whose AI mode is shared (Read-only, Type-only or Auto). Set it in the session toolbar or sidebar.",
+                            ON_VAR,
+                        ));
                     }
-                    ui.add_space(4.0);
-                    snippet(ui, "url", "Endpoint", &url, &url, &mut self.copied);
-                    ui.add_space(4.0);
-                    snippet(
-                        ui,
-                        "hdr",
-                        "Authorization header (token is private to this PC)",
-                        &format!("Authorization: Bearer {tok_masked}"),
-                        &format!("Authorization: Bearer {token}"),
-                        &mut self.copied,
-                    );
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.label(small("Config format", ON_VAR));
-                        ui.selectable_value(&mut self.conn_fmt, 0, "JSON config");
-                        ui.selectable_value(&mut self.conn_fmt, 1, "Command line");
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for (tab, label) in [
+                            (ConnTab::Claude, "Claude Code"),
+                            (ConnTab::Codex, "Codex"),
+                            (ConnTab::OpenCode, "OpenCode"),
+                            (ConnTab::Other, "Other"),
+                        ] {
+                            ui.selectable_value(&mut self.conn_tab, tab, label);
+                        }
                     });
-                    if self.conn_fmt == 0 {
-                        snippet(ui, "json", "MCP servers JSON (field names vary slightly by client)", &json(&tok_masked), &json(&token), &mut self.copied);
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .max_height(list_h)
+                        .min_scrolled_height(list_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                        snippet(ui, "url", "Endpoint", &url, &url, &mut self.copied);
+                        ui.label(small("Token is masked on screen; Copy puts the real value on your clipboard.", ON_VAR));
+                        ui.add_space(4.0);
+                        match self.conn_tab {
+                            ConnTab::Claude => {
+                                ui.label(small("Claude Code — run this command:", ON_VAR));
+                                let full = claude_mcp_command(&url, &token);
+                                let shown = claude_mcp_command(&url, &masked);
+                                snippet(ui, "cc_cmd", "claude mcp add (verified with Claude Code 2.1.339)", &shown, &full, &mut self.copied);
+                                ui.label(small(
+                                    "Adds an HTTP MCP server with the Authorization header. Docs: docs.claude.com/en/docs/claude-code/mcp",
+                                    ON_VAR,
+                                ));
+                            }
+                            ConnTab::Codex => {
+                                ui.label(small("Codex — add this to ~/.codex/config.toml:", ON_VAR));
+                                let full = codex_toml(&url, &token);
+                                let shown = codex_toml(&url, &masked);
+                                snippet(ui, "cx_toml", "config.toml — static Authorization header", &shown, &full, &mut self.copied);
+                                ui.add_space(4.0);
+                                ui.label(small("Or keep the token in an environment variable:", ON_VAR));
+                                let env_toml = codex_env_toml(&url);
+                                snippet(ui, "cx_env_toml", "config.toml — bearer_token_env_var", &env_toml, &env_toml, &mut self.copied);
+                                ui.add_space(4.0);
+                                let ex_full = codex_env_export(&token);
+                                let ex_shown = codex_env_export(&masked);
+                                snippet(ui, "cx_env", "PowerShell — set the token for this session", &ex_shown, &ex_full, &mut self.copied);
+                                ui.label(small(
+                                    "bash/zsh: export TERMSHARE_TOKEN=\"<token>\". Verified with codex-cli 0.174.0. Docs: learn.chatgpt.com/docs/extend/mcp",
+                                    ON_VAR,
+                                ));
+                            }
+                            ConnTab::OpenCode => {
+                                ui.label(small("OpenCode — save as opencode.json in your project (or the global config):", ON_VAR));
+                                let full = opencode_config(&url, &token);
+                                let shown = opencode_config(&url, &masked);
+                                snippet(ui, "oc_json", "opencode.json — OpenCode v2 schema (tested with opencode 2.4.6)", &shown, &full, &mut self.copied);
+                                ui.add_space(4.0);
+                                ui.label(small("Or add it with the CLI:", ON_VAR));
+                                let cli_full = opencode_cli(&url, &token);
+                                let cli_shown = opencode_cli(&url, &masked);
+                                snippet(ui, "oc_cli", "opencode mcp add", &cli_shown, &cli_full, &mut self.copied);
+                                ui.label(small(
+                                    "OpenCode v2 nests servers under mcp.servers (v1 used mcp.<name>). Docs: dev.opencode.ai/docs/mcp-servers/",
+                                    ON_VAR,
+                                ));
+                            }
+                            ConnTab::Other => {
+                                ui.label(small("Other MCP clients — JSON config (field names vary slightly by client):", ON_VAR));
+                                let full = mcp_servers_json(&name, &url, &token);
+                                let shown = mcp_servers_json(&name, &url, &masked);
+                                snippet(ui, "oth_json", "MCP servers JSON", &shown, &full, &mut self.copied);
+                                ui.add_space(4.0);
+                                snippet(
+                                    ui,
+                                    "oth_hdr",
+                                    "Authorization header",
+                                    &format!("Authorization: Bearer {masked}"),
+                                    &format!("Authorization: Bearer {token}"),
+                                    &mut self.copied,
+                                );
+                                ui.add_space(6.0);
+                                ui.label(small(
+                                    "Chat already open, or a tool without MCP support? Paste a ready-made briefing into it. It contains your token, so paste it only into an AI you trust.",
+                                    ON_VAR,
+                                ));
+                                let just = self.copied.is_some_and(|(k, t)| k == "brief" && t.elapsed() < Duration::from_millis(1800));
+                                if primary_btn(ui, if just { "Copied instructions" } else { "Copy instructions for any AI" }, true).clicked() {
+                                    ui.ctx().copy_text(agent_instructions(&url, &token, scoped_session.as_ref().map(|s| s.id)));
+                                    self.copied = Some(("brief", Instant::now()));
+                                    ui.ctx().request_repaint_after(Duration::from_millis(1900));
+                                }
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        if secondary_btn(ui, "Test connection", false).clicked() {
+                            self.conn_test_started = Some(Instant::now());
+                            ctx.request_repaint();
+                        }
+                        if !self.confirm_regen
+                            && secondary_btn(ui, "Regenerate token", false)
+                                .on_hover_text("Rotate the bearer token; connected agents will be refused until reconfigured")
+                                .clicked()
+                        {
+                            self.confirm_regen = true;
+                        }
+                        if secondary_btn(ui, "Close", false).clicked() {
+                            self.show_connect = false;
+                        }
+                    });
+                    if !clients.is_empty() {
+                        let names: Vec<String> = clients
+                            .iter()
+                            .map(|(_, c)| format!("{} ({} call{})", c.name, c.calls, if c.calls == 1 { "" } else { "s" }))
+                            .collect();
+                        ui.label(small(format!("Connected: {}", names.join(", ")), SUCCESS));
+                    } else if let Some(t) = self.conn_test_started {
+                        ui.label(small(
+                            format!(
+                                "Waiting for an agent to connect… Ask it to list termshare sessions (checking {}s)",
+                                t.elapsed().as_secs()
+                            ),
+                            TERTIARY,
+                        ));
                     } else {
-                        snippet(ui, "cli", "CLI example (Claude Code syntax; other clients differ)", &cli(&tok_masked), &cli(&token), &mut self.copied);
+                        ui.label(small("No agent connected yet. Use Test connection after configuring an agent.", ON_VAR));
                     }
-                    ui.add_space(8.0);
-                    ui.label(small(
-                        "Chat already open, or a tool without MCP support? Paste a ready-made briefing into it. It contains your token, so paste it only into an AI you trust.",
-                        ON_VAR,
-                    ));
-                    let just = self.copied.is_some_and(|(k, t)| k == "brief" && t.elapsed() < Duration::from_millis(1800));
-                    if primary_btn(ui, if just { "Copied instructions" } else { "Copy instructions for any AI" }, true).clicked() {
-                        ui.ctx().copy_text(agent_instructions(&url, &token, scoped_session.as_ref().map(|s| s.id)));
-                        self.copied = Some(("brief", Instant::now()));
-                        ui.ctx().request_repaint_after(Duration::from_millis(1900));
-                    }
-                    ui.add_space(8.0);
-                    let mut req = self.hub.require_approval.load(Ordering::SeqCst);
-                    if ui.checkbox(&mut req, "Require my approval for AI actions").changed() {
-                        self.hub.set_require_approval(req);
-                    }
-                    ui.add_space(4.0);
-                    if secondary_btn(ui, "Close", true).clicked() {
-                        self.show_connect = false;
+                    if self.confirm_regen {
+                        ui.add_space(4.0);
+                        card(ui, ERROR, |ui| {
+                            ui.label(small(
+                                "Regenerate the token? Every connected agent will be refused until you paste the new token into its config.",
+                                ERROR,
+                            ));
+                            ui.horizontal(|ui| {
+                                if primary_btn(ui, "Confirm regenerate", false).clicked() {
+                                    regen = true;
+                                }
+                                if secondary_btn(ui, "Cancel", false).clicked() {
+                                    self.confirm_regen = false;
+                                }
+                            });
+                        });
                     }
                 });
+            if regen {
+                hub.rotate_token();
+                self.confirm_regen = false;
+                self.conn_test_started = None;
+                self.toast("Token regenerated — connected agents must reconnect with the new token");
+            }
             if !open {
                 self.show_connect = false;
             }
@@ -1193,6 +1777,16 @@ impl eframe::App for App {
 
         self.settings_window(&ctx);
         self.replay_window(&ctx);
+        let need_tick = self.show_connect
+            || !self.hub.clients.lock().unwrap().is_empty()
+            || self
+                .hub
+                .sessions()
+                .iter()
+                .any(|s| s.running.lock().unwrap().is_some() || s.ai_typing.load(Ordering::SeqCst));
+        if need_tick {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
     }
 }
 
@@ -1240,13 +1834,14 @@ impl App {
                 ui.label(RichText::new("AI access").strong());
                 let mut manual = self.hub.manual_enter.load(Ordering::SeqCst);
                 ui.horizontal(|ui| {
-                    ui.label(small("AI commands", ON_VAR));
+                    ui.label(small("New sessions: AI commands", ON_VAR));
                     let a = ui.selectable_value(&mut manual, false, "Run automatically");
                     let b = ui.selectable_value(&mut manual, true, "Type only: I press Enter");
                     if a.clicked() || b.clicked() {
                         self.hub.set_manual_enter(manual);
                     }
                 });
+                ui.label(small("Each open session has its own mode (Private / Read-only / Type-only / Auto) in its toolbar.", ON_VAR));
                 let mut req = self.hub.require_approval.load(Ordering::SeqCst);
                 if ui.checkbox(&mut req, "Require my approval for AI actions").changed() {
                     self.hub.set_require_approval(req);
@@ -1260,7 +1855,7 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(RichText::new("MCP connection").strong());
                 let status = self.hub.mcp_status.lock().unwrap().clone();
-                let token = self.token.clone();
+                let token = self.hub.token.lock().unwrap().clone();
                 snippet(ui, "set_url", "Endpoint", &status, &status, &mut self.copied);
                 ui.add_space(4.0);
                 snippet(
@@ -1394,6 +1989,7 @@ impl App {
         let pane_clicked = resp.clicked() || resp.drag_started();
         if pane_clicked {
             resp.request_focus();
+            self.approval_focus = None;
         }
         if active && !ctx.egui_wants_keyboard_input() {
             resp.request_focus();
@@ -1498,22 +2094,47 @@ impl App {
             if x.a <= x.b { (x.a, x.b) } else { (x.b, x.a) }
         });
         paint_cells(&painter, origin, screen, &self.font, cw, ch, range);
-        // gutter: rows touched by AI commands get an accent bar
+        // gutter: rows touched by AI commands get a bar in that agent's colour
+        let shared = s.shared.load(Ordering::SeqCst);
         {
             let marks = s.marks.lock().unwrap();
             let base = sb_len.saturating_sub(eff_scroll);
             let gp = ui.painter();
             for r in 0..srows {
                 let abs = base + r as usize;
-                if marks.iter().any(|m| abs >= m.start && (abs < m.end || m.end <= m.start && abs == m.start)) {
+                if let Some(m) = marks
+                    .iter()
+                    .rev()
+                    .find(|m| abs >= m.start && (abs < m.end || m.end <= m.start && abs == m.start))
+                {
                     let y = origin.y + r as f32 * ch;
                     gp.rect_filled(
                         Rect::from_min_size(Pos2::new(origin.x - 6.0, y), Vec2::new(3.0, ch)),
                         1.0,
-                        ACCENT,
+                        agent_color(&m.agent),
                     );
                 }
             }
+        }
+        if shared {
+            // Coloured border per agent: running agent, else typing agent, else the
+            // agent that last touched this session.
+            let typing = {
+                let who = s.typing_agent.lock().unwrap().clone();
+                if s.ai_typing.load(Ordering::SeqCst) && !who.is_empty() { Some(who) } else { None }
+            };
+            let agent = s
+                .running()
+                .map(|r| r.agent)
+                .or(typing)
+                .or_else(|| s.marks.lock().unwrap().last().map(|m| m.agent.clone()))
+                .unwrap_or_else(|| "AI".to_string());
+            painter.rect_stroke(
+                rect.expand(1.5),
+                2.0,
+                Stroke::new(1.5, agent_color(&agent)),
+                egui::StrokeKind::Outside,
+            );
         }
         if copy_now {
             if let Some((a, b)) = range {
@@ -1602,7 +2223,84 @@ fn key_bytes(key: Key, m: egui::Modifiers, app_cursor: bool) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::agent_instructions;
+    use super::*;
+
+    const TOK: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn token_is_masked_and_never_shown_in_full() {
+        let m = mask_token(TOK);
+        assert_eq!(m, "012345…");
+        assert!(!m.contains("6789abcdef"));
+        assert!(mask_token("short").ends_with('…'));
+    }
+
+    #[test]
+    fn claude_snippet_has_command_url_and_header() {
+        let url = "http://127.0.0.1:47821/mcp";
+        let full = claude_mcp_command(url, TOK);
+        assert!(full.contains("claude mcp add --transport http termshare"));
+        assert!(full.contains(url));
+        assert!(full.contains(&format!("\"Authorization: Bearer {TOK}\"")));
+        let shown = claude_mcp_command(url, &mask_token(TOK));
+        assert!(!shown.contains(TOK) && shown.contains("012345…"));
+    }
+
+    #[test]
+    fn codex_snippets_are_valid_toml_shapes_and_escape_values() {
+        let url = "http://127.0.0.1:47821/mcp";
+        let full = codex_toml(url, TOK);
+        assert!(full.lines().any(|l| l == "[mcp_servers.termshare]"));
+        assert!(full.contains(&format!("url = \"{url}\"")));
+        assert!(full.contains(&format!("http_headers = {{ Authorization = \"Bearer {TOK}\" }}")));
+        let env = codex_env_toml(url);
+        assert!(env.contains("bearer_token_env_var = \"TERMSHARE_TOKEN\""));
+        let ex = codex_env_export(TOK);
+        assert_eq!(ex, format!("$env:TERMSHARE_TOKEN = \"{TOK}\""));
+        // Quoting helper escapes backslash, quote and control characters.
+        assert_eq!(toml_quote("a\"b\\c\n"), "\"a\\\"b\\\\c\\n\"");
+        assert!(codex_toml(url, &mask_token(TOK)).contains("Bearer 012345…"));
+        assert!(!codex_toml(url, &mask_token(TOK)).contains(TOK));
+    }
+
+    #[test]
+    fn opencode_and_other_json_snippets_parse_and_match_schema() {
+        let url = "http://127.0.0.1:47821/mcp/session/7";
+        let full = opencode_config(url, TOK);
+        let v: serde_json::Value = serde_json::from_str(&full).expect("valid OpenCode JSON");
+        assert_eq!(v["$schema"], "https://opencode.ai/config.json");
+        let srv = &v["mcp"]["servers"]["termshare"];
+        assert_eq!(srv["type"], "remote");
+        assert_eq!(srv["url"], url);
+        assert_eq!(srv["headers"]["Authorization"], format!("Bearer {TOK}"));
+        assert!(v["mcp"].get("termshare").is_none(), "must use the v2 mcp.servers layout");
+        let shown = opencode_config(url, &mask_token(TOK));
+        assert!(!shown.contains(TOK) && shown.contains("012345…"));
+        let cli = opencode_cli(url, TOK);
+        assert!(cli.starts_with("opencode mcp add termshare --url \""));
+        assert!(cli.contains(&format!("\"Authorization=Bearer {TOK}\"")));
+
+        let other = mcp_servers_json("termshare-session-7", url, TOK);
+        let v: serde_json::Value = serde_json::from_str(&other).expect("valid mcpServers JSON");
+        let srv = &v["mcpServers"]["termshare-session-7"];
+        assert_eq!(srv["type"], "http");
+        assert_eq!(srv["url"], url);
+        assert_eq!(srv["headers"]["Authorization"], format!("Bearer {TOK}"));
+        let other_shown = mcp_servers_json("termshare-session-7", url, &mask_token(TOK));
+        assert!(!other_shown.contains(TOK));
+    }
+
+    #[test]
+    fn agent_colours_are_stable_and_truncation_keeps_a_tail_marker() {
+        assert_eq!(agent_color_index("Claude Code"), agent_color_index("Claude Code"));
+        assert_eq!(agent_color("you"), PRIMARY);
+        assert_ne!(agent_color("Claude Code"), agent_color("you"));
+        let long = (1..=10).map(|i| format!("line{i}")).collect::<Vec<_>>().join("\n");
+        let t = truncate_output(&long, 4, 1000);
+        assert!(t.contains("line1") && t.contains("line4") && !t.contains("line5") && t.ends_with('…'));
+        let wide = "x".repeat(300);
+        assert_eq!(truncate_output(&wide, 4, 240).chars().count(), 241);
+    }
 
     #[test]
     fn briefing_fills_placeholders_and_has_valid_json_example() {

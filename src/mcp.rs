@@ -1,7 +1,7 @@
 //! Minimal MCP server (streamable HTTP, JSON responses) on 127.0.0.1.
 //! Protected by a bearer token and an Origin check.
 
-use crate::hub::{Hub, Source, clean};
+use crate::hub::{ClientAccess, Hub, Source, clean};
 use crate::safety::{self, Class};
 use axum::{
     Router,
@@ -18,32 +18,46 @@ use std::time::Duration;
 #[derive(Clone)]
 struct AppState {
     hub: Arc<Hub>,
-    token: String,
 }
 
 pub fn token_path() -> std::path::PathBuf {
     crate::settings::data_dir().join("token")
 }
 
-pub fn load_or_create_token() -> String {
-    let path = token_path();
-    if let Ok(t) = std::fs::read_to_string(&path) {
+pub fn new_token() -> String {
+    (0..4).map(|_| format!("{:016x}", rand::random::<u64>())).collect()
+}
+
+pub fn save_token_to(path: &std::path::Path, token: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(path, token)
+}
+
+pub fn save_token(token: &str) -> std::io::Result<()> {
+    save_token_to(&token_path(), token)
+}
+
+pub fn load_or_create_token_from(path: &std::path::Path) -> String {
+    if let Ok(t) = std::fs::read_to_string(path) {
         let t = t.trim().to_string();
         if t.len() >= 32 {
             return t;
         }
     }
-    let t: String = (0..4).map(|_| format!("{:016x}", rand::random::<u64>())).collect();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(&path, &t);
+    let t = new_token();
+    let _ = save_token_to(path, &t);
     t
 }
 
+pub fn load_or_create_token() -> String {
+    load_or_create_token_from(&token_path())
+}
+
 /// Bind `port`, or the next free one (up to 20 higher) when it is taken.
-pub async fn serve(hub: Arc<Hub>, token: String, port: u16) {
-    let state = AppState { hub: hub.clone(), token };
+pub async fn serve(hub: Arc<Hub>, port: u16) {
+    let state = AppState { hub: hub.clone() };
     let app = Router::new()
         .route("/mcp", post(handle_all).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
         .route("/mcp/session/{id}", post(handle_bound).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
@@ -73,6 +87,20 @@ async fn handle_bound(State(st): State<AppState>, Path(id): Path<u32>, headers: 
     handle(st, headers, body, Some(id)).await
 }
 
+fn touched_session(hub: &Arc<Hub>, bound: Option<u32>, req: &Value) -> Option<u32> {
+    if let Some(b) = bound {
+        return Some(b);
+    }
+    let args = &req["params"]["arguments"];
+    if let Some(n) = args["session"].as_u64() {
+        return Some(n as u32);
+    }
+    let code = args["session"]
+        .as_str()
+        .or(if req["params"]["name"] == "join_session" { args["code"].as_str() } else { None });
+    code.and_then(|c| c.parse::<u32>().ok().or_else(|| hub.by_code(c).map(|s| s.id)))
+}
+
 async fn handle(st: AppState, headers: HeaderMap, body: String, bound: Option<u32>) -> Response {
     // Reject browsers (DNS-rebinding / CSRF): MCP clients send no Origin header.
     if let Some(o) = headers.get("origin") {
@@ -82,8 +110,14 @@ async fn handle(st: AppState, headers: HeaderMap, body: String, bound: Option<u3
         }
     }
     let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if auth != format!("Bearer {}", st.token) {
+    let expected = format!("Bearer {}", st.hub.token.lock().unwrap());
+    if auth != expected {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let sid_header = headers.get("mcp-session-id").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    // A revoked Mcp-Session-Id stays refused until the client sends a fresh initialize.
+    if !sid_header.is_empty() && st.hub.revoked_clients.lock().unwrap().contains(&sid_header) {
+        return StatusCode::NOT_FOUND.into_response();
     }
     let Ok(req) = serde_json::from_str::<Value>(&body) else {
         return StatusCode::BAD_REQUEST.into_response();
@@ -93,30 +127,41 @@ async fn handle(st: AppState, headers: HeaderMap, body: String, bound: Option<u3
     };
     let method = req["method"].as_str().unwrap_or("");
     let mut new_sid: Option<String> = None;
+    let mut agent = "AI agent".to_string();
+    let mut client_paused = false;
     if method == "initialize" {
         let name = req["params"]["clientInfo"]["name"].as_str().unwrap_or("AI agent");
         let ver = req["params"]["clientInfo"]["version"].as_str().unwrap_or("");
         let label: String = if ver.is_empty() { name.to_string() } else { format!("{name} {ver}") };
-        let sid = format!("{:016x}", rand::random::<u64>());
-        st.hub.clients.lock().unwrap().insert(sid.clone(), label.chars().take(40).collect());
+        let sid = new_token();
+        st.hub.client_connected(&sid, &label.chars().take(40).collect::<String>());
         new_sid = Some(sid);
+    } else {
+        let touched = touched_session(&st.hub, bound, &req);
+        match st.hub.client_request(&sid_header, touched) {
+            ClientAccess::Revoked => return StatusCode::NOT_FOUND.into_response(),
+            ClientAccess::Active { name, paused } => {
+                agent = name;
+                client_paused = paused;
+            }
+            ClientAccess::Unknown => {}
+        }
     }
-    let agent = headers
-        .get("mcp-session-id")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|sid| st.hub.clients.lock().unwrap().get(sid).cloned())
-        .unwrap_or_else(|| "AI agent".to_string());
-    let result = match method {
-        "initialize" => Ok(json!({
-            "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2025-03-26"),
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": "termshare", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": "Shared terminal: the human sees everything you run, live, and can type in the same shell. Use run_command for normal commands; send_input for interactive programs."
-        })),
-        "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools(bound) })),
-        "tools/call" => Ok(call_tool(&st.hub, &req["params"], bound, &agent).await),
-        _ => Err(json!({ "code": -32601, "message": "method not found" })),
+    let result = if client_paused && method == "tools/call" {
+        Err(json!({ "code": -32002, "message": "This agent is paused in termshare. Ask the user to resume it." }))
+    } else {
+        match method {
+            "initialize" => Ok(json!({
+                "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2025-03-26"),
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "termshare", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": "Shared terminal: the human sees everything you run, live, and can type in the same shell. Use run_command for normal commands; send_input for interactive programs."
+            })),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({ "tools": tools(bound) })),
+            "tools/call" => Ok(call_tool(&st.hub, &req["params"], bound, &agent).await),
+            _ => Err(json!({ "code": -32601, "message": "method not found" })),
+        }
     };
     let body = match result {
         Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
@@ -235,8 +280,8 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
             }
             let ssh = args["ssh_args"].as_str().filter(|s| !s.trim().is_empty());
             let what = match ssh {
-                Some(a) => format!("{agent} wants to open: ssh {a}"),
-                None => format!("{agent} wants to open a local shell"),
+                Some(a) => format!("ssh {a}"),
+                None => "open a local shell".to_string(),
             };
             if !hub.approve(None, agent, what, Class::Normal).await {
                 return denied();
@@ -261,16 +306,15 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                     if s.read_only.load(Ordering::SeqCst) && class != Class::ReadOnly {
                         return text("This session is read-only for AI: only read-only commands (ls, cat, df, ...) are allowed.", true);
                     }
-                    let mut what = format!("{agent} wants to run on [{}]:\n{cmd}", s.name());
-                    if let Class::Dangerous(why) = &class {
-                        what = format!("DANGEROUS ({why})\n{what}");
-                    }
-                    let skip = hub.manual_enter.load(Ordering::SeqCst) && !matches!(class, Class::Dangerous(_));
+                    let what = cmd.clone();
+                    let skip = s.manual_enter.load(Ordering::SeqCst) && !matches!(class, Class::Dangerous(_));
                     if !skip && !hub.approve(Some(s.id), agent, what, class).await {
                         return denied();
                     }
                     let r = hub.run_command(&s, agent, &cmd, Duration::from_secs(secs)).await;
-                    if r.done {
+                    if r.stopped {
+                        text(format!("{}\n[stopped by user (Ctrl-C)]", r.output), true)
+                    } else if r.done {
                         text(format!("{}\n[exit code: {}]", r.output, r.code.map(|c| c.to_string()).unwrap_or("?".into())), false)
                     } else {
                         text(format!("{}\n[timed out or session ended; command may still be running — use read_screen / send_input]", r.output), true)
@@ -286,11 +330,8 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                         Class::Dangerous(w) => Class::Dangerous(w),
                         _ => Class::Normal,
                     };
-                    let mut what = format!("{agent} wants to type into [{}]:\n{}", s.name(), t.escape_debug());
-                    if let Class::Dangerous(why) = &class {
-                        what = format!("DANGEROUS ({why})\n{what}");
-                    }
-                    let skip = hub.manual_enter.load(Ordering::SeqCst) && !matches!(class, Class::Dangerous(_));
+                    let what = t.escape_debug().to_string();
+                    let skip = s.manual_enter.load(Ordering::SeqCst) && !matches!(class, Class::Dangerous(_));
                     if !skip && !hub.approve(Some(s.id), agent, what, class).await {
                         return denied();
                     }
@@ -317,5 +358,28 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                 _ => text(format!("unknown tool {name}"), true),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_generation_and_file_roundtrip() {
+        let p = std::env::temp_dir().join(format!("termshare-token-test-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let t1 = new_token();
+        assert_eq!(t1.len(), 64);
+        assert!(t1.chars().all(|c| c.is_ascii_hexdigit()));
+        save_token_to(&p, &t1).unwrap();
+        assert_eq!(load_or_create_token_from(&p), t1);
+        let t2 = new_token();
+        assert_ne!(t1, t2);
+        save_token_to(&p, &t2).unwrap();
+        assert_eq!(load_or_create_token_from(&p), t2);
+        std::fs::write(&p, "short").unwrap();
+        assert_eq!(load_or_create_token_from(&p).len(), 64);
+        let _ = std::fs::remove_file(&p);
     }
 }

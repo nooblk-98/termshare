@@ -14,11 +14,27 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
 
 ## Using it
 - Type `user@host` (extra ssh args allowed) and press **Connect**, or open a **Local shell**. Passwords are typed by you.
-- Sessions you open yourself are **private**. Click **Share with AI** on a tab to let agents see and control that session,
-  even while you are working in it. **Stop sharing** revokes it. Sessions an agent opens itself are shared automatically.
-- **Connect AI agent** (sidebar) shows the endpoint, token and copy-paste config (JSON or CLI) for any MCP client.
-  Choose scope **Only session N** to get a session-bound endpoint (`/mcp/session/N`): the agent joins that one session
-  mid-way, tools default to it, and it cannot open new connections or see other sessions.
+- Sessions you open yourself start **Private**. Each session has one AI mode control in its toolbar and in the sidebar:
+  **Private** (agents cannot see it), **Read-only** (agents can look; only read-only commands such as `ls`, `df`, `cat` are allowed),
+  **Type-only** (agents type commands without Enter; you press Enter), **Auto** (agents may run commands; approvals still apply).
+  Sessions an agent opens itself are shared automatically.
+- **Connect AI agent** (sidebar) opens a setup wizard with tabs for **Claude Code**, **Codex**, **OpenCode** and **Other**
+  (generic JSON config plus "Copy instructions for any AI"). Choose **All shared sessions** or **Only session N**
+  for a session-bound endpoint (`/mcp/session/N`) that cannot open connections or see other sessions.
+  The token is masked on screen and the real value is copied to the clipboard. **Test connection** shows when an agent
+  has actually reached the MCP endpoint, and **Regenerate token** rotates the token file and refuses connected agents
+  until they use the new token. Setup snippets were verified against Claude Code 2.1.339, Codex CLI 0.174.0
+  and OpenCode 2.4.6 (v2 uses `mcp.servers` in `opencode.json`).
+- **Connected agents** lists live MCP clients (name, first/last activity, call count, sessions touched). Pause/Resume
+  refuses that agent's tool calls without touching others; **Disconnect** revokes its `Mcp-Session-Id` (the server answers
+  404 until the agent re-initializes).
+- **Approvals** show the agent, target session, command and a plain-language risk label (Read-only / Normal / Dangerous
+  with the reason). Click an approval card's header to focus it: **Enter** = Allow once, **Esc** = Deny (keys are never
+  taken from the terminal otherwise). Pending counts appear on the sidebar header and the session tab.
+- While an agent command runs, its tab shows `<agent> running: <command> 00:12` with a **Stop** button (sends Ctrl-C
+  and logs it). Shared sessions get a coloured border and gutter marks in each agent's colour, plus an "AI is typing…" indicator.
+- **Activity** can be filtered by agent, session and status; long entries collapse; export JSONL or a Markdown runbook
+  (timeline of who ran what and the exit status).
 - Select text with the mouse; copy with Ctrl+C (when text is selected, otherwise Ctrl-C goes to the shell) or Ctrl+Shift+C.
 
 ## MCP tools
@@ -37,8 +53,9 @@ The token lives in `%APPDATA%\termshare\token`.
 ## Safety
 - Listens on 127.0.0.1 only; bearer token required; browser-origin requests rejected.
 - "Require my approval" (on by default): every AI command/input/connect waits for Allow/Deny in the UI.
-- AI only reaches sessions you shared. Credentials are never exposed to the AI; the AI activity panel logs AI actions only,
-  your own keystrokes are never logged.
+- AI only reaches sessions whose mode is Read-only, Type-only or Auto. Credentials are never exposed to the AI; the
+  Activity panel logs AI actions and your control changes, your own terminal keystrokes are never logged.
+- The MCP token is stored in `%APPDATA%\termshare\token`; use **Regenerate token** or per-agent **Disconnect** to revoke access.
 
 ## Build from source
 Requires Rust plus a linker (Visual Studio Build Tools with the C++ workload on Windows):
