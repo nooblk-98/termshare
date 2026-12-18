@@ -51,6 +51,10 @@ pub struct Settings {
     pub hosts_collapsed: bool,
     /// Recently typed host arguments (newest first) for the empty state.
     pub recent_hosts: Vec<String>,
+    /// Terminal colour theme preset id (fallback: material-dark).
+    pub theme: String,
+    /// Terminal font preset id (fallback: cascadia-mono / system monospace).
+    pub font_family: String,
 }
 
 impl Default for Settings {
@@ -72,6 +76,8 @@ impl Default for Settings {
             panel_collapsed: false,
             hosts_collapsed: false,
             recent_hosts: vec![],
+            theme: "material-dark".to_string(),
+            font_family: "cascadia-mono".to_string(),
         }
     }
 }
@@ -289,15 +295,20 @@ mod tests {
         assert_eq!(s.panel_width, 340.0);
         assert!(!s.panel_collapsed && !s.hosts_collapsed);
         assert!(s.recent_hosts.is_empty());
+        assert_eq!(s.theme, "material-dark");
+        assert_eq!(s.font_family, "cascadia-mono");
         assert_eq!(s.hosts[0].group, "");
         assert_eq!(s.hosts[0].last_used, None);
 
         let new = r#"{"panel_width":420.0,"panel_collapsed":true,"hosts_collapsed":true,
-            "recent_hosts":["u@a"],"hosts":[{"name":"a","args":"u@a","group":"prod","last_used":"2026-01-01T00:00:00+00:00"}]}"#;
+            "recent_hosts":["u@a"],"theme":"dracula","font_family":"dejavu-sans-mono",
+            "hosts":[{"name":"a","args":"u@a","group":"prod","last_used":"2026-01-01T00:00:00+00:00"}]}"#;
         let s: Settings = serde_json::from_str(new).unwrap();
         assert_eq!(s.panel_width, 420.0);
         assert!(s.panel_collapsed && s.hosts_collapsed);
         assert_eq!(s.recent_hosts, ["u@a"]);
+        assert_eq!(s.theme, "dracula");
+        assert_eq!(s.font_family, "dejavu-sans-mono");
         assert_eq!(s.hosts[0].group, "prod");
         assert!(s.hosts[0].last_used.is_some());
     }
