@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>termshare — new interface (mockup)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f8fafc;--panel:#fff;--border:#e2e8f0;--field:#fff;--fb:#cbd5e1;--text:#334155;--strong:#1e293b;--muted:#64748b;--hover:#f1f5f9;
+--primary:#2563eb;--pc:#fff;--psoft:#eff6ff;--pborder:#bfdbfe;--ptext:#1d4ed8;--ok:#16a34a;--warn:#d97706;--danger:#dc2626;--term:#0f1115;--termfg:#e5e7eb;color-scheme:light}
+.dark{--bg:#1c1c1f;--panel:#18181b;--border:#3f3f46;--field:#09090b;--fb:#52525b;--text:#e4e4e7;--strong:#fff;--muted:#a1a1aa;--hover:#27272a;
+--primary:#60a5fa;--pc:#18181b;--psoft:rgba(96,165,250,.16);--pborder:rgba(96,165,250,.4);--ptext:#93c5fd;--ok:#4ade80;--warn:#fbbf24;--danger:#f87171;--term:#09090b;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;font:13.5px Poppins,"Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--text);height:100vh;overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
+.app{display:grid;grid-template-columns:272px 1fr 320px;grid-template-rows:1fr 26px;height:100vh}
+.side{background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+.brand{display:flex;align-items:center;gap:8px;padding:14px 16px 10px;font-weight:600;font-size:16px;color:var(--primary)}
+.brand i{font-style:normal;font-size:10px;border:1px solid var(--pborder);background:var(--psoft);color:var(--ptext);border-radius:99px;padding:1px 7px;font-weight:500}
+.brand .sp{flex:1}.ic{width:28px;height:28px;border-radius:6px;color:var(--muted);display:grid;place-items:center}.ic:hover{background:var(--hover)}
+.search{display:flex;gap:8px;padding:0 12px 10px}.search div{flex:1;display:flex;align-items:center;gap:8px;border:1px solid var(--fb);background:var(--field);border-radius:8px;padding:6px 10px;color:var(--muted)}
+.search kbd{margin-left:auto;font-size:10px;border:1px solid var(--border);border-radius:4px;padding:0 5px}
+.plus{width:34px;border-radius:8px;border:1px solid var(--fb);background:var(--field);color:var(--text);font-size:18px}
+.seg{display:flex;gap:2px;margin:0 12px 8px;padding:3px;background:var(--hover);border-radius:8px}.seg button{flex:1;padding:4px;border-radius:6px;color:var(--muted);font-size:12px}.seg .on{background:var(--panel);color:var(--strong);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.sec{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:10px 16px 4px;display:flex;justify-content:space-between}
+.list{overflow:auto;flex:1;padding:0 8px}
+.row{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:8px;cursor:pointer;margin:1px 0}.row:hover{background:var(--hover)}
+.row.on{background:var(--psoft);box-shadow:inset 0 0 0 1px var(--pborder)}.row .t{flex:1;min-width:0}.row b{font-weight:500;color:var(--strong);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row small{color:var(--muted);font-size:11px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok)}.dot.off{background:var(--muted)}
+.code{font:600 10.5px ui-monospace,Consolas,monospace;border:1px dashed var(--pborder);background:var(--psoft);color:var(--ptext);border-radius:6px;padding:2px 6px}
+.badge{font-size:10px;border-radius:99px;padding:1px 7px;border:1px solid var(--pborder);background:var(--psoft);color:var(--ptext)}
+.nav{border-top:1px solid var(--border);padding:8px}.nav .row{color:var(--text)}
+.main{display:flex;flex-direction:column;min-width:0;background:var(--bg)}
+.tabs{display:flex;align-items:flex-end;background:var(--panel);border-bottom:1px solid var(--border);height:42px;padding-left:6px}
+.tab{display:flex;align-items:center;gap:8px;padding:0 14px;height:42px;color:var(--muted);border-top:2px solid transparent;max-width:230px}.tab.on{color:var(--strong);border-top-color:var(--primary);background:var(--bg);font-weight:500}
+.tab x{opacity:.5}.tabs .sp{flex:1}.tabs .tools{display:flex;gap:2px;padding-right:8px;align-self:center}
+.bar{display:flex;align-items:center;gap:8px;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--border)}
+.btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--fb);background:var(--field);border-radius:8px;padding:5px 11px;font-size:12.5px;color:var(--text)}.btn:hover{background:var(--hover)}
+.btn.p{background:var(--primary);border-color:var(--primary);color:var(--pc);font-weight:500}.btn.d{color:var(--danger);border-color:var(--danger)}
+.seg2{display:inline-flex;border:1px solid var(--fb);border-radius:8px;overflow:hidden}.seg2 button{padding:5px 11px;font-size:12.5px;background:var(--field)}.seg2 .on{background:var(--psoft);color:var(--ptext);font-weight:500}
+.grow{flex:1}
+.termwrap{flex:1;display:grid;grid-template-columns:1fr;min-height:0;padding:10px}
+.term{background:var(--term);color:var(--termfg);border-radius:10px;border:1px solid var(--border);padding:14px 16px;font:13px/1.55 "Cascadia Mono",ui-monospace,Consolas,monospace;overflow:hidden;position:relative}
+.g{color:#4ade80}.b{color:#60a5fa}.y{color:#fbbf24}.m{color:#a1a1aa}
+.ai{border-left:3px solid #60a5fa;margin-left:-16px;padding-left:13px;background:linear-gradient(90deg,rgba(96,165,250,.10),transparent 60%)}
+.cursor{display:inline-block;width:8px;height:15px;background:#e5e7eb;vertical-align:-2px;animation:bl 1s steps(2) infinite}@keyframes bl{50%{opacity:0}}
+.typing{color:#93c5fd}
+.chip{position:absolute;right:14px;top:12px;display:flex;gap:6px}
+.right{background:var(--panel);border-left:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+.rh{padding:14px 16px 8px;display:flex;align-items:center;gap:8px;font-weight:600;color:var(--strong);font-size:15px}.rh .sp{flex:1}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:11px;border:1px solid var(--border);border-radius:99px;padding:2px 9px;color:var(--muted);font-weight:400}
+.card{margin:8px 12px;border:1px solid var(--border);border-radius:12px;padding:12px;background:var(--panel)}
+.card.warn{border-color:var(--warn);background:color-mix(in srgb,var(--warn) 7%,var(--panel))}
+.card h4{margin:0 0 6px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);display:flex;justify-content:space-between}
+.cmd{font:12px ui-monospace,Consolas,monospace;background:var(--field);border:1px solid var(--border);border-radius:8px;padding:8px;color:var(--strong);word-break:break-all}
+.acts{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:8px}.acts .btn{justify-content:center}.full{grid-column:1/-1}
+.mode{display:flex;flex-direction:column;gap:6px;margin:6px 12px}
+.opt{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--border);border-radius:10px;padding:8px 10px;cursor:pointer}.opt.on{border-color:var(--primary);background:var(--psoft)}.opt b{color:var(--strong);font-weight:500;display:block}.opt small{color:var(--muted)}
+.opt i{width:14px;height:14px;border-radius:50%;border:2px solid var(--fb);margin-top:3px;flex:none}.opt.on i{border-color:var(--primary);box-shadow:inset 0 0 0 3px var(--panel);background:var(--primary)}
+.feed{overflow:auto;flex:1;padding:0 12px 12px}.ev{display:flex;gap:8px;padding:7px 2px;border-bottom:1px solid var(--border);font-size:12px}.ev .who{color:var(--ptext);font-weight:500;white-space:nowrap}.ev code{font:11.5px ui-monospace,Consolas,monospace;color:var(--text)}.ev .r{margin-left:auto;color:var(--muted);white-space:nowrap}.ok{color:var(--ok)}
+.foot{grid-column:1/-1;display:flex;align-items:center;gap:16px;padding:0 14px;background:var(--panel);border-top:1px solid var(--border);font-size:11.5px;color:var(--muted)}
+.foot .sp{flex:1}
+.overlay{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;place-items:center}.overlay.show{display:grid}
+.modal{width:760px;max-width:94vw;height:560px;background:var(--panel);border-radius:14px;border:1px solid var(--border);display:grid;grid-template-columns:200px 1fr;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.35)}
+.mnav{border-right:1px solid var(--border);padding:12px 8px;background:var(--bg)}.mnav .sec{padding-left:10px}.mbody{padding:20px 24px;overflow:auto}
+.mbody h2{margin:0 0 2px;font-size:18px;color:var(--strong)}.mbody p.s{margin:0 0 14px;color:var(--muted);font-size:12.5px}
+.field{display:flex;gap:0;margin:6px 0 4px}.field div{flex:1;font:12.5px ui-monospace,Consolas,monospace;background:var(--hover);border:1px solid var(--fb);border-right:0;border-radius:8px 0 0 8px;padding:8px 10px}.field button{border:1px solid var(--fb);border-radius:0 8px 8px 0;padding:0 14px;background:var(--field)}
+.h{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--primary);font-weight:600;border-bottom:1px solid var(--border);padding:12px 0 6px;margin-bottom:8px}
+.sw{display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid var(--border)}.tg{width:34px;height:20px;border-radius:99px;background:var(--fb);position:relative}.tg:after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:.15s}.tg.on{background:var(--primary)}.tg.on:after{left:16px}
+.themes{display:flex;gap:8px;flex-wrap:wrap}.th{border:1px solid var(--border);border-radius:8px;padding:6px;width:104px;font-size:11px;cursor:pointer}.th.on{border-color:var(--primary);box-shadow:0 0 0 2px var(--psoft)}.th s{display:block;height:34px;border-radius:5px;margin-bottom:4px;text-decoration:none;padding:5px 6px;font:9px/1.3 ui-monospace,monospace}
+</style></head><body>
+<div class="app" id="app">
+<aside class="side">
+  <div class="brand">&gt;_ termshare <i>MCP</i><span class="sp"></span><button class="ic" title="Notifications">🔔</button><button class="ic" id="themeBtn" title="Light / dark">◐</button></div>
+  <div class="search"><div>🔍 <span>Search sessions &amp; hosts</span><kbd>Ctrl K</kbd></div><button class="plus" title="New session">+</button></div>
+  <div class="seg"><button class="on">Sessions</button><button>Hosts</button><button>Recordings</button></div>
+  <div class="list">
+    <div class="sec"><span>Open sessions</span><span>3</span></div>
+    <div class="row on"><span class="dot"></span><div class="t"><b>home-lab-server-1</b><small>lahiru@192.168.1.106</small></div><span class="code" title="Join code">K7QX2M</span></div>
+    <div class="row"><span class="dot"></span><div class="t"><b>PowerShell</b><small>local · shared with AI</small></div><span class="badge">AI</span></div>
+    <div class="row"><span class="dot off"></span><div class="t"><b>staging-api</b><small>disconnected · Reconnect</small></div></div>
+    <div class="sec"><span>Saved hosts</span><span>from ~/.ssh/config</span></div>
+    <div class="row"><span class="dot off"></span><div class="t"><b>nas</b><small>nas.lan</small></div></div>
+    <div class="row"><span class="dot off"></span><div class="t"><b>web-prod</b><small>deploy@10.0.4.12 -p 2222</small></div></div>
+    <div class="row"><span class="dot off"></span><div class="t"><b>db-replica</b><small>postgres@10.0.4.31</small></div></div>
+  </div>
+  <div class="nav"><div class="row" id="openSettings">⚙ Settings</div><div class="row">⬇ Import ~/.ssh/config</div></div>
+</aside>
+
+<section class="main">
+  <div class="tabs">
+    <div class="tab on"><span class="dot"></span>home-lab-server-1 <x>✕</x></div>
+    <div class="tab"><span class="dot"></span>PowerShell <span class="badge">AI</span><x>✕</x></div>
+    <div class="tab"><span class="dot off"></span>staging-api <x>✕</x></div>
+    <span class="sp"></span><div class="tools"><button class="ic" title="Split">▥</button><button class="ic" title="Search">🔍</button><button class="ic" title="Zoom in">A+</button></div>
+  </div>
+  <div class="bar">
+    <span class="badge" style="padding:3px 10px">● Shared with AI</span>
+    <button class="btn">Code K7QX2M ⧉</button>
+    <span class="grow"></span>
+    <label style="display:flex;gap:6px;align-items:center;color:var(--muted)"><span class="tg" style="width:30px;height:18px"></span>AI read-only</label>
+    <button class="btn">Stop sharing</button>
+  </div>
+  <div class="termwrap"><div class="term">
+    <div class="chip"><span class="badge">claude-code 2.1 · typing…</span></div>
+<span class="g">lahiru@home</span>:<span class="b">~</span>$ uptime<br>
+ 12:51:31 up 1 day, 10:06, 5 users, load average: 0.08, 0.14, 0.17<br>
+<span class="g">lahiru@home</span>:<span class="b">~</span>$ <br>
+<div class="ai"><span class="g">lahiru@home</span>:<span class="b">~</span>$ df -h / &amp;&amp; free -h<br>
+Filesystem      Size  Used Avail Use% Mounted on<br>
+/dev/sdc2       218G   77G  131G  37% /<br>
+Mem:            30Gi  4.2Gi  1.3Gi  42Mi  25Gi  26Gi</div>
+<span class="g">lahiru@home</span>:<span class="b">~</span>$ <span class="typing">sudo systemctl restart nginx</span><span class="cursor"></span><br>
+<span class="m"># AI typed this command and is waiting — press Enter to run it (type-only mode)</span>
+  </div></div>
+</section>
+
+<aside class="right">
+  <div class="rh">AI access <span class="sp"></span><span class="pill"><span class="dot"></span>Listening :47821</span></div>
+  <div style="padding:0 12px 4px;display:flex;gap:8px"><button class="btn p grow" id="openConn">🔌 Connect AI agent</button><button class="btn d" title="Instantly refuse all AI calls">⏸ Pause</button></div>
+  <div class="mode">
+    <div class="opt" data-m="auto"><i></i><div><b>Run automatically</b><small>AI commands are typed and executed</small></div></div>
+    <div class="opt on" data-m="manual"><i></i><div><b>Type only — I press Enter</b><small>You stay in control of every command</small></div></div>
+  </div>
+  <div class="card warn"><h4><span>Approval needed</span><span class="ptext" style="color:var(--ptext)">claude-code · #1</span></h4>
+    <div class="cmd">sudo systemctl restart nginx</div>
+    <div class="acts"><button class="btn p">Allow once</button><button class="btn">Deny</button><button class="btn full">Allow for this session</button><button class="btn full">Always allow read-only commands</button></div></div>
+  <div class="rh" style="font-size:13px;padding-top:6px">AI activity <span class="sp"></span><button class="btn" style="padding:2px 9px;font-size:11.5px">Export</button></div>
+  <div class="feed">
+    <div class="ev"><span class="who">claude-code #1</span><code>$ df -h / &amp;&amp; free -h</code><span class="r ok">exit 0</span></div>
+    <div class="ev"><span class="who">claude-code #1</span><code>joined session via code</code><span class="r">12:50</span></div>
+    <div class="ev"><span class="who">you</span><code>shared with AI</code><span class="r">12:49</span></div>
+  </div>
+</aside>
+
+<div class="foot"><b style="color:var(--strong);font-weight:500">home-lab-server-1</b><span>lahiru@192.168.1.106</span><span class="sp"></span><span>120×32</span><span>UTF-8</span><span class="ok">● Connected</span></div>
+</div>
+
+<div class="overlay" id="conn"><div class="modal"><div class="mnav"><div class="sec">AI &amp; MCP</div><div class="row on">🔌 MCP Server</div><div class="row">🤖 Agents</div><div class="row">✅ Approvals</div><div class="row">📜 Audit log</div><div class="sec">General</div><div class="row">🎨 Appearance</div><div class="row">⌨ Terminal</div><div class="row">ℹ About</div></div>
+<div class="mbody"><h2>MCP Server</h2><p class="s">Connect once. Paste a session's join code into any connected AI to attach to exactly that session.</p>
+<b style="color:var(--strong)">Endpoint</b><div class="field"><div>http://127.0.0.1:47821/mcp</div><button class="btn">Copy</button></div>
+<div class="field"><div>Authorization: Bearer 7f3a9c…</div><button class="btn">Copy</button></div>
+<div class="h">Connect a client</div>
+<div class="field"><div style="border-radius:8px 0 0 8px;white-space:pre-wrap">claude mcp add --transport http termshare http://127.0.0.1:47821/mcp --header "Authorization: Bearer …"</div><button class="btn">Copy</button></div>
+<div class="h">Tools</div><div style="font:12px ui-monospace,Consolas,monospace;display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;color:var(--text)"><span>join_session</span><span>list_sessions</span><span>run_command</span><span>send_input</span><span>read_screen</span><span>wait_for</span></div>
+<p style="margin-top:14px"><button class="btn p" onclick="this.closest('.overlay').classList.remove('show')">Done</button></p></div></div></div>
+
+<div class="overlay" id="set"><div class="modal"><div class="mnav"><div class="sec">AI &amp; MCP</div><div class="row">🔌 MCP Server</div><div class="row">✅ Approvals</div><div class="sec">General</div><div class="row on">🎨 Appearance</div><div class="row">⌨ Terminal</div><div class="row">🗂 Sessions &amp; tray</div></div>
+<div class="mbody"><h2>Appearance</h2><p class="s">Interface theme and terminal colours. Terminal themes are shared with NexusSSH.</p>
+<div class="h">Interface</div>
+<div class="sw"><span>Theme</span><span class="seg2"><button class="on" id="tl">Light</button><button id="td">Dark</button></span></div>
+<div class="h">Terminal colours</div>
+<div class="themes"><div class="th on"><s style="background:#0f1115;color:#e5e7eb">$ ls<br><span style="color:#4ade80">ok</span></s>Termshare</div><div class="th"><s style="background:#282a36;color:#f8f8f2">$ ls<br><span style="color:#50fa7b">ok</span></s>Dracula</div><div class="th"><s style="background:#2e3440;color:#d8dee9">$ ls<br><span style="color:#a3be8c">ok</span></s>Nord</div><div class="th"><s style="background:#282c34;color:#abb2bf">$ ls<br><span style="color:#98c379">ok</span></s>One Dark</div><div class="th"><s style="background:#002b36;color:#839496">$ ls<br><span style="color:#859900">ok</span></s>Solarized Dark</div><div class="th"><s style="background:#fdf6e3;color:#657b83">$ ls<br><span style="color:#859900">ok</span></s>Solarized Light</div><div class="th"><s style="background:#1b1d1e;color:#f8f8f2">$ ls<br><span style="color:#b6e354">ok</span></s>Molokai</div><div class="th"><s style="background:#fff;color:#24292f;border:1px solid #e2e8f0">$ ls<br><span style="color:#1a7f37">ok</span></s>GitHub Light</div></div>
+<div class="h">Font</div><div class="sw"><span>Size</span><span>14 px</span></div>
+<div class="h">App</div>
+<div class="sw"><span>Closing the window keeps termshare in the tray</span><span class="tg on"></span></div>
+<div class="sw"><span>Reopen sessions on start</span><span class="tg on"></span></div>
+<div class="sw"><span>Notify me when an approval is waiting</span><span class="tg on"></span></div>
+<p style="margin-top:14px"><button class="btn p" onclick="this.closest('.overlay').classList.remove('show')">Done</button></p></div></div></div>
+<script>
+const a=document.getElementById('app'),r=document.documentElement;
+const t=()=>r.classList.toggle('dark');
+themeBtn.onclick=t;tl.onclick=()=>{r.classList.remove('dark');tl.className='on';td.className=''};td.onclick=()=>{r.classList.add('dark');td.className='on';tl.className=''};
+openConn.onclick=()=>conn.classList.add('show');openSettings.onclick=()=>set.classList.add('show');
+document.querySelectorAll('.overlay').forEach(o=>o.onclick=e=>{if(e.target===o)o.classList.remove('show')});
+document.querySelectorAll('.opt').forEach(o=>o.onclick=()=>{document.querySelectorAll('.opt').forEach(x=>x.classList.remove('on'));o.classList.add('on')});
+</script></body></html>

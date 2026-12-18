@@ -26,6 +26,9 @@ pub struct SavedSession {
 #[serde(default)]
 pub struct Settings {
     pub font_size: f32,
+    /// "light" or "dark"
+    pub ui_theme: String,
+    pub terminal_theme: String,
     pub port: u16,
     pub require_approval: bool,
     /// AI commands are only typed into the terminal; the human presses Enter to run them.
@@ -45,6 +48,8 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             font_size: 14.0,
+            ui_theme: "light".into(),
+            terminal_theme: "Termshare".into(),
             port: DEFAULT_PORT,
             require_approval: true,
             manual_enter: false,

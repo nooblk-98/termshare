@@ -6,6 +6,7 @@ mod mcp;
 mod notify;
 mod safety;
 mod settings;
+mod themes;
 mod tray;
 mod ui;
 
