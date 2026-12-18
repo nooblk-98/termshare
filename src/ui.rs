@@ -15,26 +15,86 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-// ---- design tokens (dark) ----
-const BG: Color32 = Color32::from_rgb(0x11, 0x13, 0x18); // background
-const LOWEST: Color32 = Color32::from_rgb(0x0C, 0x0E, 0x13); // terminal / inputs
-const LOW: Color32 = Color32::from_rgb(0x1A, 0x1B, 0x21); // bars, sidebar
-const CONT: Color32 = Color32::from_rgb(0x1E, 0x20, 0x25); // cards
-const HIGH: Color32 = Color32::from_rgb(0x28, 0x2A, 0x2F); // buttons, active tab
-const HIGHEST: Color32 = Color32::from_rgb(0x33, 0x35, 0x3A); // hover
-const ON: Color32 = Color32::from_rgb(0xE2, 0xE2, 0xE9);
-const ON_VAR: Color32 = Color32::from_rgb(0xC2, 0xC6, 0xD6);
-const OUTLINE: Color32 = Color32::from_rgb(0x8C, 0x90, 0x9F);
-const OUTLINE_VAR: Color32 = Color32::from_rgb(0x42, 0x47, 0x54);
-const PRIMARY: Color32 = Color32::from_rgb(0xAD, 0xC6, 0xFF);
-const ON_PRIMARY: Color32 = Color32::from_rgb(0x00, 0x2E, 0x6A);
-const ACCENT: Color32 = Color32::from_rgb(0x4D, 0x8E, 0xFF);
-const SUCCESS: Color32 = Color32::from_rgb(0x4E, 0xDE, 0xA3);
-const TERTIARY: Color32 = Color32::from_rgb(0xFF, 0xB7, 0x86);
-const ERROR: Color32 = Color32::from_rgb(0xFF, 0xB4, 0xAB);
+// ---- design tokens: NexusSSH look (slate light / zinc dark), switchable at runtime ----
+#[derive(Clone, Copy)]
+pub struct Pal {
+    pub dark: bool,
+    pub(crate) bg: Color32,
+    pub(crate) lowest: Color32,
+    pub(crate) low: Color32,
+    pub(crate) cont: Color32,
+    pub(crate) high: Color32,
+    pub(crate) highest: Color32,
+    pub(crate) on: Color32,
+    pub(crate) on_var: Color32,
+    pub(crate) outline: Color32,
+    pub(crate) outline_var: Color32,
+    pub(crate) primary: Color32,
+    pub(crate) on_primary: Color32,
+    pub(crate) accent: Color32,
+    pub(crate) success: Color32,
+    pub(crate) tertiary: Color32,
+    pub(crate) error: Color32,
+}
 
-const DEF_FG: Color32 = ON;
-const DEF_BG: Color32 = LOWEST;
+const fn c(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+const LIGHT: Pal = Pal {
+    dark: false,
+    bg: c(0xF8FAFC),
+    lowest: c(0xFFFFFF),
+    low: c(0xFFFFFF),
+    cont: c(0xFFFFFF),
+    high: c(0xF1F5F9),
+    highest: c(0xE2E8F0),
+    on: c(0x334155),
+    on_var: c(0x64748B),
+    outline: c(0x94A3B8),
+    outline_var: c(0xCBD5E1),
+    primary: c(0x2563EB),
+    on_primary: c(0xFFFFFF),
+    accent: c(0x2563EB),
+    success: c(0x16A34A),
+    tertiary: c(0xD97706),
+    error: c(0xDC2626),
+};
+
+const DARK: Pal = Pal {
+    dark: true,
+    bg: c(0x1C1C1F),
+    lowest: c(0x09090B),
+    low: c(0x18181B),
+    cont: c(0x18181B),
+    high: c(0x27272A),
+    highest: c(0x3F3F46),
+    on: c(0xE4E4E7),
+    on_var: c(0xA1A1AA),
+    outline: c(0x71717A),
+    outline_var: c(0x3F3F46),
+    primary: c(0x60A5FA),
+    on_primary: c(0x18181B),
+    accent: c(0x60A5FA),
+    success: c(0x4ADE80),
+    tertiary: c(0xFBBF24),
+    error: c(0xF87171),
+};
+
+thread_local! {
+    static PAL: std::cell::Cell<Pal> = const { std::cell::Cell::new(DARK) };
+}
+
+pub(crate) fn pal() -> Pal {
+    PAL.with(|p| p.get())
+}
+
+fn set_pal(dark: bool) {
+    PAL.with(|p| p.set(if dark { DARK } else { LIGHT }));
+}
+
+const DEF_FG: Color32 = Color32::from_rgb(0xE2, 0xE2, 0xE9);
+const DEF_BG: Color32 = Color32::from_rgb(0x0C, 0x0E, 0x13);
 
 // ---------- terminal colour themes + font presets (PR 3) ----------
 
@@ -56,7 +116,7 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-static THEMES: [TerminalTheme; 5] = [
+static THEMES: [TerminalTheme; 11] = [
     TerminalTheme {
         id: "material-dark",
         name: "Material Dark (default)",
@@ -140,6 +200,108 @@ static THEMES: [TerminalTheme; 5] = [
             rgb(0x1E, 0x5A, 0xA8), rgb(0x8E, 0x3A, 0x8E), rgb(0x0F, 0x7C, 0x82), rgb(0xB3, 0xB3, 0xB3),
             rgb(0x66, 0x66, 0x66), rgb(0xE5, 0x39, 0x35), rgb(0x43, 0xA0, 0x47), rgb(0xC4, 0x90, 0x00),
             rgb(0x3B, 0x78, 0xD8), rgb(0xAB, 0x47, 0xBC), rgb(0x26, 0xA6, 0xAD), rgb(0xF5, 0xF5, 0xF5),
+        ],
+    },
+    TerminalTheme {
+        id: "molokai",
+        name: "Molokai",
+        fg: rgb(0xf8, 0xf8, 0xf2),
+        bg: rgb(0x1b, 0x1d, 0x1e),
+        cursor: rgb(0xf8, 0xf8, 0xf0),
+        selection_bg: rgb(0x49, 0x48, 0x3e),
+        selection_fg: Color32::WHITE,
+        search_bg: rgb(74, 72, 32),
+        search_current_bg: rgb(148, 106, 26),
+        palette: [
+            rgb(0x1b, 0x1d, 0x1e), rgb(0xf9, 0x26, 0x72), rgb(0x82, 0xb4, 0x14), rgb(0xfd, 0x97, 0x1f),
+            rgb(0x26, 0x8b, 0xd2), rgb(0x8c, 0x54, 0xfe), rgb(0x56, 0xc2, 0xd6), rgb(0xcc, 0xcc, 0xc6),
+            rgb(0x50, 0x53, 0x54), rgb(0xff, 0x59, 0x95), rgb(0xb6, 0xe3, 0x54), rgb(0xfe, 0xed, 0x6c),
+            rgb(0x62, 0xad, 0xff), rgb(0x9e, 0x6f, 0xfe), rgb(0x8c, 0xed, 0xff), rgb(0xf8, 0xf8, 0xf2),
+        ],
+    },
+    TerminalTheme {
+        id: "one-dark",
+        name: "One Dark",
+        fg: rgb(0xab, 0xb2, 0xbf),
+        bg: rgb(0x28, 0x2c, 0x34),
+        cursor: rgb(0x52, 0x8b, 0xff),
+        selection_bg: rgb(0x3e, 0x44, 0x51),
+        selection_fg: Color32::WHITE,
+        search_bg: rgb(74, 72, 32),
+        search_current_bg: rgb(148, 106, 26),
+        palette: [
+            rgb(0x28, 0x2c, 0x34), rgb(0xe0, 0x6c, 0x75), rgb(0x98, 0xc3, 0x79), rgb(0xe5, 0xc0, 0x7b),
+            rgb(0x61, 0xaf, 0xef), rgb(0xc6, 0x78, 0xdd), rgb(0x56, 0xb6, 0xc2), rgb(0xab, 0xb2, 0xbf),
+            rgb(0x5c, 0x63, 0x70), rgb(0xe0, 0x6c, 0x75), rgb(0x98, 0xc3, 0x79), rgb(0xe5, 0xc0, 0x7b),
+            rgb(0x61, 0xaf, 0xef), rgb(0xc6, 0x78, 0xdd), rgb(0x56, 0xb6, 0xc2), rgb(0xff, 0xff, 0xff),
+        ],
+    },
+    TerminalTheme {
+        id: "nord",
+        name: "Nord",
+        fg: rgb(0xd8, 0xde, 0xe9),
+        bg: rgb(0x2e, 0x34, 0x40),
+        cursor: rgb(0xd8, 0xde, 0xe9),
+        selection_bg: rgb(0x43, 0x4c, 0x5e),
+        selection_fg: Color32::WHITE,
+        search_bg: rgb(74, 72, 32),
+        search_current_bg: rgb(148, 106, 26),
+        palette: [
+            rgb(0x3b, 0x42, 0x52), rgb(0xbf, 0x61, 0x6a), rgb(0xa3, 0xbe, 0x8c), rgb(0xeb, 0xcb, 0x8b),
+            rgb(0x81, 0xa1, 0xc1), rgb(0xb4, 0x8e, 0xad), rgb(0x88, 0xc0, 0xd0), rgb(0xe5, 0xe9, 0xf0),
+            rgb(0x4c, 0x56, 0x6a), rgb(0xbf, 0x61, 0x6a), rgb(0xa3, 0xbe, 0x8c), rgb(0xeb, 0xcb, 0x8b),
+            rgb(0x81, 0xa1, 0xc1), rgb(0xb4, 0x8e, 0xad), rgb(0x8f, 0xbc, 0xbb), rgb(0xec, 0xef, 0xf4),
+        ],
+    },
+    TerminalTheme {
+        id: "solarized-light",
+        name: "Solarized Light",
+        fg: rgb(0x65, 0x7b, 0x83),
+        bg: rgb(0xfd, 0xf6, 0xe3),
+        cursor: rgb(0x58, 0x6e, 0x75),
+        selection_bg: rgb(0xee, 0xe8, 0xd5),
+        selection_fg: rgb(0x1A, 0x1A, 0x1A),
+        search_bg: rgb(0xFF, 0xE5, 0x8F),
+        search_current_bg: rgb(0xFF, 0xB3, 0x00),
+        palette: [
+            rgb(0x07, 0x36, 0x42), rgb(0xdc, 0x32, 0x2f), rgb(0x85, 0x99, 0x00), rgb(0xb5, 0x89, 0x00),
+            rgb(0x26, 0x8b, 0xd2), rgb(0xd3, 0x36, 0x82), rgb(0x2a, 0xa1, 0x98), rgb(0xee, 0xe8, 0xd5),
+            rgb(0x00, 0x2b, 0x36), rgb(0xcb, 0x4b, 0x16), rgb(0x58, 0x6e, 0x75), rgb(0x65, 0x7b, 0x83),
+            rgb(0x83, 0x94, 0x96), rgb(0x6c, 0x71, 0xc4), rgb(0x93, 0xa1, 0xa1), rgb(0xfd, 0xf6, 0xe3),
+        ],
+    },
+    TerminalTheme {
+        id: "github-light",
+        name: "GitHub Light",
+        fg: rgb(0x24, 0x29, 0x2f),
+        bg: rgb(0xff, 0xff, 0xff),
+        cursor: rgb(0x09, 0x69, 0xda),
+        selection_bg: rgb(0xdd, 0xf4, 0xff),
+        selection_fg: rgb(0x1A, 0x1A, 0x1A),
+        search_bg: rgb(0xFF, 0xE5, 0x8F),
+        search_current_bg: rgb(0xFF, 0xB3, 0x00),
+        palette: [
+            rgb(0x24, 0x29, 0x2f), rgb(0xcf, 0x22, 0x2e), rgb(0x11, 0x63, 0x29), rgb(0x4d, 0x2d, 0x00),
+            rgb(0x09, 0x69, 0xda), rgb(0x82, 0x50, 0xdf), rgb(0x1b, 0x7c, 0x83), rgb(0x6e, 0x77, 0x81),
+            rgb(0x57, 0x60, 0x6a), rgb(0xa4, 0x0e, 0x26), rgb(0x1a, 0x7f, 0x37), rgb(0x63, 0x3c, 0x01),
+            rgb(0x21, 0x8b, 0xff), rgb(0xa4, 0x75, 0xf9), rgb(0x31, 0x92, 0xaa), rgb(0x8c, 0x95, 0x9f),
+        ],
+    },
+    TerminalTheme {
+        id: "classic",
+        name: "Classic",
+        fg: rgb(0xe5, 0xe5, 0xe5),
+        bg: rgb(0x00, 0x00, 0x00),
+        cursor: rgb(0xe5, 0xe5, 0xe5),
+        selection_bg: rgb(0x44, 0x47, 0x5a),
+        selection_fg: Color32::WHITE,
+        search_bg: rgb(74, 72, 32),
+        search_current_bg: rgb(148, 106, 26),
+        palette: [
+            rgb(0x00, 0x00, 0x00), rgb(0xcd, 0x00, 0x00), rgb(0x00, 0xcd, 0x00), rgb(0xcd, 0xcd, 0x00),
+            rgb(0x00, 0x00, 0xee), rgb(0xcd, 0x00, 0xcd), rgb(0x00, 0xcd, 0xcd), rgb(0xe5, 0xe5, 0xe5),
+            rgb(0x7f, 0x7f, 0x7f), rgb(0xff, 0x00, 0x00), rgb(0x00, 0xff, 0x00), rgb(0xff, 0xff, 0x00),
+            rgb(0x5c, 0x5c, 0xff), rgb(0xff, 0x00, 0xff), rgb(0x00, 0xff, 0xff), rgb(0xff, 0xff, 0xff),
         ],
     },
 ];
@@ -559,7 +721,7 @@ impl Replay {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, hub: Arc<Hub>, crashed: bool) -> Self {
         *hub.repaint.lock().unwrap() = Some(cc.egui_ctx.clone());
-        cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark)); // dark title bar
+        set_pal(hub.settings.lock().unwrap().ui_theme != "light");
         let font_family = hub.settings.lock().unwrap().font_family.clone();
         install_fonts(&cc.egui_ctx, &font_family);
         apply_style(&cc.egui_ctx);
@@ -723,7 +885,7 @@ pub fn agent_color_index(name: &str) -> usize {
 
 pub fn agent_color(name: &str) -> Color32 {
     if name == "you" {
-        PRIMARY
+        pal().primary
     } else {
         AGENT_PALETTE[agent_color_index(name)]
     }
@@ -761,8 +923,8 @@ fn mode_description(mode: SessionMode) -> &'static str {
 fn session_mode_control(ui: &mut egui::Ui, current: SessionMode) -> Option<SessionMode> {
     let mut picked = None;
     Frame::new()
-        .fill(LOWEST)
-        .stroke(Stroke::new(1.0, OUTLINE_VAR))
+        .fill(pal().lowest)
+        .stroke(Stroke::new(1.0, pal().outline_var))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(2))
         .show(ui, |ui| {
@@ -771,9 +933,9 @@ fn session_mode_control(ui: &mut egui::Ui, current: SessionMode) -> Option<Sessi
             ui.horizontal(|ui| {
                 for m in SessionMode::ALL {
                     let selected = m == current;
-                    let b = egui::Button::new(RichText::new(m.label()).size(11.5).color(if selected { ON } else { ON_VAR }))
-                        .fill(if selected { HIGH } else { Color32::TRANSPARENT })
-                        .stroke(if selected { Stroke::new(1.0, ACCENT) } else { Stroke::NONE })
+                    let b = egui::Button::new(RichText::new(m.label()).size(11.5).color(if selected { pal().on } else { pal().on_var }))
+                        .fill(if selected { pal().high } else { Color32::TRANSPARENT })
+                        .stroke(if selected { Stroke::new(1.0, pal().accent) } else { Stroke::NONE })
                         .corner_radius(CornerRadius::same(6));
                     if ui.add(b).on_hover_text(mode_description(m)).clicked() {
                         picked = Some(m);
@@ -1037,35 +1199,38 @@ fn install_fonts(ctx: &egui::Context, font_id: &str) {
 }
 
 fn apply_style(ctx: &egui::Context) {
-    ctx.set_theme(egui::ThemePreference::Dark);
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = CONT;
-    v.extreme_bg_color = LOWEST;
-    v.faint_bg_color = LOW;
-    v.override_text_color = Some(ON);
-    v.selection.bg_fill = ACCENT.linear_multiply(0.45);
-    v.selection.stroke = Stroke::new(1.0, PRIMARY);
-    v.hyperlink_color = PRIMARY;
+    let dark = pal().dark;
+    let theme = if dark { egui::Theme::Dark } else { egui::Theme::Light };
+    ctx.set_theme(if dark { egui::ThemePreference::Dark } else { egui::ThemePreference::Light });
+    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if dark { egui::SystemTheme::Dark } else { egui::SystemTheme::Light }));
+    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    v.panel_fill = pal().bg;
+    v.window_fill = pal().cont;
+    v.extreme_bg_color = pal().lowest;
+    v.faint_bg_color = pal().low;
+    v.override_text_color = Some(pal().on);
+    v.selection.bg_fill = pal().accent.linear_multiply(0.45);
+    v.selection.stroke = Stroke::new(1.0, pal().primary);
+    v.hyperlink_color = pal().primary;
     let r = CornerRadius::same(6);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, OUTLINE_VAR);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal().outline_var);
     v.widgets.noninteractive.corner_radius = r;
     for (w, fill) in [
-        (&mut v.widgets.inactive, HIGH),
-        (&mut v.widgets.hovered, HIGHEST),
-        (&mut v.widgets.active, HIGHEST),
-        (&mut v.widgets.open, HIGH),
+        (&mut v.widgets.inactive, pal().high),
+        (&mut v.widgets.hovered, pal().highest),
+        (&mut v.widgets.active, pal().highest),
+        (&mut v.widgets.open, pal().high),
     ] {
         w.bg_fill = fill;
         w.weak_bg_fill = fill;
         w.corner_radius = r;
-        w.bg_stroke = Stroke::new(1.0, OUTLINE_VAR);
-        w.fg_stroke = Stroke::new(1.0, ON);
+        w.bg_stroke = Stroke::new(1.0, pal().outline_var);
+        w.fg_stroke = Stroke::new(1.0, pal().on);
     }
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
-    v.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
-    ctx.set_visuals_of(egui::Theme::Dark, v);
-    ctx.style_mut_of(egui::Theme::Dark, |s| {
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, pal().accent);
+    v.widgets.active.bg_stroke = Stroke::new(1.0, pal().accent);
+    ctx.set_visuals_of(theme, v);
+    ctx.style_mut_of(theme, |s| {
         s.spacing.item_spacing = Vec2::new(8.0, 6.0);
         s.spacing.button_padding = Vec2::new(14.0, 6.0);
         s.spacing.interact_size.y = 28.0;
@@ -1137,7 +1302,7 @@ fn pill(ui: &mut egui::Ui, dot_color: Color32, text: &str, text_color: Color32) 
         .ctx()
         .fonts_mut(|f| f.layout_no_wrap(text.to_string(), FontId::proportional(11.5), text_color).size().x);
     Frame::new()
-        .fill(HIGH)
+        .fill(pal().high)
         .corner_radius(CornerRadius::same(255))
         .inner_margin(Margin::symmetric(9, 3))
         .show(ui, |ui| {
@@ -1156,7 +1321,7 @@ fn pill(ui: &mut egui::Ui, dot_color: Color32, text: &str, text_color: Color32) 
 
 fn card<R>(ui: &mut egui::Ui, stroke: Color32, add: impl FnOnce(&mut egui::Ui) -> R) {
     Frame::new()
-        .fill(CONT)
+        .fill(pal().cont)
         .stroke(Stroke::new(1.0, stroke))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(12))
@@ -1167,8 +1332,8 @@ fn card<R>(ui: &mut egui::Ui, stroke: Color32, add: impl FnOnce(&mut egui::Ui) -
 }
 
 fn primary_btn(ui: &mut egui::Ui, text: &str, full: bool) -> egui::Response {
-    let b = egui::Button::new(RichText::new(text).color(ON_PRIMARY).strong())
-        .fill(PRIMARY)
+    let b = egui::Button::new(RichText::new(text).color(pal().on_primary).strong())
+        .fill(pal().primary)
         .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(6));
     if full {
@@ -1179,9 +1344,9 @@ fn primary_btn(ui: &mut egui::Ui, text: &str, full: bool) -> egui::Response {
 }
 
 fn secondary_btn(ui: &mut egui::Ui, text: &str, full: bool) -> egui::Response {
-    let b = egui::Button::new(RichText::new(text).color(ON))
-        .fill(HIGH)
-        .stroke(Stroke::new(1.0, OUTLINE_VAR))
+    let b = egui::Button::new(RichText::new(text).color(pal().on))
+        .fill(pal().high)
+        .stroke(Stroke::new(1.0, pal().outline_var))
         .corner_radius(CornerRadius::same(6));
     if full {
         ui.add_sized([ui.available_width(), 28.0], b)
@@ -1199,10 +1364,10 @@ fn snippet(
     full: &str,
     copied: &mut Option<(&'static str, Instant)>,
 ) {
-    ui.label(small(title, ON_VAR));
+    ui.label(small(title, pal().on_var));
     Frame::new()
-        .fill(LOWEST)
-        .stroke(Stroke::new(1.0, OUTLINE_VAR))
+        .fill(pal().lowest)
+        .stroke(Stroke::new(1.0, pal().outline_var))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
@@ -1521,7 +1686,7 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("topbar")
-            .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(12, 6)))
+            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 6)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(22.0)));
@@ -1547,7 +1712,7 @@ impl App {
                         {
                             self.open_palette();
                         }
-                        ui.label(small("Ctrl+Shift+P", OUTLINE));
+                        ui.label(small("Ctrl+Shift+P", pal().outline));
                     });
                 });
             });
@@ -1555,31 +1720,31 @@ impl App {
 
     fn footer(&mut self, ui: &mut egui::Ui, cur: Option<&Arc<Session>>, paused: bool, approvals_on: bool) {
         egui::Panel::bottom("footer")
-            .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(12, 4)))
+            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 4)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if let Some(s) = cur {
-                        ui.label(small(format!("session {}", shorten(&s.name(), 22)), ON_VAR));
+                        ui.label(small(format!("session {}", shorten(&s.name(), 22)), pal().on_var));
                         ui.separator();
                         let (r, c) = s.parser.lock().unwrap().screen().size();
-                        ui.label(mono(format!("size {}×{}", c.get(), r.get())).color(ON_VAR));
+                        ui.label(mono(format!("size {}×{}", c.get(), r.get())).color(pal().on_var));
                         ui.separator();
-                        ui.label(mono(format!("uptime {}", fmt_elapsed(s.uptime()))).color(ON_VAR));
+                        ui.label(mono(format!("uptime {}", fmt_elapsed(s.uptime()))).color(pal().on_var));
                         ui.separator();
-                        ui.label(small(format!("AI mode {}", s.mode().label()), ON_VAR));
+                        ui.label(small(format!("AI mode {}", s.mode().label()), pal().on_var));
                     } else {
-                        ui.label(small("no session", OUTLINE));
+                        ui.label(small("no session", pal().outline));
                     }
                     ui.separator();
                     if paused {
-                        ui.label(small("AI paused", TERTIARY));
+                        ui.label(small("AI paused", pal().tertiary));
                     } else {
-                        ui.label(small("AI active", SUCCESS));
+                        ui.label(small("AI active", pal().success));
                     }
                     ui.separator();
                     ui.label(small(
                         if approvals_on { "Approvals required" } else { "Approvals off" },
-                        if approvals_on { ON_VAR } else { TERTIARY },
+                        if approvals_on { pal().on_var } else { pal().tertiary },
                     ));
                 });
             });
@@ -1591,7 +1756,7 @@ impl App {
             let mut expand = false;
             egui::Panel::left("hosts_rail")
                 .exact_size(44.0)
-                .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(6, 8)))
+                .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(6, 8)))
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         if icons::icon_button(ui, Icon::PanelLeft, 18, "Show hosts sidebar", false).clicked() {
@@ -1631,11 +1796,11 @@ impl App {
         egui::Panel::left("hosts")
             .resizable(false)
             .exact_size(220.0)
-            .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(12, 8)))
+            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 8)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    icons::paint_icon(ui.painter(), r, Icon::Folders, PRIMARY);
+                    icons::paint_icon(ui.painter(), r, Icon::Folders, pal().primary);
                     ui.label(RichText::new("Hosts").strong().size(14.0));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icons::icon_button(ui, Icon::PanelLeft, 15, "Collapse hosts sidebar", false).clicked() {
@@ -1646,16 +1811,16 @@ impl App {
                         }
                     });
                 });
-                ui.label(small("Quick connect", ON_VAR));
+                ui.label(small("Quick connect", pal().on_var));
                 let mut enter = false;
                 Frame::new()
-                    .fill(LOWEST)
-                    .stroke(Stroke::new(1.0, OUTLINE_VAR))
+                    .fill(pal().lowest)
+                    .stroke(Stroke::new(1.0, pal().outline_var))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::symmetric(8, 5))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(mono("ssh").color(PRIMARY));
+                            ui.label(mono("ssh").color(pal().primary));
                             let w = ui.available_width();
                             let r = ui.add(
                                 egui::TextEdit::singleline(&mut quick_input)
@@ -1683,18 +1848,18 @@ impl App {
                     connect_now = true;
                 }
                 if !self.error.is_empty() {
-                    ui.label(small(self.error.clone(), ERROR));
+                    ui.label(small(self.error.clone(), pal().error));
                 }
                 ui.add_space(4.0);
                 Frame::new()
-                    .fill(LOWEST)
-                    .stroke(Stroke::new(1.0, OUTLINE_VAR))
+                    .fill(pal().lowest)
+                    .stroke(Stroke::new(1.0, pal().outline_var))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::symmetric(8, 4))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                            icons::paint_icon(ui.painter(), r, Icon::Search, ON_VAR);
+                            icons::paint_icon(ui.painter(), r, Icon::Search, pal().on_var);
                             let w = ui.available_width();
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.host_search)
@@ -1716,16 +1881,16 @@ impl App {
                         if hosts.is_empty() {
                             ui.label(small(
                                 "No saved hosts yet. Type ssh user@host above, or import ~/.ssh/config.",
-                                ON_VAR,
+                                pal().on_var,
                             ));
                         } else if groups.is_empty() {
-                            ui.label(small("No hosts match your search.", ON_VAR));
+                            ui.label(small("No hosts match your search.", pal().on_var));
                         }
                         for (group, idxs) in &groups {
                             ui.horizontal(|ui| {
                                 let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                                icons::paint_icon(ui.painter(), r, Icon::Folder, OUTLINE);
-                                ui.label(small(group.clone(), OUTLINE));
+                                icons::paint_icon(ui.painter(), r, Icon::Folder, pal().outline);
+                                ui.label(small(group.clone(), pal().outline));
                             });
                             for &idx in idxs {
                                 let h = &hosts[idx];
@@ -1735,16 +1900,16 @@ impl App {
                                     Sense::click(),
                                 );
                                 if resp.hovered() {
-                                    ui.painter().rect_filled(rect, CornerRadius::same(5), HIGH);
+                                    ui.painter().rect_filled(rect, CornerRadius::same(5), pal().high);
                                 }
-                                let dot_col = if open { SUCCESS } else { OUTLINE };
+                                let dot_col = if open { pal().success } else { pal().outline };
                                 ui.painter().circle_filled(Pos2::new(rect.left() + 9.0, rect.center().y), 3.5, dot_col);
                                 ui.painter().text(
                                     Pos2::new(rect.left() + 20.0, rect.center().y),
                                     egui::Align2::LEFT_CENTER,
                                     shorten(&h.name, 22),
                                     FontId::proportional(12.5),
-                                    ON,
+                                    pal().on,
                                 );
                                 let resp = resp.on_hover_text(format!(
                                     "ssh {}\n{} · Click to open in a new session · Right-click for more",
@@ -1840,10 +2005,10 @@ impl App {
         let mut card_rect: Option<Rect> = None;
         let dangerous = matches!(class, Class::Dangerous(_));
         let color = agent_color(&agent);
-        let stroke = if dangerous { ERROR } else { color };
+        let stroke = if dangerous { pal().error } else { color };
         ui.push_id(("approval", id), |ui| {
             let frame = Frame::new()
-                .fill(CONT)
+                .fill(pal().cont)
                 .stroke(Stroke::new(1.0, stroke))
                 .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::same(10))
@@ -1851,12 +2016,12 @@ impl App {
                     ui.set_width(ui.available_width());
                     let head = ui.horizontal(|ui| {
                         dot(ui, color);
-                        ui.label(small(shorten(&agent, 20), ON).strong());
+                        ui.label(small(shorten(&agent, 20), pal().on).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let (label, col) = match &class {
-                                Class::ReadOnly => ("Read-only".to_string(), SUCCESS),
-                                Class::Normal => ("Normal".to_string(), TERTIARY),
-                                Class::Dangerous(why) => (format!("Dangerous · {why}"), ERROR),
+                                Class::ReadOnly => ("Read-only".to_string(), pal().success),
+                                Class::Normal => ("Normal".to_string(), pal().tertiary),
+                                Class::Dangerous(why) => (format!("Dangerous · {why}"), pal().error),
                             };
                             pill(ui, col, &label, col);
                         });
@@ -1877,9 +2042,9 @@ impl App {
                         },
                         None => "new connection".to_string(),
                     };
-                    ui.label(small(format!("Target: {target}"), ON_VAR));
+                    ui.label(small(format!("Target: {target}"), pal().on_var));
                     Frame::new()
-                        .fill(LOWEST)
+                        .fill(pal().lowest)
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
@@ -1887,12 +2052,12 @@ impl App {
                             ui.add(egui::Label::new(mono(what.clone())).wrap());
                         });
                     match &class {
-                        Class::ReadOnly => ui.label(small("Risk: Read-only — only inspects state.", SUCCESS)),
-                        Class::Normal => ui.label(small("Risk: Normal — changes state and needs your OK.", TERTIARY)),
-                        Class::Dangerous(why) => ui.label(small(format!("Risk: Dangerous — {why}"), ERROR)),
+                        Class::ReadOnly => ui.label(small("Risk: Read-only — only inspects state.", pal().success)),
+                        Class::Normal => ui.label(small("Risk: Normal — changes state and needs your OK.", pal().tertiary)),
+                        Class::Dangerous(why) => ui.label(small(format!("Risk: Dangerous — {why}"), pal().error)),
                     };
                     if focused_now {
-                        ui.label(small("Card focused: Enter = Allow once · Esc = Deny", PRIMARY));
+                        ui.label(small("Card focused: Enter = Allow once · Esc = Deny", pal().primary));
                     }
                     ui.columns(2, |c| {
                         if primary_btn(&mut c[0], "Allow once", true).clicked() {
@@ -1928,7 +2093,7 @@ impl App {
                 ui.painter().rect_stroke(
                     r.expand(1.5),
                     CornerRadius::same(12),
-                    Stroke::new(1.5, ACCENT),
+                    Stroke::new(1.5, pal().accent),
                     egui::StrokeKind::Outside,
                 );
             }
@@ -1966,15 +2131,15 @@ impl App {
                     label.to_string()
                 };
                 let color = if tab == RightTab::Approvals && pending_count > 0 {
-                    ERROR
+                    pal().error
                 } else if selected {
-                    ON
+                    pal().on
                 } else {
-                    ON_VAR
+                    pal().on_var
                 };
                 let b = egui::Button::new(RichText::new(text).size(12.5).color(color))
-                    .fill(if selected { HIGH } else { Color32::TRANSPARENT })
-                    .stroke(if selected { Stroke::new(1.0, ACCENT) } else { Stroke::NONE })
+                    .fill(if selected { pal().high } else { Color32::TRANSPARENT })
+                    .stroke(if selected { Stroke::new(1.0, pal().accent) } else { Stroke::NONE })
                     .corner_radius(CornerRadius::same(6))
                     .min_size(Vec2::new(0.0, 26.0));
                 if ui.add(b).clicked() {
@@ -1998,9 +2163,9 @@ impl App {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if listening {
-                    pill(ui, SUCCESS, &format!("Listening :{port}"), SUCCESS);
+                    pill(ui, pal().success, &format!("Listening :{port}"), pal().success);
                 } else {
-                    pill(ui, ERROR, "Not listening", ERROR);
+                    pill(ui, pal().error, "Not listening", pal().error);
                 }
             });
         });
@@ -2010,10 +2175,10 @@ impl App {
         if pending_count > 0 && self.right_tab != RightTab::Approvals {
             let jump = egui::Button::new(small(
                 format!("{pending_count} pending approval{} — show Approvals", if pending_count == 1 { "" } else { "s" }),
-                ERROR,
+                pal().error,
             ))
-            .fill(HIGH)
-            .stroke(Stroke::new(1.0, ERROR))
+            .fill(pal().high)
+            .stroke(Stroke::new(1.0, pal().error))
             .corner_radius(CornerRadius::same(6))
             .min_size(Vec2::new(ui.available_width(), 24.0));
             if ui.add(jump).clicked() {
@@ -2030,16 +2195,16 @@ impl App {
                     self.conn_test_started = None;
                 }
                 ui.add_space(2.0);
-                card(ui, OUTLINE_VAR, |ui| {
+                card(ui, pal().outline_var, |ui| {
                     ui.label(RichText::new("Session AI control").strong().size(13.0));
                     if let Some(s) = hub.get(self.selected.unwrap_or(0)) {
-                        ui.label(small(format!("Session #{} · {}", s.id, shorten(&s.name(), 28)), ON_VAR));
+                        ui.label(small(format!("Session #{} · {}", s.id, shorten(&s.name(), 28)), pal().on_var));
                         if let Some(m) = session_mode_control(ui, s.mode()) {
                             set_session_mode(&hub, &s, m);
                         }
-                        ui.label(small(mode_description(s.mode()), ON_VAR));
+                        ui.label(small(mode_description(s.mode()), pal().on_var));
                     } else {
-                        ui.label(small("No active session. Open a local shell or connect to a host.", ON_VAR));
+                        ui.label(small("No active session. Open a local shell or connect to a host.", pal().on_var));
                     }
                 });
                 ui.add_space(2.0);
@@ -2048,22 +2213,22 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Connected agents").strong().size(13.0))
                         .on_hover_text(session_hint);
-                    ui.label(small(format!("{} live", clients.len()), ON_VAR));
+                    ui.label(small(format!("{} live", clients.len()), pal().on_var));
                 });
                 egui::ScrollArea::vertical()
                     .id_salt("agents_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if clients.is_empty() {
-                            ui.label(small("No agents connected yet. Use Connect AI agent above.", ON_VAR));
+                            ui.label(small("No agents connected yet. Use Connect AI agent above.", pal().on_var));
                         }
                         for (sid, info) in &clients {
                             let col = agent_color(&info.name);
                             let mut toggle_pause_client: Option<bool> = None;
                             let mut disconnect = false;
                             Frame::new()
-                                .fill(CONT)
-                                .stroke(Stroke::new(1.0, if info.paused { TERTIARY } else { col }))
+                                .fill(pal().cont)
+                                .stroke(Stroke::new(1.0, if info.paused { pal().tertiary } else { col }))
                                 .corner_radius(CornerRadius::same(10))
                                 .inner_margin(Margin::same(8))
                                 .show(ui, |ui| {
@@ -2071,14 +2236,14 @@ impl App {
                                     ui.spacing_mut().item_spacing.y = 3.0;
                                     ui.horizontal(|ui| {
                                         dot(ui, col);
-                                        ui.label(small(shorten(&info.name, 24), ON).strong());
+                                        ui.label(small(shorten(&info.name, 24), pal().on).strong());
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             if info.paused {
-                                                pill(ui, TERTIARY, "Paused", TERTIARY);
+                                                pill(ui, pal().tertiary, "Paused", pal().tertiary);
                                             } else {
                                                 ui.label(small(
                                                     format!("{} call{}", info.calls, if info.calls == 1 { "" } else { "s" }),
-                                                    ON_VAR,
+                                                    pal().on_var,
                                                 ));
                                             }
                                         });
@@ -2086,7 +2251,7 @@ impl App {
                                     let ago = info.last_seen.elapsed().as_secs();
                                     ui.label(small(
                                         format!("first {} · last {} ({ago}s ago)", info.first_seen_text, info.last_seen_text),
-                                        ON_VAR,
+                                        pal().on_var,
                                     ));
                                     let touched = if info.sessions.is_empty() {
                                         "no sessions touched yet".to_string()
@@ -2097,7 +2262,7 @@ impl App {
                                         )
                                     };
                                     ui.horizontal(|ui| {
-                                        ui.label(small(touched, ON_VAR));
+                                        ui.label(small(touched, pal().on_var));
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                             if icons::icon_text_button(ui, Icon::Close, "Disconnect", false, false)
                                                 .on_hover_text(format!("{session_hint}\nRevokes this session id (HTTP 404) until the agent re-initializes."))
@@ -2148,9 +2313,9 @@ impl App {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if pending_count > 0 {
-                            pill(ui, ERROR, &format!("{pending_count} pending"), ERROR);
+                            pill(ui, pal().error, &format!("{pending_count} pending"), pal().error);
                         } else {
-                            ui.label(small("0 pending", ON_VAR));
+                            ui.label(small("0 pending", pal().on_var));
                         }
                     });
                 });
@@ -2162,7 +2327,7 @@ impl App {
                         if pending_all.is_empty() {
                             ui.label(small(
                                 "No approvals waiting. Agent actions that need your OK appear here, at the top of the panel.",
-                                ON_VAR,
+                                pal().on_var,
                             ));
                         }
                         for p in pending_all {
@@ -2239,13 +2404,13 @@ impl App {
                     status: self.act_status,
                 };
                 let shown_count = activity.iter().filter(|e| activity_matches(&filter, e)).count();
-                ui.label(small(format!("Showing {shown_count} of {} events", activity.len()), ON_VAR));
+                ui.label(small(format!("Showing {shown_count} of {} events", activity.len()), pal().on_var));
                 egui::ScrollArea::vertical()
                     .id_salt("activity_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if activity.is_empty() {
-                            ui.label(small("No activity yet. Agent commands and input appear here.", ON_VAR));
+                            ui.label(small("No activity yet. Agent commands and input appear here.", pal().on_var));
                         }
                         for (idx, e) in activity.iter().enumerate() {
                             if !activity_matches(&filter, e) {
@@ -2261,17 +2426,17 @@ impl App {
                             let expanded = self.expanded_activity.contains(&idx);
                             let shown = if long && !expanded { truncate_output(&e.text, 4, 240) } else { e.text.clone() };
                             let mut toggle = false;
-                            card(ui, OUTLINE_VAR, |ui| {
+                            card(ui, pal().outline_var, |ui| {
                                 ui.horizontal(|ui| {
                                     dot(ui, color);
                                     ui.label(mono(tag.clone()).color(color));
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &e.status {
-                                        Some(s) if s == "exit 0" => ui.label(small(s.clone(), SUCCESS)),
-                                        Some(s) => ui.label(small(s.clone(), TERTIARY)),
-                                        None => ui.label(small(e.time.clone(), ON_VAR)),
+                                        Some(s) if s == "exit 0" => ui.label(small(s.clone(), pal().success)),
+                                        Some(s) => ui.label(small(s.clone(), pal().tertiary)),
+                                        None => ui.label(small(e.time.clone(), pal().on_var)),
                                     });
                                 });
-                                ui.add(egui::Label::new(mono(shown).color(ON_VAR)).wrap());
+                                ui.add(egui::Label::new(mono(shown).color(pal().on_var)).wrap());
                                 if long {
                                     let label = if expanded {
                                         "Show less".to_string()
@@ -2317,7 +2482,7 @@ impl App {
             let mut toggle_pause = false;
             egui::Panel::right("side_collapsed")
                 .exact_size(46.0)
-                .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(6, 8)))
+                .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(6, 8)))
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         if icons::icon_button(ui, Icon::PanelRight, 18, "Show Agents / Approvals / Activity panel", false).clicked() {
@@ -2336,13 +2501,13 @@ impl App {
                         );
                         if pending_count > 0 {
                             let c = Pos2::new(shield.rect.right() - 5.0, shield.rect.top() + 6.0);
-                            ui.painter().circle_filled(c, 7.5, ERROR);
+                            ui.painter().circle_filled(c, 7.5, pal().error);
                             ui.painter().text(
                                 c,
                                 egui::Align2::CENTER_CENTER,
                                 pending_count.min(9).to_string(),
                                 FontId::proportional(9.5),
-                                BG,
+                                pal().bg,
                             );
                         }
                         if shield.clicked() {
@@ -2383,7 +2548,7 @@ impl App {
             .default_size(effective_w)
             .min_size(280.0)
             .max_size(panel_max)
-            .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(12, 8)))
+            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 8)))
             .show(ui, |ui| {
                 self.right_panel_contents(ui, ctx, data);
             });
@@ -2466,7 +2631,7 @@ impl App {
             });
         });
         if cur.ai_waiting.load(Ordering::SeqCst) {
-            pill(ui, TERTIARY, "AI waiting for you to stop typing", TERTIARY);
+            pill(ui, pal().tertiary, "AI waiting for you to stop typing", pal().tertiary);
         }
         if cur.ai_typing.load(Ordering::SeqCst) {
             let who = cur.typing_agent.lock().unwrap().clone();
@@ -2480,7 +2645,7 @@ impl App {
                 let cmd = r.cmd.lines().next().unwrap_or("");
                 ui.label(small(
                     format!("{} running: {}", shorten(&r.agent, 14), shorten(cmd, 20)),
-                    ON,
+                    pal().on,
                 ));
                 ui.label(mono(fmt_elapsed(r.started.elapsed())).color(col));
                 if icons::icon_text_button(ui, Icon::Stop, "Stop", false, false)
@@ -2538,11 +2703,11 @@ impl App {
                     .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                     .frame(window_frame())
                     .show(ctx, |ui| {
-                        ui.label(small("Name", ON_VAR));
+                        ui.label(small("Name", pal().on_var));
                         ui.add(egui::TextEdit::singleline(name).desired_width(280.0));
-                        ui.label(small("ssh arguments (e.g. user@host -p 2222)", ON_VAR));
+                        ui.label(small("ssh arguments (e.g. user@host -p 2222)", pal().on_var));
                         ui.add(egui::TextEdit::singleline(args).desired_width(280.0));
-                        ui.label(small("Group (optional)", ON_VAR));
+                        ui.label(small("Group (optional)", pal().on_var));
                         ui.add(egui::TextEdit::singleline(group).desired_width(280.0));
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
@@ -2563,7 +2728,7 @@ impl App {
                     .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                     .frame(window_frame())
                     .show(ctx, |ui| {
-                        ui.label(small("Host name", ON_VAR));
+                        ui.label(small("Host name", pal().on_var));
                         ui.add(egui::TextEdit::singleline(name).desired_width(280.0));
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
@@ -2585,7 +2750,7 @@ impl App {
                     .frame(window_frame())
                     .show(ctx, |ui| {
                         let _ = idx;
-                        ui.label(small("Group name (empty = Ungrouped)", ON_VAR));
+                        ui.label(small("Group name (empty = Ungrouped)", pal().on_var));
                         ui.add(egui::TextEdit::singleline(group).desired_width(280.0));
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
@@ -2662,7 +2827,7 @@ impl App {
                 ui.set_width(w - 32.0);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    icons::paint_icon(ui.painter(), r, Icon::Search, ON_VAR);
+                    icons::paint_icon(ui.painter(), r, Icon::Search, pal().on_var);
                     let aw = ui.available_width();
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.palette_query)
@@ -2686,17 +2851,17 @@ impl App {
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         if filtered.is_empty() {
-                            ui.label(small("No matching commands. Try ssh user@host or a saved host name.", ON_VAR));
+                            ui.label(small("No matching commands. Try ssh user@host or a saved host name.", pal().on_var));
                         }
                         for (i, item) in filtered.iter().enumerate() {
                             let selected = i == self.palette_sel;
                             let b = egui::Button::new(
                                 RichText::new(format!("{}\n{}", item.title, item.subtitle))
                                     .size(12.5)
-                                    .color(if selected { ON } else { ON_VAR }),
+                                    .color(if selected { pal().on } else { pal().on_var }),
                             )
-                            .fill(if selected { HIGH } else { Color32::TRANSPARENT })
-                            .stroke(if selected { Stroke::new(1.0, ACCENT) } else { Stroke::NONE })
+                            .fill(if selected { pal().high } else { Color32::TRANSPARENT })
+                            .stroke(if selected { Stroke::new(1.0, pal().accent) } else { Stroke::NONE })
                             .corner_radius(CornerRadius::same(6))
                             .min_size(Vec2::new(ui.available_width(), 34.0));
                             if ui.add(b).clicked() {
@@ -2707,7 +2872,7 @@ impl App {
                 ui.separator();
                 ui.label(small(
                     "Up/Down to choose · Enter to run · Esc to close · Ctrl+Shift+P toggles",
-                    OUTLINE,
+                    pal().outline,
                 ));
             });
         if let Some(a) = clicked_action {
@@ -2761,14 +2926,14 @@ impl App {
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             Frame::new()
-                .fill(LOWEST)
-                .stroke(Stroke::new(1.0, OUTLINE_VAR))
+                .fill(pal().lowest)
+                .stroke(Stroke::new(1.0, pal().outline_var))
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::symmetric(8, 3))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                        icons::paint_icon(ui.painter(), r, Icon::Search, ON_VAR);
+                        icons::paint_icon(ui.painter(), r, Icon::Search, pal().on_var);
                         let w = (ui.available_width() - 185.0).max(80.0);
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.search_query)
@@ -2793,7 +2958,7 @@ impl App {
             } else {
                 format!("{}/{}", self.search_current + 1, self.search_hits.len())
             };
-            ui.label(small(count, ON_VAR));
+            ui.label(small(count, pal().on_var));
             if icons::icon_button(ui, Icon::ChevronUp, 14, "Previous match (Shift+Enter)", false).clicked() {
                 step = -1;
             }
@@ -2842,11 +3007,11 @@ impl App {
                 ui.set_width(420.0);
                 ui.label(small(
                     format!("Paste {lines} lines into session {session_label}? A multi-line paste can run commands before you see them."),
-                    TERTIARY,
+                    pal().tertiary,
                 ));
                 ui.add_space(4.0);
                 Frame::new()
-                    .fill(LOWEST)
+                    .fill(pal().lowest)
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
@@ -2915,8 +3080,8 @@ impl App {
             .max_width(560.0)
             .frame(
                 Frame::new()
-                    .fill(CONT)
-                    .stroke(Stroke::new(1.0, OUTLINE_VAR))
+                    .fill(pal().cont)
+                    .stroke(Stroke::new(1.0, pal().outline_var))
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(Margin::same(16)),
             )
@@ -2926,11 +3091,11 @@ impl App {
                 let list_h = (screen_h - 360.0).clamp(80.0, 300.0);
                 ui.label(small(
                     "Connect an external AI agent (Claude Code, Codex, OpenCode or any MCP client). The agent can then see and control the sessions you share.",
-                    ON_VAR,
+                    pal().on_var,
                 ));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(small("Scope", ON_VAR));
+                    ui.label(small("Scope", pal().on_var));
                     ui.selectable_value(&mut self.conn_scope, 0, "All shared sessions");
                     ui.add_enabled_ui(has_cur, |ui| {
                         ui.selectable_value(&mut self.conn_scope, 1, cur_label.clone());
@@ -2939,12 +3104,12 @@ impl App {
                 if scoped_session.is_some() {
                     ui.label(small(
                         "This endpoint controls only that session, so an agent can join mid-way without knowing ids. The session becomes shared while this scope is selected.",
-                        TERTIARY,
+                        pal().tertiary,
                     ));
                 } else {
                     ui.label(small(
                         "Agents see only sessions whose AI mode is shared (Read-only, Type-only or Auto). Set it in the session toolbar or sidebar.",
-                        ON_VAR,
+                        pal().on_var,
                     ));
                 }
                 ui.add_space(6.0);
@@ -2965,26 +3130,26 @@ impl App {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         snippet(ui, "url", "Endpoint", &url, &url, &mut self.copied);
-                        ui.label(small("Token is masked on screen; Copy puts the real value on your clipboard.", ON_VAR));
+                        ui.label(small("Token is masked on screen; Copy puts the real value on your clipboard.", pal().on_var));
                         ui.add_space(4.0);
                         match self.conn_tab {
                             ConnTab::Claude => {
-                                ui.label(small("Claude Code — run this command:", ON_VAR));
+                                ui.label(small("Claude Code — run this command:", pal().on_var));
                                 let full = claude_mcp_command(&url, &token);
                                 let shown = claude_mcp_command(&url, &masked);
                                 snippet(ui, "cc_cmd", "claude mcp add (verified with Claude Code 2.1.339)", &shown, &full, &mut self.copied);
                                 ui.label(small(
                                     "Adds an HTTP MCP server with the Authorization header. Docs: docs.claude.com/en/docs/claude-code/mcp",
-                                    ON_VAR,
+                                    pal().on_var,
                                 ));
                             }
                             ConnTab::Codex => {
-                                ui.label(small("Codex — add this to ~/.codex/config.toml:", ON_VAR));
+                                ui.label(small("Codex — add this to ~/.codex/config.toml:", pal().on_var));
                                 let full = codex_toml(&url, &token);
                                 let shown = codex_toml(&url, &masked);
                                 snippet(ui, "cx_toml", "config.toml — static Authorization header", &shown, &full, &mut self.copied);
                                 ui.add_space(4.0);
-                                ui.label(small("Or keep the token in an environment variable:", ON_VAR));
+                                ui.label(small("Or keep the token in an environment variable:", pal().on_var));
                                 let env_toml = codex_env_toml(&url);
                                 snippet(ui, "cx_env_toml", "config.toml — bearer_token_env_var", &env_toml, &env_toml, &mut self.copied);
                                 ui.add_space(4.0);
@@ -2993,26 +3158,26 @@ impl App {
                                 snippet(ui, "cx_env", "PowerShell — set the token for this session", &ex_shown, &ex_full, &mut self.copied);
                                 ui.label(small(
                                     "bash/zsh: export TERMSHARE_TOKEN=\"<token>\". Verified with codex-cli 0.174.0. Docs: learn.chatgpt.com/docs/extend/mcp",
-                                    ON_VAR,
+                                    pal().on_var,
                                 ));
                             }
                             ConnTab::OpenCode => {
-                                ui.label(small("OpenCode — save as opencode.json in your project (or the global config):", ON_VAR));
+                                ui.label(small("OpenCode — save as opencode.json in your project (or the global config):", pal().on_var));
                                 let full = opencode_config(&url, &token);
                                 let shown = opencode_config(&url, &masked);
                                 snippet(ui, "oc_json", "opencode.json — OpenCode v2 schema (tested with opencode 2.4.6)", &shown, &full, &mut self.copied);
                                 ui.add_space(4.0);
-                                ui.label(small("Or add it with the CLI:", ON_VAR));
+                                ui.label(small("Or add it with the CLI:", pal().on_var));
                                 let cli_full = opencode_cli(&url, &token);
                                 let cli_shown = opencode_cli(&url, &masked);
                                 snippet(ui, "oc_cli", "opencode mcp add", &cli_shown, &cli_full, &mut self.copied);
                                 ui.label(small(
                                     "OpenCode v2 nests servers under mcp.servers (v1 used mcp.<name>). Docs: dev.opencode.ai/docs/mcp-servers/",
-                                    ON_VAR,
+                                    pal().on_var,
                                 ));
                             }
                             ConnTab::Other => {
-                                ui.label(small("Other MCP clients — JSON config (field names vary slightly by client):", ON_VAR));
+                                ui.label(small("Other MCP clients — JSON config (field names vary slightly by client):", pal().on_var));
                                 let full = mcp_servers_json(&name, &url, &token);
                                 let shown = mcp_servers_json(&name, &url, &masked);
                                 snippet(ui, "oth_json", "MCP servers JSON", &shown, &full, &mut self.copied);
@@ -3028,7 +3193,7 @@ impl App {
                                 ui.add_space(6.0);
                                 ui.label(small(
                                     "Chat already open, or a tool without MCP support? Paste a ready-made briefing into it. It contains your token, so paste it only into an AI you trust.",
-                                    ON_VAR,
+                                    pal().on_var,
                                 ));
                                 let just = self.copied.is_some_and(|(k, t)| k == "brief" && t.elapsed() < Duration::from_millis(1800));
                                 if primary_btn(ui, if just { "Copied instructions" } else { "Copy instructions for any AI" }, true).clicked() {
@@ -3061,24 +3226,24 @@ impl App {
                         .iter()
                         .map(|(_, c)| format!("{} ({} call{})", c.name, c.calls, if c.calls == 1 { "" } else { "s" }))
                         .collect();
-                    ui.label(small(format!("Connected: {}", names.join(", ")), SUCCESS));
+                    ui.label(small(format!("Connected: {}", names.join(", ")), pal().success));
                 } else if let Some(t) = self.conn_test_started {
                     ui.label(small(
                         format!(
                             "Waiting for an agent to connect… Ask it to list termshare sessions (checking {}s)",
                             t.elapsed().as_secs()
                         ),
-                        TERTIARY,
+                        pal().tertiary,
                     ));
                 } else {
-                    ui.label(small("No agent connected yet. Use Test connection after configuring an agent.", ON_VAR));
+                    ui.label(small("No agent connected yet. Use Test connection after configuring an agent.", pal().on_var));
                 }
                 if self.confirm_regen {
                     ui.add_space(4.0);
-                    card(ui, ERROR, |ui| {
+                    card(ui, pal().error, |ui| {
                         ui.label(small(
                             "Regenerate the token? Every connected agent will be refused until you paste the new token into its config.",
-                            ERROR,
+                            pal().error,
                         ));
                         ui.horizontal(|ui| {
                             if primary_btn(ui, "Confirm regenerate", false).clicked() {
@@ -3251,7 +3416,7 @@ impl eframe::App for App {
                 .frame(Frame::new().fill(Color32::from_rgb(0x4A, 0x1F, 0x1B)).inner_margin(Margin::symmetric(16, 6)))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(small("termshare closed unexpectedly last time. A crash report was saved.", ERROR));
+                        ui.label(small("termshare closed unexpectedly last time. A crash report was saved.", pal().error));
                         if ui.small_button("Show log").clicked() {
                             reveal(&crate::settings::crash_log_path());
                         }
@@ -3266,9 +3431,9 @@ impl eframe::App for App {
         }
         if let Some((msg, _)) = &self.notice {
             egui::Panel::bottom("toast")
-                .frame(Frame::new().fill(HIGHEST).inner_margin(Margin::symmetric(16, 6)))
+                .frame(Frame::new().fill(pal().highest).inner_margin(Margin::symmetric(16, 6)))
                 .show(ui, |ui| {
-                    ui.label(small(msg.clone(), ON));
+                    ui.label(small(msg.clone(), pal().on));
                 });
             ctx.request_repaint_after(Duration::from_secs(1));
         }
@@ -3289,7 +3454,7 @@ impl eframe::App for App {
 
         // --- session tabs + active-session toolbar (main column) ---
         egui::Panel::top("tabs")
-            .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(10, 5)))
+            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(10, 5)))
             .show(ui, |ui| {
                 let mut close = None;
                 let mut pick = None;
@@ -3311,16 +3476,16 @@ impl eframe::App for App {
                                 let dot_col = if let Some(r) = &run {
                                     agent_color(&r.agent)
                                 } else if alive {
-                                    SUCCESS
+                                    pal().success
                                 } else {
-                                    OUTLINE
+                                    pal().outline
                                 };
                                 let (fill, stroke, text_col) = if selected {
-                                    (HIGH, OUTLINE_VAR, ON)
+                                    (pal().high, pal().outline_var, pal().on)
                                 } else if in_other {
-                                    (LOW, OUTLINE_VAR, ON)
+                                    (pal().low, pal().outline_var, pal().on)
                                 } else {
-                                    (Color32::TRANSPARENT, Color32::TRANSPARENT, ON_VAR)
+                                    (Color32::TRANSPARENT, Color32::TRANSPARENT, pal().on_var)
                                 };
                                 Frame::new()
                                     .fill(fill)
@@ -3360,16 +3525,16 @@ impl eframe::App for App {
                                                     pick = Some(s.id);
                                                 }
                                             }
-                                            let mode_col = if mode == SessionMode::Private { OUTLINE } else { PRIMARY };
+                                            let mode_col = if mode == SessionMode::Private { pal().outline } else { pal().primary };
                                             Frame::new()
-                                                .fill(LOWEST)
+                                                .fill(pal().lowest)
                                                 .corner_radius(CornerRadius::same(4))
                                                 .inner_margin(Margin::symmetric(4, 1))
                                                 .show(ui, |ui| {
                                                     ui.label(small(mode.label(), mode_col)).on_hover_text(mode_description(mode));
                                                 });
                                             if pending_here > 0 {
-                                                pill(ui, ERROR, &format!("{pending_here}!"), ERROR)
+                                                pill(ui, pal().error, &format!("{pending_here}!"), pal().error)
                                                     .on_hover_text(format!("{pending_here} approval(s) waiting for this session"));
                                             }
                                             if icons::icon_button(ui, Icon::Close, 11, "Close session", false).clicked() {
@@ -3413,7 +3578,7 @@ impl eframe::App for App {
         // --- terminal or empty state ---
         let cur = self.current();
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(LOWEST).inner_margin(Margin::same(8)))
+            .frame(Frame::new().fill(pal().lowest).inner_margin(Margin::same(8)))
             .show(ui, |ui| {
                 let Some(s) = cur else {
                     let mut quick_connect: Option<String> = None;
@@ -3426,25 +3591,25 @@ impl eframe::App for App {
                     ui.vertical_centered(|ui| {
                         ui.add_space(6.0);
                         let (ir, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
-                        icons::paint_icon(ui.painter(), ir, Icon::Terminal, PRIMARY);
+                        icons::paint_icon(ui.painter(), ir, Icon::Terminal, pal().primary);
                         ui.label(RichText::new("No session open").strong().size(18.0));
-                        ui.label(small("Connect to a host, start a local shell, or hand an AI agent your shared sessions.", ON_VAR));
+                        ui.label(small("Connect to a host, start a local shell, or hand an AI agent your shared sessions.", pal().on_var));
                         ui.add_space(6.0);
                         ui.allocate_ui_with_layout(
                             Vec2::new(card_w, 0.0),
                             Layout::top_down(Align::LEFT),
                             |ui| {
-                                card(ui, OUTLINE_VAR, |ui| {
+                                card(ui, pal().outline_var, |ui| {
                                     ui.label(RichText::new("Quick connect").strong().size(13.0));
                                     let mut enter = false;
                                     Frame::new()
-                                        .fill(LOWEST)
-                                        .stroke(Stroke::new(1.0, OUTLINE_VAR))
+                                        .fill(pal().lowest)
+                                        .stroke(Stroke::new(1.0, pal().outline_var))
                                         .corner_radius(CornerRadius::same(8))
                                         .inner_margin(Margin::symmetric(10, 6))
                                         .show(ui, |ui| {
                                             ui.horizontal(|ui| {
-                                                ui.label(mono("ssh").color(PRIMARY));
+                                                ui.label(mono("ssh").color(pal().primary));
                                                 let w = ui.available_width();
                                                 let r = ui.add(
                                                     egui::TextEdit::singleline(&mut self.empty_ssh_input)
@@ -3480,7 +3645,7 @@ impl eframe::App for App {
                                 Vec2::new(card_w, 0.0),
                                 Layout::top_down(Align::LEFT),
                                 |ui| {
-                                    ui.label(small("Recent hosts", ON_VAR));
+                                    ui.label(small("Recent hosts", pal().on_var));
                                     ui.horizontal_wrapped(|ui| {
                                         for h in recent.iter().take(5) {
                                             if secondary_btn(ui, &shorten(h, 24), false)
@@ -3497,7 +3662,7 @@ impl eframe::App for App {
                         ui.add_space(4.0);
                         ui.label(small(
                             format!("Press Ctrl+Shift+P for commands · window {:.0}px wide", screen_w),
-                            OUTLINE,
+                            pal().outline,
                         ));
                     });
                     if let Some(args) = quick_connect.or(open_recent)
@@ -3551,7 +3716,7 @@ impl eframe::App for App {
                         ui.painter().rect_stroke(
                             active_rect.expand(3.0),
                             4.0,
-                            Stroke::new(1.0, ACCENT.linear_multiply(0.6)),
+                            Stroke::new(1.0, pal().accent.linear_multiply(0.6)),
                             egui::StrokeKind::Outside,
                         );
                         if (click_a && self.active_second) || (click_b && !self.active_second) {
@@ -3597,8 +3762,8 @@ fn list_recordings() -> Vec<std::path::PathBuf> {
 
 fn window_frame() -> Frame {
     Frame::new()
-        .fill(CONT)
-        .stroke(Stroke::new(1.0, OUTLINE_VAR))
+        .fill(pal().cont)
+        .stroke(Stroke::new(1.0, pal().outline_var))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(16))
 }
@@ -3623,6 +3788,7 @@ impl App {
             st.font_family.clone(),
         );
         let mut replay_pick: Option<std::path::PathBuf> = None;
+        let mut ui_theme_pick: Option<bool> = None;
         egui::Window::new("Settings")
             .open(&mut open)
             .collapsible(false)
@@ -3632,9 +3798,21 @@ impl App {
             .vscroll(true)
             .frame(window_frame())
             .show(ctx, |ui| {
+                ui.label(RichText::new("Interface").strong());
+                ui.horizontal(|ui| {
+                    ui.label(small("Colours", pal().on_var));
+                    let dark = pal().dark;
+                    if ui.selectable_label(!dark, "  Light  ").clicked() && dark {
+                        ui_theme_pick = Some(false);
+                    }
+                    if ui.selectable_label(dark, "  Dark  ").clicked() && !dark {
+                        ui_theme_pick = Some(true);
+                    }
+                });
+                ui.add_space(6.0);
                 ui.label(RichText::new("Terminal").strong());
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(small("Theme", ON_VAR));
+                    ui.label(small("Theme", pal().on_var));
                     egui::ComboBox::from_id_salt("theme_select")
                         .selected_text(theme_preset(&st.theme).name)
                         .width(180.0)
@@ -3643,7 +3821,7 @@ impl App {
                                 ui.selectable_value(&mut st.theme, th.id.to_string(), th.name);
                             }
                         });
-                    ui.label(small("Font", ON_VAR));
+                    ui.label(small("Font", pal().on_var));
                     egui::ComboBox::from_id_salt("font_select")
                         .selected_text(font_preset(&st.font_family).label)
                         .width(150.0)
@@ -3655,32 +3833,32 @@ impl App {
                 });
                 ui.label(small(
                     "Font choices fall back to your system monospace if the selected font is not installed.",
-                    ON_VAR,
+                    pal().on_var,
                 ));
                 ui.horizontal(|ui| {
-                    ui.label(small("Font size", ON_VAR));
+                    ui.label(small("Font size", pal().on_var));
                     ui.add(egui::Slider::new(&mut st.font_size, 10.0..=26.0).step_by(1.0));
                 });
                 ui.add_space(6.0);
                 ui.label(RichText::new("AI access").strong());
                 let mut manual = self.hub.manual_enter.load(Ordering::SeqCst);
                 ui.horizontal(|ui| {
-                    ui.label(small("New sessions: AI commands", ON_VAR));
+                    ui.label(small("New sessions: AI commands", pal().on_var));
                     let a = ui.selectable_value(&mut manual, false, "Run automatically");
                     let b = ui.selectable_value(&mut manual, true, "Type only: I press Enter");
                     if a.clicked() || b.clicked() {
                         self.hub.set_manual_enter(manual);
                     }
                 });
-                ui.label(small("Each open session has its own mode (Private / Read-only / Type-only / Auto) in its toolbar and the Agents panel.", ON_VAR));
+                ui.label(small("Each open session has its own mode (Private / Read-only / Type-only / Auto) in its toolbar and the Agents panel.", pal().on_var));
                 let mut req = self.hub.require_approval.load(Ordering::SeqCst);
                 if ui.checkbox(&mut req, "Require my approval for AI actions").changed() {
                     self.hub.set_require_approval(req);
                 }
                 ui.checkbox(&mut st.auto_allow_readonly, "Skip approval for clearly read-only commands (ls, df, cat…)");
-                ui.label(small("Dangerous commands (rm -rf, dd, shutdown…) always ask, even when approval is off.", ON_VAR));
+                ui.label(small("Dangerous commands (rm -rf, dd, shutdown…) always ask, even when approval is off.", pal().on_var));
                 ui.horizontal(|ui| {
-                    ui.label(small("MCP port (restart to apply)", ON_VAR));
+                    ui.label(small("MCP port (restart to apply)", pal().on_var));
                     ui.add(egui::DragValue::new(&mut st.port).range(1024..=65000));
                 });
                 ui.add_space(6.0);
@@ -3700,7 +3878,7 @@ impl App {
                 if secondary_btn(ui, "More connection options…", true).clicked() {
                     self.show_connect = true;
                 }
-                ui.label(small("Each tab also has a join code: paste it into an AI that is already connected so it attaches to exactly that session.", ON_VAR));
+                ui.label(small("Each tab also has a join code: paste it into an AI that is already connected so it attaches to exactly that session.", pal().on_var));
                 ui.add_space(6.0);
                 ui.label(RichText::new("App").strong());
                 ui.checkbox(&mut st.close_to_tray, "Closing the window keeps termshare running in the tray");
@@ -3728,7 +3906,7 @@ impl App {
                     }
                 });
                 if self.recordings.is_empty() {
-                    ui.label(small("No recordings yet. Turn on recording above, then open a session.", ON_VAR));
+                    ui.label(small("No recordings yet. Turn on recording above, then open a session.", pal().on_var));
                 }
                 egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
                     for p in self.recordings.iter().take(40) {
@@ -3744,6 +3922,11 @@ impl App {
             if self.replay.is_none() {
                 self.toast("Could not read that recording");
             }
+        }
+        if let Some(dark) = ui_theme_pick {
+            set_pal(dark);
+            apply_style(ctx);
+            self.hub.update_settings(|s| s.ui_theme = if dark { "dark".into() } else { "light".into() });
         }
         let after = (
             st.font_size,
@@ -3811,7 +3994,7 @@ impl App {
                         r.seek(t);
                         r.last = Instant::now();
                     }
-                    ui.label(small(format!("{:.0}s / {:.0}s", r.t, r.total), ON_VAR));
+                    ui.label(small(format!("{:.0}s / {:.0}s", r.t, r.total), pal().on_var));
                 });
                 ui.add_space(4.0);
                 egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
@@ -4283,7 +4466,7 @@ mod tests {
     #[test]
     fn agent_colours_are_stable_and_truncation_keeps_a_tail_marker() {
         assert_eq!(agent_color_index("Claude Code"), agent_color_index("Claude Code"));
-        assert_eq!(agent_color("you"), PRIMARY);
+        assert_eq!(agent_color("you"), pal().primary);
         assert_ne!(agent_color("Claude Code"), agent_color("you"));
         let long = (1..=10).map(|i| format!("line{i}")).collect::<Vec<_>>().join("\n");
         let t = truncate_output(&long, 4, 1000);

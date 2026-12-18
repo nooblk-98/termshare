@@ -53,6 +53,8 @@ pub struct Settings {
     pub recent_hosts: Vec<String>,
     /// Terminal colour theme preset id (fallback: material-dark).
     pub theme: String,
+    /// Interface colours: "light" or "dark".
+    pub ui_theme: String,
     /// Terminal font preset id (fallback: cascadia-mono / system monospace).
     pub font_family: String,
 }
@@ -77,6 +79,7 @@ impl Default for Settings {
             hosts_collapsed: false,
             recent_hosts: vec![],
             theme: "material-dark".to_string(),
+            ui_theme: "light".to_string(),
             font_family: "cascadia-mono".to_string(),
         }
     }
