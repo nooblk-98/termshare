@@ -362,6 +362,20 @@ impl Session {
     pub fn running(&self) -> Option<RunningCmd> {
         self.running.lock().unwrap().clone()
     }
+
+    pub fn uptime(&self) -> Duration {
+        self.born.lock().unwrap().elapsed()
+    }
+}
+
+/// Toast text keeps the risk headline for destructive commands (the sidebar
+/// card already shows the risk label separately).
+pub fn approval_toast_text(class: &Class, what: &str) -> String {
+    match class {
+        Class::Dangerous(why) => format!("DANGEROUS ({why}): {what}"),
+        Class::ReadOnly => format!("Read-only: {what}"),
+        Class::Normal => what.to_string(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -887,6 +901,7 @@ impl Hub {
             }
         }
         let (tx, rx) = oneshot::channel();
+        let toast_text = approval_toast_text(&class, &what);
         let id = {
             let mut p = self.pending.lock().unwrap();
             let id = p.iter().map(|x| x.id).max().unwrap_or(0) + 1;
@@ -895,7 +910,7 @@ impl Hub {
         };
         self.wake();
         if self.settings.lock().unwrap().notifications && !self.window_focused.load(Ordering::SeqCst) {
-            crate::notify::approval_needed(agent, &what);
+            crate::notify::approval_needed(agent, &toast_text);
         }
         let decision = match tokio::time::timeout(Duration::from_secs(180), rx).await {
             Ok(Ok(d)) => d,
@@ -1388,6 +1403,14 @@ mod tests {
         // Re-initializing under the same id clears the revoked marker.
         hub.client_connected("sid-1", "Claude Code");
         assert_eq!(hub.client_request("sid-1", None), ClientAccess::Active { name: "Claude Code".into(), paused: false });
+    }
+
+    #[test]
+    fn approval_toast_includes_risk_for_dangerous_commands() {
+        let dangerous = Class::Dangerous("recursive delete of /".into());
+        assert_eq!(approval_toast_text(&dangerous, "rm -rf /tmp/x"), "DANGEROUS (recursive delete of /): rm -rf /tmp/x");
+        assert_eq!(approval_toast_text(&Class::ReadOnly, "df -h"), "Read-only: df -h");
+        assert_eq!(approval_toast_text(&Class::Normal, "touch x"), "touch x");
     }
 
     #[test]
