@@ -13,12 +13,26 @@ adds a Start Menu entry (optional desktop shortcut) and an uninstaller. A portab
 The installer is not code-signed yet, so Windows SmartScreen may warn on first run.
 
 ## Using it
+- **Layout.** Collapsible **Hosts** sidebar on the left (quick connect, saved hosts with search and groups, import from `~/.ssh/config`),
+  the terminal in the middle, and a **resizable** right panel remembered across restarts with tabs **Agents | Approvals | Activity**.
+  The right panel can be collapsed to a slim rail; the Approvals tab shows a pending badge even while collapsed, and a one-click
+  jump appears on the other tabs when approvals are waiting. Saved hosts keep an optional `group` and `last_used` field
+  (`#[serde(default)]`), so older `settings.json` files still load.
+- **Hosts sidebar.** Host rows show a green dot when a matching session is open and grey otherwise. Right-click a host for
+  **Open in new session**, **Rename…**, **Group…**, or **Forget**; click it to open a new session. Saved hosts can be added and
+  imported from `~/.ssh/config`.
+- **Command palette (`Ctrl+Shift+P`).** Lists commands: new local shell, quick connect, open saved host, switch session,
+  share/stop sharing the current session, pause/resume AI, open the connect wizard, settings, toggle sidebars, rename/split/copy join code.
+  Typing `ssh user@host` (or a host-like destination such as `user@host`) offers **Connect** directly. The shortcut is consumed by
+  the app and never typed into the terminal; plain `Ctrl`+letter shortcuts still belong to the remote shell.
+- **Status footer** shows the session name, terminal size, uptime, AI mode, pause state and approval mode.
+- **Empty state** (no session open) offers quick connect, recent hosts and **Connect an agent**.
 - Type `user@host` (extra ssh args allowed) and press **Connect**, or open a **Local shell**. Passwords are typed by you.
-- Sessions you open yourself start **Private**. Each session has one AI mode control in its toolbar and in the sidebar:
+- Sessions you open yourself start **Private**. Each session has one AI mode control in its toolbar and in the Agents panel:
   **Private** (agents cannot see it), **Read-only** (agents can look; only read-only commands such as `ls`, `df`, `cat` are allowed),
   **Type-only** (agents type commands without Enter; you press Enter), **Auto** (agents may run commands; approvals still apply).
   Sessions an agent opens itself are shared automatically.
-- **Connect AI agent** (sidebar) opens a setup wizard with tabs for **Claude Code**, **Codex**, **OpenCode** and **Other**
+- **Connect AI agent** (Agents tab) opens a setup wizard with tabs for **Claude Code**, **Codex**, **OpenCode** and **Other**
   (generic JSON config plus "Copy instructions for any AI"). Choose **All shared sessions** or **Only session N**
   for a session-bound endpoint (`/mcp/session/N`) that cannot open connections or see other sessions.
   The token is masked on screen and the real value is copied to the clipboard. **Test connection** shows when an agent
@@ -28,9 +42,14 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
 - **Connected agents** lists live MCP clients (name, first/last activity, call count, sessions touched). Pause/Resume
   refuses that agent's tool calls without touching others; **Disconnect** revokes its `Mcp-Session-Id` (the server answers
   404 until the agent re-initializes).
+  Per-agent **Pause/Resume** and **Disconnect** rely on the `Mcp-Session-Id` header that MCP clients send after `initialize`.
+  A request with no or an unknown session id is treated as an unregistered agent and is NOT affected by per-agent controls;
+  **global Pause AI and Regenerate token are the hard stops** (the Agents panel tooltips also say this).
 - **Approvals** show the agent, target session, command and a plain-language risk label (Read-only / Normal / Dangerous
   with the reason). Click an approval card's header to focus it: **Enter** = Allow once, **Esc** = Deny (keys are never
-  taken from the terminal otherwise). Pending counts appear on the sidebar header and the session tab.
+  taken from the terminal otherwise). Pending counts appear on the Approvals tab badge, the collapsed rail badge and the
+  session tab; pending cards sit at the top of the Approvals tab, and other tabs show a one-click jump when they are waiting.
+  The Windows toast keeps the risk headline for dangerous commands (for example `DANGEROUS (...): rm -rf …`).
 - While an agent command runs, its tab shows `<agent> running: <command> 00:12` with a **Stop** button (sends Ctrl-C
   and logs it). Shared sessions get a coloured border and gutter marks in each agent's colour, plus an "AI is typing…" indicator.
 - **Activity** can be filtered by agent, session and status; long entries collapse; export JSONL or a Markdown runbook

@@ -1,0 +1,251 @@
+//! Small vector icon set painted with egui's painter (no font glyphs, no
+//! network fetches). Used for tab strip, panel controls, toolbar and dialogs.
+
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Close,
+    Gear,
+    Plus,
+    Search,
+    Pause,
+    Play,
+    Stop,
+    Folders,
+    Robot,
+    Shield,
+    Pulse,
+    Terminal,
+    PanelLeft,
+    PanelRight,
+    Ellipsis,
+    Folder,
+    Import,
+    Plug,
+}
+
+fn pt(c: Pos2, r: f32, x: f32, y: f32) -> Pos2 {
+    Pos2::new(c.x + x * r, c.y + y * r)
+}
+
+/// Paint `icon` centred in `rect` using `color`.
+pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
+    let c = rect.center();
+    let r = rect.width().min(rect.height()) * 0.5;
+    let st = Stroke::new((r * 0.17).clamp(1.2, 1.9), color);
+    let thin = Stroke::new((r * 0.13).clamp(1.0, 1.5), color);
+    let line = |a: Pos2, b: Pos2| painter.line_segment([a, b], st);
+    match icon {
+        Icon::Close => {
+            line(pt(c, r, -0.42, -0.42), pt(c, r, 0.42, 0.42));
+            line(pt(c, r, 0.42, -0.42), pt(c, r, -0.42, 0.42));
+        }
+        Icon::Gear => {
+            painter.circle_stroke(c, r * 0.42, st);
+            painter.circle_filled(c, r * 0.14, color);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::TAU / 8.0;
+                let d = Vec2::new(a.cos(), a.sin());
+                painter.line_segment([c + d * (r * 0.58), c + d * (r * 0.88)], st);
+            }
+        }
+        Icon::Plus => {
+            line(pt(c, r, -0.5, 0.0), pt(c, r, 0.5, 0.0));
+            line(pt(c, r, 0.0, -0.5), pt(c, r, 0.0, 0.5));
+        }
+        Icon::Search => {
+            painter.circle_stroke(pt(c, r, -0.15, -0.15), r * 0.42, st);
+            line(pt(c, r, 0.2, 0.2), pt(c, r, 0.62, 0.62));
+        }
+        Icon::Pause => {
+            let h = r * 1.0;
+            let w = r * 0.26;
+            painter.rect_filled(Rect::from_center_size(c + Vec2::new(-r * 0.3, 0.0), Vec2::new(w, h)), 1.0, color);
+            painter.rect_filled(Rect::from_center_size(c + Vec2::new(r * 0.3, 0.0), Vec2::new(w, h)), 1.0, color);
+        }
+        Icon::Play => {
+            let a = pt(c, r, -0.35, -0.5);
+            let b = pt(c, r, -0.35, 0.5);
+            let d = pt(c, r, 0.52, 0.0);
+            painter.add(egui::Shape::convex_polygon(vec![a, b, d], color, Stroke::NONE));
+        }
+        Icon::Stop => {
+            painter.rect_filled(Rect::from_center_size(c, Vec2::splat(r * 0.95)), 1.5, color);
+        }
+        Icon::Folders => {
+            let a = Rect::from_center_size(c + Vec2::new(-r * 0.12, -r * 0.12), Vec2::new(r * 1.05, r * 0.85));
+            let b = Rect::from_center_size(c + Vec2::new(r * 0.16, r * 0.14), Vec2::new(r * 1.05, r * 0.85));
+            painter.rect_stroke(b, CornerRadius::same(2), thin, StrokeKind::Inside);
+            painter.rect_stroke(a, CornerRadius::same(2), st, StrokeKind::Inside);
+            line(pt(c, r, -0.62, -0.55), pt(c, r, -0.25, -0.55));
+        }
+        Icon::Folder => {
+            let q = Rect::from_center_size(c + Vec2::new(0.0, r * 0.08), Vec2::new(r * 1.35, r * 1.0));
+            painter.rect_stroke(q, CornerRadius::same(2), st, StrokeKind::Inside);
+            line(pt(c, r, -0.65, -0.42), pt(c, r, -0.2, -0.42));
+        }
+        Icon::Robot => {
+            let q = Rect::from_center_size(c + Vec2::new(0.0, r * 0.12), Vec2::new(r * 1.25, r * 0.95));
+            painter.rect_stroke(q, CornerRadius::same(3), st, StrokeKind::Inside);
+            line(pt(c, r, 0.0, -0.35), pt(c, r, 0.0, -0.72));
+            painter.circle_filled(pt(c, r, 0.0, -0.78), r * 0.1, color);
+            painter.circle_filled(pt(c, r, -0.28, 0.02), r * 0.11, color);
+            painter.circle_filled(pt(c, r, 0.28, 0.02), r * 0.11, color);
+            line(pt(c, r, -0.24, 0.38), pt(c, r, 0.24, 0.38));
+        }
+        Icon::Shield => {
+            let pts = vec![
+                pt(c, r, 0.0, -0.62),
+                pt(c, r, 0.55, -0.42),
+                pt(c, r, 0.5, 0.12),
+                pt(c, r, 0.0, 0.62),
+                pt(c, r, -0.5, 0.12),
+                pt(c, r, -0.55, -0.42),
+                pt(c, r, 0.0, -0.62),
+            ];
+            painter.add(egui::Shape::line(pts, st));
+            line(pt(c, r, -0.22, 0.02), pt(c, r, -0.04, 0.2));
+            line(pt(c, r, -0.04, 0.2), pt(c, r, 0.28, -0.18));
+        }
+        Icon::Pulse => {
+            let pts = vec![
+                pt(c, r, -0.72, 0.05),
+                pt(c, r, -0.38, 0.05),
+                pt(c, r, -0.22, -0.45),
+                pt(c, r, 0.02, 0.5),
+                pt(c, r, 0.2, -0.12),
+                pt(c, r, 0.36, 0.05),
+                pt(c, r, 0.72, 0.05),
+            ];
+            painter.add(egui::Shape::line(pts, st));
+        }
+        Icon::Terminal => {
+            let q = Rect::from_center_size(c, Vec2::new(r * 1.5, r * 1.25));
+            painter.rect_stroke(q, CornerRadius::same(2), st, StrokeKind::Inside);
+            line(pt(c, r, -0.45, -0.24), pt(c, r, -0.15, 0.0));
+            line(pt(c, r, -0.15, 0.0), pt(c, r, -0.45, 0.24));
+            line(pt(c, r, 0.05, 0.26), pt(c, r, 0.45, 0.26));
+        }
+        Icon::PanelLeft => {
+            let q = Rect::from_center_size(c, Vec2::new(r * 1.55, r * 1.3));
+            painter.rect_stroke(q, CornerRadius::same(2), st, StrokeKind::Inside);
+            line(pt(c, r, -0.28, -0.65), pt(c, r, -0.28, 0.65));
+            painter.rect_filled(Rect::from_min_max(pt(c, r, -0.77, -0.64), pt(c, r, -0.28, 0.64)), 0.0, color.linear_multiply(0.45));
+        }
+        Icon::PanelRight => {
+            let q = Rect::from_center_size(c, Vec2::new(r * 1.55, r * 1.3));
+            painter.rect_stroke(q, CornerRadius::same(2), st, StrokeKind::Inside);
+            line(pt(c, r, 0.28, -0.65), pt(c, r, 0.28, 0.65));
+            painter.rect_filled(Rect::from_min_max(pt(c, r, 0.28, -0.64), pt(c, r, 0.77, 0.64)), 0.0, color.linear_multiply(0.45));
+        }
+        Icon::Ellipsis => {
+            for x in [-0.42, 0.0, 0.42] {
+                painter.circle_filled(pt(c, r, x, 0.0), r * 0.13, color);
+            }
+        }
+        Icon::Import => {
+            line(pt(c, r, 0.0, -0.58), pt(c, r, 0.0, 0.22));
+            line(pt(c, r, -0.28, -0.04), pt(c, r, 0.0, 0.24));
+            line(pt(c, r, 0.28, -0.04), pt(c, r, 0.0, 0.24));
+            let pts = vec![pt(c, r, -0.55, 0.3), pt(c, r, -0.55, 0.58), pt(c, r, 0.55, 0.58), pt(c, r, 0.55, 0.3)];
+            painter.add(egui::Shape::line(pts, st));
+        }
+        Icon::Plug => {
+            let body = Rect::from_center_size(c + Vec2::new(0.0, r * 0.12), Vec2::new(r * 0.72, r * 0.62));
+            painter.rect_stroke(body, CornerRadius::same(2), st, StrokeKind::Inside);
+            line(pt(c, r, -0.2, -0.2), pt(c, r, -0.2, -0.62));
+            line(pt(c, r, 0.2, -0.2), pt(c, r, 0.2, -0.62));
+            line(pt(c, r, 0.0, 0.44), pt(c, r, 0.0, 0.66));
+        }
+    }
+}
+
+pub trait IconSize {
+    fn px(self) -> f32;
+}
+impl IconSize for f32 {
+    fn px(self) -> f32 {
+        self
+    }
+}
+impl IconSize for i32 {
+    fn px(self) -> f32 {
+        self as f32
+    }
+}
+
+/// Clickable square icon button with hover/active background and tooltip.
+pub fn icon_button(ui: &mut Ui, icon: Icon, size: impl IconSize, tooltip: &str, active: bool) -> Response {
+    let size = size.px();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size + 8.0), Sense::click());
+    let fill = if active {
+        HIGH
+    } else if resp.hovered() {
+        HIGHEST
+    } else {
+        Color32::TRANSPARENT
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+    }
+    let color = if active {
+        PRIMARY
+    } else if resp.hovered() {
+        ON
+    } else {
+        ON_VAR
+    };
+    paint_icon(ui.painter(), rect.shrink(6.0), icon, color);
+    resp.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Pill/button with a painted icon and text (used instead of ad-hoc glyphs).
+pub fn icon_text_button(ui: &mut Ui, icon: Icon, text: &str, primary: bool, full: bool) -> Response {
+    let font = FontId::proportional(13.5);
+    let text_color = if primary { ON_PRIMARY } else { ON };
+    let text_w = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(text.to_string(), font.clone(), text_color).size().x);
+    let w = if full {
+        ui.available_width()
+    } else {
+        (text_w + 16.0 + 6.0 + 20.0).max(60.0)
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
+    let fill = if primary {
+        if resp.hovered() { PRIMARY.linear_multiply(0.88) } else { PRIMARY }
+    } else if resp.hovered() {
+        HIGHEST
+    } else {
+        HIGH
+    };
+    let corner = CornerRadius::same(6);
+    ui.painter().rect_filled(rect, corner, fill);
+    if !primary {
+        ui.painter().rect_stroke(rect, corner, Stroke::new(1.0, OUTLINE_VAR), StrokeKind::Inside);
+    }
+    let group_w = 16.0 + 6.0 + text_w;
+    let start_x = rect.center().x - group_w * 0.5;
+    let icon_rect = Rect::from_center_size(Pos2::new(start_x + 8.0, rect.center().y), Vec2::splat(16.0));
+    paint_icon(ui.painter(), icon_rect, icon, text_color);
+    ui.painter().text(
+        Pos2::new(start_x + 22.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        font,
+        text_color,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+// Palette used by icons (kept in sync with ui.rs tokens).
+const ON: Color32 = Color32::from_rgb(0xE2, 0xE2, 0xE9);
+const ON_VAR: Color32 = Color32::from_rgb(0xC2, 0xC6, 0xD6);
+const OUTLINE_VAR: Color32 = Color32::from_rgb(0x42, 0x47, 0x54);
+const PRIMARY: Color32 = Color32::from_rgb(0xAD, 0xC6, 0xFF);
+const ON_PRIMARY: Color32 = Color32::from_rgb(0x00, 0x2E, 0x6A);
+const HIGH: Color32 = Color32::from_rgb(0x28, 0x2A, 0x2F);
+const HIGHEST: Color32 = Color32::from_rgb(0x33, 0x35, 0x3A);

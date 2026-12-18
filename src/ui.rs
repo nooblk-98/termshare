@@ -5,7 +5,9 @@
 use crate::hub::{
     ActivityFilter, ActivityStatus, Decision, Hub, LogEntry, Session, SessionMode, Source, activity_markdown, activity_matches,
 };
+use crate::icons::{self, Icon};
 use crate::safety::Class;
+use crate::settings::{SavedHost, grouped_hosts};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2,
 };
@@ -50,11 +52,97 @@ enum ConnTab {
     Other,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RightTab {
+    Agents,
+    Approvals,
+    Activity,
+}
+
+#[derive(Clone, Debug)]
+enum HostDialog {
+    Add { name: String, args: String, group: String },
+    Rename { idx: usize, name: String },
+    Group { idx: usize, group: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum PaletteAction {
+    NewLocalShell,
+    FocusConnectInput,
+    ConnectArgs(String),
+    OpenHost { idx: usize, args: String },
+    SwitchSession(u32),
+    ShareCurrent,
+    StopSharingCurrent,
+    TogglePause,
+    OpenConnectWizard,
+    OpenSettings,
+    ToggleHostsSidebar,
+    ToggleAgentPanel,
+    RenameCurrent,
+    SplitToggle,
+    CopyJoinCode,
+}
+
+#[derive(Clone, Debug)]
+struct PaletteItem {
+    action: PaletteAction,
+    title: String,
+    subtitle: String,
+    keywords: String,
+}
+
+fn palette_matches(item: &PaletteItem, query: &str) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let hay = format!("{} {} {}", item.title, item.subtitle, item.keywords).to_ascii_lowercase();
+    q.split_whitespace().all(|tok| hay.contains(tok))
+}
+
+fn filter_palette(items: &[PaletteItem], query: &str) -> Vec<PaletteItem> {
+    let mut out: Vec<PaletteItem> = items.iter().filter(|it| palette_matches(it, query)).cloned().collect();
+    if let Some(target) = palette_connect_target(query) {
+        out.retain(|it| it.action != PaletteAction::ConnectArgs(target.clone()));
+        out.insert(
+            0,
+            PaletteItem {
+                action: PaletteAction::ConnectArgs(target.clone()),
+                title: format!("Connect {target}"),
+                subtitle: "Open a new SSH session".into(),
+                keywords: "ssh connect host".into(),
+            },
+        );
+    }
+    out
+}
+
+/// If the palette query looks like an `ssh` destination, return its arguments.
+fn palette_connect_target(query: &str) -> Option<String> {
+    let mut q = query.trim();
+    if q.is_empty() {
+        return None;
+    }
+    if let Some(rest) = q.strip_prefix("ssh ") {
+        q = rest.trim();
+    }
+    if q.is_empty() || q.starts_with('/') {
+        return None;
+    }
+    let first = q.split_whitespace().next()?;
+    let looks_host = first.contains('@') || first.contains('.') || first.contains(':');
+    looks_host.then(|| q.to_string())
+}
+
 pub struct App {
     sel: Option<Sel>,
     hub: Arc<Hub>,
     selected: Option<u32>,
     ssh_input: String,
+    /// Separate quick-connect box on the empty state (so both fields can coexist).
+    empty_ssh_input: String,
     error: String,
     font: FontId,
     logo: egui::TextureHandle,
@@ -75,12 +163,26 @@ pub struct App {
     /// Which pane holds focus: false = first (left/top), true = second.
     active_second: bool,
     split_vertical: bool,
+    /// Rename-session dialog data (session id, proposed name).
     renaming: Option<(u32, String)>,
     show_settings: bool,
     replay: Option<Replay>,
     recordings: Vec<std::path::PathBuf>,
     crashed: bool,
     notice: Option<(String, Instant)>,
+    // ---- layout / navigation (PR 2) ----
+    right_tab: RightTab,
+    panel_width: f32,
+    panel_width_dirty: bool,
+    panel_collapsed: bool,
+    hosts_collapsed: bool,
+    host_search: String,
+    host_dialog: Option<HostDialog>,
+    show_palette: bool,
+    palette_query: String,
+    palette_sel: usize,
+    palette_focus: bool,
+    focus_ssh_input: bool,
     _tray: Option<crate::tray::Tray>,
 }
 
@@ -168,8 +270,16 @@ impl App {
             egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba),
             egui::TextureOptions::LINEAR,
         );
-        let font_size = hub.settings.lock().unwrap().font_size;
-        let restore = hub.settings.lock().unwrap().restore_sessions && std::env::var("TERMSHARE_NO_RESTORE").is_err();
+        let (font_size, restore, panel_width, panel_collapsed, hosts_collapsed) = {
+            let st = hub.settings.lock().unwrap();
+            (
+                st.font_size,
+                st.restore_sessions && std::env::var("TERMSHARE_NO_RESTORE").is_err(),
+                st.panel_width,
+                st.panel_collapsed,
+                st.hosts_collapsed,
+            )
+        };
         if restore {
             hub.restore();
         }
@@ -186,10 +296,23 @@ impl App {
             recordings: vec![],
             crashed,
             notice: None,
+            right_tab: RightTab::Agents,
+            panel_width,
+            panel_width_dirty: false,
+            panel_collapsed,
+            hosts_collapsed,
+            host_search: String::new(),
+            host_dialog: None,
+            show_palette: false,
+            palette_query: String::new(),
+            palette_sel: 0,
+            palette_focus: false,
+            focus_ssh_input: false,
             _tray: tray,
             hub,
             selected,
             ssh_input: String::new(),
+            empty_ssh_input: String::new(),
             error: String::new(),
             font: FontId::monospace(font_size),
             logo,
@@ -313,21 +436,12 @@ fn truncate_output(text: &str, max_lines: usize, max_chars: usize) -> String {
     out
 }
 
-fn mode_chip(mode: SessionMode) -> &'static str {
-    match mode {
-        SessionMode::Private => "Private",
-        SessionMode::ReadOnly => "AI·ro",
-        SessionMode::TypeOnly => "AI·type",
-        SessionMode::Auto => "AI·auto",
-    }
-}
-
 fn mode_description(mode: SessionMode) -> &'static str {
     match mode {
         SessionMode::Private => "Agents cannot see or control this session.",
-        SessionMode::ReadOnly => "Agents can look, and only read-only commands (ls, df, cat…) are allowed.",
-        SessionMode::TypeOnly => "Agents type commands without Enter; you press Enter to run them.",
-        SessionMode::Auto => "Agents can run commands (your approval rules still apply).",
+        SessionMode::ReadOnly => "Agents may only run read-only commands (ls, df, cat…).",
+        SessionMode::TypeOnly => "Agents type commands; you press Enter to run them.",
+        SessionMode::Auto => "Agents can run commands; approvals still apply.",
     }
 }
 
@@ -640,7 +754,7 @@ fn dot(ui: &mut egui::Ui, color: Color32) {
     ui.painter().circle_filled(r.center(), 3.5, color);
 }
 
-fn pill(ui: &mut egui::Ui, dot_color: Color32, text: &str, text_color: Color32) {
+fn pill(ui: &mut egui::Ui, dot_color: Color32, text: &str, text_color: Color32) -> egui::Response {
     // Size the pill to its text so it never stretches inside wide layouts.
     let text_w = ui
         .ctx()
@@ -659,7 +773,8 @@ fn pill(ui: &mut egui::Ui, dot_color: Color32, text: &str, text_color: Color32) 
                     ui.label(small(text, text_color));
                 },
             );
-        });
+        })
+        .response
 }
 
 fn card<R>(ui: &mut egui::Ui, stroke: Color32, add: impl FnOnce(&mut egui::Ui) -> R) {
@@ -729,35 +844,6 @@ fn snippet(
         });
 }
 
-/// Full-width call-to-action button with a painted plug icon.
-fn connect_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
-    let fill = if resp.hovered() { PRIMARY.linear_multiply(0.88) } else { PRIMARY };
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(8), fill);
-    let c = Pos2::new(rect.left() + 24.0, rect.center().y);
-    let k = 1.45;
-    let st = Stroke::new(1.8, ON_PRIMARY);
-    let v = |x: f32, y: f32| c + Vec2::new(x * k, y * k);
-    p.rect_stroke(
-        Rect::from_center_size(v(0.0, 1.0), Vec2::new(10.0 * k, 8.0 * k)),
-        2.5,
-        st,
-        egui::StrokeKind::Inside,
-    );
-    p.line_segment([v(-2.5, -3.0), v(-2.5, -6.5)], st);
-    p.line_segment([v(2.5, -3.0), v(2.5, -6.5)], st);
-    p.line_segment([v(0.0, 5.0), v(0.0, 8.5)], st);
-    p.text(
-        Pos2::new(rect.left() + 48.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        text,
-        FontId::proportional(15.0),
-        ON_PRIMARY,
-    );
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
 fn xterm_color(c: vt100::Color, default: Color32) -> Color32 {
     const BASE: [(u8, u8, u8); 16] = [
         (0, 0, 0), (205, 49, 49), (13, 188, 121), (229, 229, 16),
@@ -785,358 +871,787 @@ fn xterm_color(c: vt100::Color, default: Color32) -> Color32 {
     }
 }
 
-// ---------- main layout ----------
+// ---------- main layout (PR 2: layout & navigation) ----------
 
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        // A click anywhere drops approval keyboard focus; clicking a card's header
-        // below re-arms it for that card only.
-        if ctx.input(|i| i.pointer.any_click()) {
-            self.approval_focus = None;
-        }
+fn palette_shortcut_mods() -> egui::Modifiers {
+    egui::Modifiers::CTRL | egui::Modifiers::SHIFT
+}
 
-        // window state: focus tracking (for toasts), tray hide-on-close, "show" requests
-        self.hub.window_focused.store(ctx.input(|i| i.focused), Ordering::SeqCst);
-        if ctx.input(|i| i.viewport().close_requested())
-            && self._tray.is_some()
-            && self.hub.settings.lock().unwrap().close_to_tray
-            && !self.hub.quit_requested.load(Ordering::SeqCst)
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        }
-        if self.hub.show_requested.swap(false, Ordering::SeqCst) {
-            crate::tray::show_window(&ctx, &self.hub);
-        }
-        if let Some(r) = &mut self.replay {
-            r.tick();
-            if r.playing {
-                ctx.request_repaint_after(Duration::from_millis(33));
-            }
-        }
+fn host_is_open(host: &SavedHost, sessions: &[Arc<Session>]) -> bool {
+    sessions.iter().any(|s| {
+        s.alive.load(Ordering::SeqCst)
+            && (s.ssh_args.as_deref() == Some(host.args.as_str()) || s.name() == host.name)
+    })
+}
 
-        let sessions = self.hub.sessions();
-        if self.current().is_none() {
-            self.selected = sessions.iter().find(|s| Some(s.id) != self.other).or(sessions.first()).map(|s| s.id);
-        }
-        if self.other.is_some_and(|o| self.hub.get(o).is_none() || Some(o) == self.selected) {
+fn build_palette_items(
+    sessions: &[Arc<Session>],
+    hosts: &[SavedHost],
+    paused: bool,
+    current: Option<u32>,
+) -> Vec<PaletteItem> {
+    let mut items = vec![
+        PaletteItem {
+            action: PaletteAction::NewLocalShell,
+            title: "New local shell".into(),
+            subtitle: "Open a local terminal session".into(),
+            keywords: "new local shell terminal bash".into(),
+        },
+        PaletteItem {
+            action: PaletteAction::FocusConnectInput,
+            title: "Quick connect…".into(),
+            subtitle: "Focus the ssh user@host box in the hosts sidebar".into(),
+            keywords: "ssh connect quick".into(),
+        },
+        PaletteItem {
+            action: PaletteAction::TogglePause,
+            title: if paused { "Resume AI access".into() } else { "Pause AI".into() },
+            subtitle: "Global hard stop for every agent".into(),
+            keywords: "pause resume ai stop".into(),
+        },
+    ];
+    for (idx, h) in hosts.iter().enumerate() {
+        items.push(PaletteItem {
+            action: PaletteAction::OpenHost { idx, args: h.args.clone() },
+            title: format!("Open host {}", h.name),
+            subtitle: format!("ssh {}", h.args),
+            keywords: format!("host saved ssh {} {}", h.args, h.group),
+        });
+    }
+    for s in sessions {
+        items.push(PaletteItem {
+            action: PaletteAction::SwitchSession(s.id),
+            title: format!("Switch to session #{} {}", s.id, s.name()),
+            subtitle: format!("AI mode {}", s.mode().label()),
+            keywords: format!("switch session tab {} {}", s.id, s.name()),
+        });
+    }
+    if current.is_some() {
+        items.push(PaletteItem {
+            action: PaletteAction::ShareCurrent,
+            title: "Share current session (Auto)".into(),
+            subtitle: "Agents can run commands; approvals still apply".into(),
+            keywords: "share ai auto".into(),
+        });
+        items.push(PaletteItem {
+            action: PaletteAction::StopSharingCurrent,
+            title: "Stop sharing current session (Private)".into(),
+            subtitle: "Agents cannot see or control it".into(),
+            keywords: "stop sharing private unshare".into(),
+        });
+        items.push(PaletteItem {
+            action: PaletteAction::CopyJoinCode,
+            title: "Copy join code message".into(),
+            subtitle: "Let an already-connected AI attach to this session".into(),
+            keywords: "join code copy share".into(),
+        });
+        items.push(PaletteItem {
+            action: PaletteAction::RenameCurrent,
+            title: "Rename current session…".into(),
+            subtitle: "Change the tab name".into(),
+            keywords: "rename session title".into(),
+        });
+        items.push(PaletteItem {
+            action: PaletteAction::SplitToggle,
+            title: "Toggle split view".into(),
+            subtitle: "Show two sessions side by side or stacked".into(),
+            keywords: "split unsplit pane two".into(),
+        });
+    }
+    items.push(PaletteItem {
+        action: PaletteAction::OpenConnectWizard,
+        title: "Connect an AI agent…".into(),
+        subtitle: "Setup wizard: Claude Code, Codex, OpenCode, Other".into(),
+        keywords: "connect agent wizard setup mcp".into(),
+    });
+    items.push(PaletteItem {
+        action: PaletteAction::OpenSettings,
+        title: "Open settings".into(),
+        subtitle: "Font, approvals, recordings, MCP connection".into(),
+        keywords: "settings preferences options".into(),
+    });
+    items.push(PaletteItem {
+        action: PaletteAction::ToggleHostsSidebar,
+        title: "Toggle hosts sidebar".into(),
+        subtitle: "Show or hide the saved-hosts sidebar".into(),
+        keywords: "toggle sidebar hosts left".into(),
+    });
+    items.push(PaletteItem {
+        action: PaletteAction::ToggleAgentPanel,
+        title: "Toggle Agents / Approvals / Activity panel".into(),
+        subtitle: "Show or hide the right panel".into(),
+        keywords: "toggle sidebar panel right agents approvals activity".into(),
+    });
+    items
+}
+
+#[derive(Clone, Copy)]
+struct RightPanelData<'a> {
+    listening: bool,
+    port: &'a str,
+    pending_all: &'a [(u32, Option<u32>, String, String, Class)],
+    paused: bool,
+    activity: &'a [LogEntry],
+    allow_approval_keys: bool,
+}
+
+impl App {
+    fn open_palette(&mut self) {
+        self.show_palette = true;
+        self.palette_query.clear();
+        self.palette_sel = 0;
+        self.palette_focus = true;
+    }
+
+    fn toggle_pause(&mut self) {
+        let hub = self.hub.clone();
+        let paused = hub.paused.load(Ordering::SeqCst);
+        hub.paused.store(!paused, Ordering::SeqCst);
+        hub.log(Source::System, "you", 0, if paused { "resumed AI access" } else { "paused AI access" });
+    }
+
+    fn toggle_split(&mut self) {
+        let hub = self.hub.clone();
+        if self.other.is_some() {
             self.other = None;
             self.active_second = false;
+        } else if let Some(cur) = self.current() {
+            if let Some(o) = hub.sessions().iter().find(|x| x.id != cur.id) {
+                self.other = Some(o.id);
+            } else if let Ok(n) = hub.spawn(None, false) {
+                self.other = Some(n.id);
+            }
         }
-        let status = self.hub.mcp_status.lock().unwrap().clone();
-        let listening = status.starts_with("http");
-        let port = status.rsplit(':').next().and_then(|x| x.strip_suffix("/mcp")).unwrap_or("?").to_string();
-        let activity: Vec<LogEntry> = self.hub.activity.lock().unwrap().clone();
-        let pending_all: Vec<(u32, Option<u32>, String, String, Class)> = self
-            .hub
-            .pending
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|p| (p.id, p.session, p.agent.clone(), p.what.clone(), p.class.clone()))
-            .collect();
-        if self.approval_focus.is_some_and(|fid| !pending_all.iter().any(|(id, ..)| *id == fid)) {
-            self.approval_focus = None;
-        }
-        let paused = self.hub.paused.load(Ordering::SeqCst);
+    }
 
-        // --- banners: crash notice, transient toast ---
-        if self.crashed {
-            egui::Panel::top("crash")
-                .frame(Frame::new().fill(Color32::from_rgb(0x4A, 0x1F, 0x1B)).inner_margin(Margin::symmetric(16, 6)))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(small("termshare closed unexpectedly last time. A crash report was saved.", ERROR));
-                        if ui.small_button("Show log").clicked() {
-                            reveal(&crate::settings::crash_log_path());
-                        }
-                        if ui.small_button("Dismiss").clicked() {
-                            self.crashed = false;
-                        }
-                    });
-                });
+    fn spawn_local(&mut self) {
+        let hub = self.hub.clone();
+        match hub.spawn(None, false) {
+            Ok(s) => {
+                self.select(s.id);
+                self.error.clear();
+            }
+            Err(e) => self.error = e.to_string(),
         }
-        if self.notice.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(6)) {
-            self.notice = None;
-        }
-        if let Some((msg, _)) = &self.notice {
-            egui::Panel::bottom("toast")
-                .frame(Frame::new().fill(HIGHEST).inner_margin(Margin::symmetric(16, 6)))
-                .show(ui, |ui| {
-                    ui.label(small(msg.clone(), ON));
-                });
-            ctx.request_repaint_after(Duration::from_secs(1));
-        }
+    }
 
-        // --- connect bar ---
-        egui::Panel::top("connect")
-            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 8)))
+    fn connect_ssh(&mut self, raw: &str) {
+        let args = raw.trim();
+        if args.is_empty() {
+            return;
+        }
+        let hub = self.hub.clone();
+        match hub.spawn(Some(args), false) {
+            Ok(s) => {
+                self.select(s.id);
+                self.error.clear();
+                self.ssh_input.clear();
+                self.empty_ssh_input.clear();
+                let now = chrono::Local::now().to_rfc3339();
+                let key = args.to_string();
+                hub.update_settings(|st| {
+                    st.recent_hosts.retain(|x| x != &key);
+                    st.recent_hosts.insert(0, key.clone());
+                    st.recent_hosts.truncate(6);
+                    for h in st.hosts.iter_mut() {
+                        if h.args == key {
+                            h.last_used = Some(now.clone());
+                        }
+                    }
+                });
+            }
+            Err(e) => self.error = e.to_string(),
+        }
+    }
+
+    fn copy_join_code(&mut self, ctx: &egui::Context, cur: &Arc<Session>) {
+        ctx.copy_text(format!(
+            "Join my termshare terminal session with join code {} (call the join_session tool with code \"{}\", then use the returned session id).",
+            cur.code, cur.code
+        ));
+        self.copied = Some(("code", Instant::now()));
+        self.notice = Some((format!("Copied join message for session {} ({})", cur.id, cur.code), Instant::now()));
+    }
+
+    fn apply_palette_action(&mut self, ctx: &egui::Context, action: PaletteAction) {
+        let hub = self.hub.clone();
+        match action {
+            PaletteAction::NewLocalShell => self.spawn_local(),
+            PaletteAction::FocusConnectInput => {
+                if self.hosts_collapsed {
+                    self.hosts_collapsed = false;
+                    hub.update_settings(|s| s.hosts_collapsed = false);
+                }
+                self.focus_ssh_input = true;
+            }
+            PaletteAction::ConnectArgs(args) => self.connect_ssh(&args),
+            PaletteAction::OpenHost { args, .. } => self.connect_ssh(&args),
+            PaletteAction::SwitchSession(id) => {
+                if hub.get(id).is_some() {
+                    self.select(id);
+                }
+            }
+            PaletteAction::ShareCurrent => {
+                if let Some(s) = self.current() {
+                    set_session_mode(&hub, &s, SessionMode::Auto);
+                }
+            }
+            PaletteAction::StopSharingCurrent => {
+                if let Some(s) = self.current() {
+                    set_session_mode(&hub, &s, SessionMode::Private);
+                }
+            }
+            PaletteAction::TogglePause => self.toggle_pause(),
+            PaletteAction::OpenConnectWizard => {
+                self.show_connect = true;
+                self.confirm_regen = false;
+                self.conn_test_started = None;
+            }
+            PaletteAction::OpenSettings => {
+                self.show_settings = true;
+                self.recordings = list_recordings();
+            }
+            PaletteAction::ToggleHostsSidebar => {
+                self.hosts_collapsed = !self.hosts_collapsed;
+                let v = self.hosts_collapsed;
+                hub.update_settings(|s| s.hosts_collapsed = v);
+            }
+            PaletteAction::ToggleAgentPanel => {
+                self.panel_collapsed = !self.panel_collapsed;
+                let v = self.panel_collapsed;
+                hub.update_settings(|s| s.panel_collapsed = v);
+            }
+            PaletteAction::RenameCurrent => {
+                if let Some(s) = self.current() {
+                    self.renaming = Some((s.id, s.name()));
+                }
+            }
+            PaletteAction::SplitToggle => self.toggle_split(),
+            PaletteAction::CopyJoinCode => {
+                if let Some(cur) = self.current() {
+                    self.copy_join_code(ctx, &cur);
+                }
+            }
+        }
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("topbar")
+            .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(12, 6)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(30.0)));
-                    let input_w = (ui.available_width() - 380.0).max(180.0);
-                    let mut enter = false;
-                    Frame::new()
-                        .fill(LOWEST)
-                        .stroke(Stroke::new(1.0, OUTLINE_VAR))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(12, 6))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(mono("ssh").color(PRIMARY));
-                                let r = ui.add(
-                                    egui::TextEdit::singleline(&mut self.ssh_input)
-                                        .frame(Frame::NONE)
-                                        .font(egui::TextStyle::Monospace)
-                                        .hint_text("user@host (extra ssh args allowed, e.g. -p 2222)")
-                                        .desired_width(input_w),
-                                );
-                                enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                            });
-                        });
-                    if (primary_btn(ui, "Connect", false).clicked() || enter) && !self.ssh_input.trim().is_empty() {
-                        match self.hub.spawn(Some(self.ssh_input.trim()), false) {
-                            Ok(s) => {
-                                self.select(s.id);
-                                self.ssh_input.clear();
-                                self.error.clear();
-                            }
-                            Err(e) => self.error = e.to_string(),
-                        }
+                    ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(22.0)));
+                    ui.label(RichText::new("termshare").strong().size(15.0));
+                    ui.separator();
+                    if icons::icon_button(ui, Icon::PanelLeft, 17, "Toggle hosts sidebar", !self.hosts_collapsed).clicked() {
+                        self.hosts_collapsed = !self.hosts_collapsed;
+                        let v = self.hosts_collapsed;
+                        self.hub.update_settings(|s| s.hosts_collapsed = v);
                     }
-                    if secondary_btn(ui, "Local shell", false).clicked() {
-                        match self.hub.spawn(None, false) {
-                            Ok(s) => self.select(s.id),
-                            Err(e) => self.error = e.to_string(),
-                        }
+                    if icons::icon_button(ui, Icon::PanelRight, 17, "Toggle Agents / Approvals / Activity panel", !self.panel_collapsed).clicked() {
+                        self.panel_collapsed = !self.panel_collapsed;
+                        let v = self.panel_collapsed;
+                        self.hub.update_settings(|s| s.panel_collapsed = v);
                     }
-                    let mut open_host: Option<String> = None;
-                    let mut forget: Option<usize> = None;
-                    ui.menu_button("Hosts ▾", |ui| {
-                        let hosts = self.hub.settings.lock().unwrap().hosts.clone();
-                        if hosts.is_empty() {
-                            ui.label(small("No saved hosts yet.", ON_VAR));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icons::icon_button(ui, Icon::Gear, 17, "Settings", false).clicked() {
+                            self.show_settings = true;
+                            self.recordings = list_recordings();
                         }
-                        for (i, h) in hosts.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                if ui.button(&h.name).on_hover_text(format!("ssh {}", h.args)).clicked() {
-                                    open_host = Some(h.args.clone());
-                                    ui.close();
-                                }
-                                if ui.small_button("✕").on_hover_text("Forget this host").clicked() {
-                                    forget = Some(i);
-                                }
-                            });
+                        if icons::icon_text_button(ui, Icon::Search, "Commands", false, false)
+                            .on_hover_text("Command palette (Ctrl+Shift+P)")
+                            .clicked()
+                        {
+                            self.open_palette();
                         }
+                        ui.label(small("Ctrl+Shift+P", OUTLINE));
+                    });
+                });
+            });
+    }
+
+    fn footer(&mut self, ui: &mut egui::Ui, cur: Option<&Arc<Session>>, paused: bool, approvals_on: bool) {
+        egui::Panel::bottom("footer")
+            .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(12, 4)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(s) = cur {
+                        ui.label(small(format!("session {}", shorten(&s.name(), 22)), ON_VAR));
                         ui.separator();
-                        let can_save = !self.ssh_input.trim().is_empty();
-                        if ui.add_enabled(can_save, egui::Button::new("Save current as host")).clicked() {
-                            let args = self.ssh_input.trim().to_string();
-                            let name = args.split_whitespace().find(|w| !w.starts_with('-')).unwrap_or(&args).to_string();
-                            self.hub.update_settings(|st| {
-                                if !st.hosts.iter().any(|h| h.args == args) {
-                                    st.hosts.push(crate::settings::SavedHost { name, args });
-                                }
-                            });
-                            ui.close();
+                        let (r, c) = s.parser.lock().unwrap().screen().size();
+                        ui.label(mono(format!("size {}×{}", c.get(), r.get())).color(ON_VAR));
+                        ui.separator();
+                        ui.label(mono(format!("uptime {}", fmt_elapsed(s.uptime()))).color(ON_VAR));
+                        ui.separator();
+                        ui.label(small(format!("AI mode {}", s.mode().label()), ON_VAR));
+                    } else {
+                        ui.label(small("no session", OUTLINE));
+                    }
+                    ui.separator();
+                    if paused {
+                        ui.label(small("AI paused", TERTIARY));
+                    } else {
+                        ui.label(small("AI active", SUCCESS));
+                    }
+                    ui.separator();
+                    ui.label(small(
+                        if approvals_on { "Approvals required" } else { "Approvals off" },
+                        if approvals_on { ON_VAR } else { TERTIARY },
+                    ));
+                });
+            });
+    }
+
+    fn show_hosts_sidebar(&mut self, ui: &mut egui::Ui) {
+        let hub = self.hub.clone();
+        if self.hosts_collapsed {
+            let mut expand = false;
+            egui::Panel::left("hosts_rail")
+                .exact_size(44.0)
+                .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(6, 8)))
+                .show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        if icons::icon_button(ui, Icon::PanelLeft, 18, "Show hosts sidebar", false).clicked() {
+                            expand = true;
                         }
-                        if ui.button("Import from ~/.ssh/config").clicked() {
-                            let found = crate::settings::import_ssh_config();
-                            let n = self.hub.settings.lock().unwrap().hosts.len();
-                            self.hub.update_settings(|st| {
-                                for h in found {
-                                    if !st.hosts.iter().any(|x| x.args == h.args) {
-                                        st.hosts.push(h);
-                                    }
-                                }
-                            });
-                            let added = self.hub.settings.lock().unwrap().hosts.len() - n;
-                            self.toast(format!("Imported {added} host(s) from ~/.ssh/config"));
-                            ui.close();
+                        ui.add_space(4.0);
+                        if icons::icon_button(ui, Icon::Folders, 18, "Hosts", false)
+                            .on_hover_text("Saved hosts and quick connect (expand sidebar)")
+                            .clicked()
+                        {
+                            expand = true;
+                        }
+                        ui.add_space(4.0);
+                        if icons::icon_button(ui, Icon::Search, 18, "Command palette (Ctrl+Shift+P)", false).clicked() {
+                            self.open_palette();
                         }
                     });
-                    if let Some(i) = forget {
-                        self.hub.update_settings(|st| {
-                            if i < st.hosts.len() {
-                                st.hosts.remove(i);
-                            }
-                        });
-                    }
-                    if let Some(args) = open_host {
-                        match self.hub.spawn(Some(&args), false) {
-                            Ok(s) => self.select(s.id),
-                            Err(e) => self.error = e.to_string(),
+                });
+            if expand {
+                self.hosts_collapsed = false;
+                hub.update_settings(|s| s.hosts_collapsed = false);
+            }
+            return;
+        }
+
+        let sessions = hub.sessions();
+        let hosts = hub.settings.lock().unwrap().hosts.clone();
+        let mut open_args: Option<String> = None;
+        let mut forget_idx: Option<usize> = None;
+        let mut import_clicked = false;
+        let mut add_clicked = false;
+        let mut spawn_local = false;
+        let mut collapse = false;
+        let mut new_dialog: Option<HostDialog> = None;
+        let mut quick_input = std::mem::take(&mut self.ssh_input);
+        let mut connect_now = false;
+
+        egui::Panel::left("hosts")
+            .resizable(false)
+            .exact_size(220.0)
+            .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(12, 8)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                    icons::paint_icon(ui.painter(), r, Icon::Folders, PRIMARY);
+                    ui.label(RichText::new("Hosts").strong().size(14.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icons::icon_button(ui, Icon::PanelLeft, 15, "Collapse hosts sidebar", false).clicked() {
+                            collapse = true;
                         }
+                        if icons::icon_button(ui, Icon::Plus, 15, "Add host", false).clicked() {
+                            add_clicked = true;
+                        }
+                    });
+                });
+                ui.label(small("Quick connect", ON_VAR));
+                let mut enter = false;
+                Frame::new()
+                    .fill(LOWEST)
+                    .stroke(Stroke::new(1.0, OUTLINE_VAR))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(8, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(mono("ssh").color(PRIMARY));
+                            let w = ui.available_width();
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut quick_input)
+                                    .frame(Frame::NONE)
+                                    .font(egui::TextStyle::Monospace)
+                                    .hint_text("user@host -p 22")
+                                    .desired_width(w),
+                            );
+                            if self.focus_ssh_input {
+                                r.request_focus();
+                                self.focus_ssh_input = false;
+                            }
+                            enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        });
+                    });
+                ui.horizontal_wrapped(|ui| {
+                    if primary_btn(ui, "Connect", false).clicked() {
+                        connect_now = true;
                     }
-                    if secondary_btn(ui, "⚙", false).on_hover_text("Settings").clicked() {
-                        self.show_settings = true;
-                        self.recordings = list_recordings();
+                    if secondary_btn(ui, "Local shell", false).clicked() {
+                        spawn_local = true;
                     }
                 });
+                if enter && !quick_input.trim().is_empty() {
+                    connect_now = true;
+                }
                 if !self.error.is_empty() {
                     ui.label(small(self.error.clone(), ERROR));
                 }
-            });
+                ui.add_space(4.0);
+                Frame::new()
+                    .fill(LOWEST)
+                    .stroke(Stroke::new(1.0, OUTLINE_VAR))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                            icons::paint_icon(ui.painter(), r, Icon::Search, ON_VAR);
+                            let w = ui.available_width();
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.host_search)
+                                    .frame(Frame::NONE)
+                                    .hint_text("Search hosts")
+                                    .desired_width(w),
+                            );
+                        });
+                    });
+                ui.add_space(2.0);
 
-        // --- right sidebar: AI / MCP hub ---
-        let mut do_export_json = false;
-        let mut do_export_md = false;
-        egui::Panel::right("side")
-            .exact_size(340.0)
-            .frame(Frame::new().fill(LOW).inner_margin(Margin::same(16)))
-            .show(ui, |ui| {
-                let hub = self.hub.clone();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("AI / MCP").strong().size(18.0));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if listening {
-                            pill(ui, SUCCESS, &format!("Listening :{port}"), SUCCESS);
-                        } else {
-                            pill(ui, ERROR, "Not listening", ERROR);
+                let groups = grouped_hosts(&hosts, &self.host_search);
+                let list_h = (ui.available_height() - 34.0).max(48.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("hosts_scroll")
+                    .max_height(list_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        if hosts.is_empty() {
+                            ui.label(small(
+                                "No saved hosts yet. Type ssh user@host above, or import ~/.ssh/config.",
+                                ON_VAR,
+                            ));
+                        } else if groups.is_empty() {
+                            ui.label(small("No hosts match your search.", ON_VAR));
+                        }
+                        for (group, idxs) in &groups {
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                                icons::paint_icon(ui.painter(), r, Icon::Folder, OUTLINE);
+                                ui.label(small(group.clone(), OUTLINE));
+                            });
+                            for &idx in idxs {
+                                let h = &hosts[idx];
+                                let open = host_is_open(h, &sessions);
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 24.0),
+                                    Sense::click(),
+                                );
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(rect, CornerRadius::same(5), HIGH);
+                                }
+                                let dot_col = if open { SUCCESS } else { OUTLINE };
+                                ui.painter().circle_filled(Pos2::new(rect.left() + 9.0, rect.center().y), 3.5, dot_col);
+                                ui.painter().text(
+                                    Pos2::new(rect.left() + 20.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    shorten(&h.name, 22),
+                                    FontId::proportional(12.5),
+                                    ON,
+                                );
+                                let resp = resp.on_hover_text(format!(
+                                    "ssh {}\n{} · Click to open in a new session · Right-click for more",
+                                    h.args,
+                                    if open { "open in a session" } else { "no open session" }
+                                ));
+                                if resp.clicked() {
+                                    open_args = Some(h.args.clone());
+                                }
+                                resp.context_menu(|ui| {
+                                    if ui.button("Open in new session").clicked() {
+                                        open_args = Some(h.args.clone());
+                                        ui.close();
+                                    }
+                                    if ui.button("Rename…").clicked() {
+                                        new_dialog = Some(HostDialog::Rename { idx, name: h.name.clone() });
+                                        ui.close();
+                                    }
+                                    if ui.button("Group…").clicked() {
+                                        new_dialog = Some(HostDialog::Group { idx, group: h.group.clone() });
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button("Forget").clicked() {
+                                        forget_idx = Some(idx);
+                                        ui.close();
+                                    }
+                                });
+                            }
                         }
                     });
-                });
-                if !pending_all.is_empty() {
-                    ui.horizontal(|ui| {
-                        pill(ui, ERROR, &format!("{} pending approval{}", pending_all.len(), if pending_all.len() == 1 { "" } else { "s" }), ERROR);
-                    });
+                if icons::icon_text_button(ui, Icon::Import, "Import ~/.ssh/config", false, true).clicked() {
+                    import_clicked = true;
                 }
-                ui.add_space(4.0);
-                if connect_button(ui, "Connect AI agent").clicked() {
+            });
+
+        self.ssh_input = quick_input;
+        if collapse {
+            self.hosts_collapsed = true;
+            hub.update_settings(|s| s.hosts_collapsed = true);
+        }
+        if add_clicked {
+            self.host_dialog = Some(HostDialog::Add {
+                name: String::new(),
+                args: self.ssh_input.trim().to_string(),
+                group: String::new(),
+            });
+        }
+        if spawn_local {
+            self.spawn_local();
+        }
+        if connect_now && !self.ssh_input.trim().is_empty() {
+            let args = self.ssh_input.clone();
+            self.connect_ssh(&args);
+        }
+        if let Some(args) = open_args {
+            self.connect_ssh(&args);
+        }
+        if let Some(idx) = forget_idx {
+            hub.update_settings(|st| {
+                if idx < st.hosts.len() {
+                    st.hosts.remove(idx);
+                }
+            });
+        }
+        if import_clicked {
+            let found = crate::settings::import_ssh_config();
+            let n = hub.settings.lock().unwrap().hosts.len();
+            hub.update_settings(|st| {
+                for h in found {
+                    if !st.hosts.iter().any(|x| x.args == h.args) {
+                        st.hosts.push(h);
+                    }
+                }
+            });
+            let added = hub.settings.lock().unwrap().hosts.len() - n;
+            self.toast(format!("Imported {added} host(s) from ~/.ssh/config"));
+        }
+        if let Some(d) = new_dialog {
+            self.host_dialog = Some(d);
+        }
+    }
+
+    fn approval_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        hub: &Arc<Hub>,
+        pending: &(u32, Option<u32>, String, String, Class),
+        allow_keys: bool,
+    ) {
+        let (id, sess, agent, what, class) = pending.clone();
+        let mut decision: Option<Decision> = None;
+        let mut focus_resp: Option<egui::Response> = None;
+        let mut card_rect: Option<Rect> = None;
+        let dangerous = matches!(class, Class::Dangerous(_));
+        let color = agent_color(&agent);
+        let stroke = if dangerous { ERROR } else { color };
+        ui.push_id(("approval", id), |ui| {
+            let frame = Frame::new()
+                .fill(CONT)
+                .stroke(Stroke::new(1.0, stroke))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let head = ui.horizontal(|ui| {
+                        dot(ui, color);
+                        ui.label(small(shorten(&agent, 20), ON).strong());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (label, col) = match &class {
+                                Class::ReadOnly => ("Read-only".to_string(), SUCCESS),
+                                Class::Normal => ("Normal".to_string(), TERTIARY),
+                                Class::Dangerous(why) => (format!("Dangerous · {why}"), ERROR),
+                            };
+                            pill(ui, col, &label, col);
+                        });
+                    });
+                    let fr = ui
+                        .interact(head.response.rect, ui.scope_id().with("focus"), Sense::click())
+                        .on_hover_text("Click to focus this card: Enter = Allow once, Esc = Deny");
+                    if fr.clicked() {
+                        fr.request_focus();
+                        self.approval_focus = Some(id);
+                    }
+                    let focused_now = self.approval_focus == Some(id) || ui.memory(|m| m.has_focus(fr.id));
+                    focus_resp = Some(fr);
+                    let target = match sess {
+                        Some(i) => match hub.get(i) {
+                            Some(s) => format!("session #{} · {}", s.id, shorten(&s.name(), 26)),
+                            None => format!("session #{i} (closed)"),
+                        },
+                        None => "new connection".to_string(),
+                    };
+                    ui.label(small(format!("Target: {target}"), ON_VAR));
+                    Frame::new()
+                        .fill(LOWEST)
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(egui::Label::new(mono(what.clone())).wrap());
+                        });
+                    match &class {
+                        Class::ReadOnly => ui.label(small("Risk: Read-only — only inspects state.", SUCCESS)),
+                        Class::Normal => ui.label(small("Risk: Normal — changes state and needs your OK.", TERTIARY)),
+                        Class::Dangerous(why) => ui.label(small(format!("Risk: Dangerous — {why}"), ERROR)),
+                    };
+                    if focused_now {
+                        ui.label(small("Card focused: Enter = Allow once · Esc = Deny", PRIMARY));
+                    }
+                    ui.columns(2, |c| {
+                        if primary_btn(&mut c[0], "Allow once", true).clicked() {
+                            decision = Some(Decision::Once);
+                        }
+                        if secondary_btn(&mut c[1], "Deny", true).clicked() {
+                            decision = Some(Decision::Deny);
+                        }
+                    });
+                    if !dangerous {
+                        if sess.is_some() && secondary_btn(ui, "Allow for this session", true).clicked() {
+                            decision = Some(Decision::Session);
+                        }
+                        if class == Class::ReadOnly
+                            && secondary_btn(ui, "Always allow read-only commands", true).clicked()
+                        {
+                            decision = Some(Decision::AlwaysReadOnly);
+                        }
+                    }
+                });
+            card_rect = Some(frame.response.rect);
+        });
+        let focused = self.approval_focus == Some(id)
+            || focus_resp.as_ref().is_some_and(|r| ui.memory(|m| m.has_focus(r.id)));
+        if allow_keys && focused {
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                decision = Some(Decision::Once);
+            }
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                decision = Some(Decision::Deny);
+            }
+            if let Some(r) = card_rect {
+                ui.painter().rect_stroke(
+                    r.expand(1.5),
+                    CornerRadius::same(12),
+                    Stroke::new(1.5, ACCENT),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        }
+        if let Some(d) = decision {
+            self.approval_focus = None;
+            hub.resolve(id, d);
+        }
+    }
+
+    fn right_panel_contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, data: &RightPanelData<'_>) {
+        let RightPanelData {
+            listening,
+            port,
+            pending_all,
+            paused,
+            activity,
+            allow_approval_keys,
+        } = *data;
+        let hub = self.hub.clone();
+        let pending_count = pending_all.len();
+        let mut collapse = false;
+        let mut toggle_pause = false;
+
+        ui.horizontal(|ui| {
+            for (tab, label) in [
+                (RightTab::Agents, "Agents"),
+                (RightTab::Approvals, "Approvals"),
+                (RightTab::Activity, "Activity"),
+            ] {
+                let selected = self.right_tab == tab;
+                let text = if tab == RightTab::Approvals && pending_count > 0 {
+                    format!("{label} {pending_count}")
+                } else {
+                    label.to_string()
+                };
+                let color = if tab == RightTab::Approvals && pending_count > 0 {
+                    ERROR
+                } else if selected {
+                    ON
+                } else {
+                    ON_VAR
+                };
+                let b = egui::Button::new(RichText::new(text).size(12.5).color(color))
+                    .fill(if selected { HIGH } else { Color32::TRANSPARENT })
+                    .stroke(if selected { Stroke::new(1.0, ACCENT) } else { Stroke::NONE })
+                    .corner_radius(CornerRadius::same(6))
+                    .min_size(Vec2::new(0.0, 26.0));
+                if ui.add(b).clicked() {
+                    self.right_tab = tab;
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if icons::icon_button(ui, Icon::PanelRight, 15, "Collapse panel", false).clicked() {
+                    collapse = true;
+                }
+            });
+        });
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            let label = if paused { "Resume AI" } else { "Pause AI" };
+            if icons::icon_text_button(ui, if paused { Icon::Play } else { Icon::Pause }, label, paused, false)
+                .on_hover_text("Global hard stop: refuses every AI tool call until resumed")
+                .clicked()
+            {
+                toggle_pause = true;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if listening {
+                    pill(ui, SUCCESS, &format!("Listening :{port}"), SUCCESS);
+                } else {
+                    pill(ui, ERROR, "Not listening", ERROR);
+                }
+            });
+        });
+        if toggle_pause {
+            self.toggle_pause();
+        }
+        if pending_count > 0 && self.right_tab != RightTab::Approvals {
+            let jump = egui::Button::new(small(
+                format!("{pending_count} pending approval{} — show Approvals", if pending_count == 1 { "" } else { "s" }),
+                ERROR,
+            ))
+            .fill(HIGH)
+            .stroke(Stroke::new(1.0, ERROR))
+            .corner_radius(CornerRadius::same(6))
+            .min_size(Vec2::new(ui.available_width(), 24.0));
+            if ui.add(jump).clicked() {
+                self.right_tab = RightTab::Approvals;
+            }
+        }
+        ui.add_space(2.0);
+
+        match self.right_tab {
+            RightTab::Agents => {
+                if icons::icon_text_button(ui, Icon::Plug, "Connect AI agent", true, true).clicked() {
                     self.show_connect = true;
                     self.confirm_regen = false;
                     self.conn_test_started = None;
                 }
-                let pause_label = if paused { "▶  Resume AI access" } else { "⏸  Pause AI" };
-                let pause_resp = if paused { primary_btn(ui, pause_label, true) } else { secondary_btn(ui, pause_label, true) };
-                if pause_resp.on_hover_text("Instantly refuses every AI tool call until resumed").clicked() {
-                    hub.paused.store(!paused, Ordering::SeqCst);
-                    hub.log(Source::System, "you", 0, if paused { "resumed AI access" } else { "paused AI access" });
-                }
-                if paused {
-                    ui.label(small("AI access is paused: all tool calls are being refused.", TERTIARY));
-                }
-                ui.add_space(4.0);
-
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    // ---- approvals ----
-                    ui.label(
-                        RichText::new(if pending_all.is_empty() { "Approvals".to_string() } else { format!("Approvals ({})", pending_all.len()) })
-                            .strong()
-                            .size(14.0),
-                    );
-                    let mut req = hub.require_approval.load(Ordering::SeqCst);
-                    if ui.checkbox(&mut req, "Require my approval for AI actions").changed() {
-                        hub.set_require_approval(req);
-                    }
-                    if pending_all.is_empty() {
-                        ui.label(small("No approvals waiting.", ON_VAR));
-                    }
-                    for (id, sess, agent, what, class) in pending_all.clone() {
-                        let mut decision: Option<Decision> = None;
-                        let mut focus_resp: Option<egui::Response> = None;
-                        let mut card_rect: Option<Rect> = None;
-                        let dangerous = matches!(class, Class::Dangerous(_));
-                        let color = agent_color(&agent);
-                        let stroke = if dangerous { ERROR } else { color };
-                        ui.push_id(("approval", id), |ui| {
-                            let frame = Frame::new()
-                                .fill(CONT)
-                                .stroke(Stroke::new(1.0, stroke))
-                                .corner_radius(CornerRadius::same(12))
-                                .inner_margin(Margin::same(12))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    let head = ui.horizontal(|ui| {
-                                        dot(ui, color);
-                                        ui.label(small(shorten(&agent, 20), ON).strong());
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            let (label, col) = match &class {
-                                                Class::ReadOnly => ("Read-only".to_string(), SUCCESS),
-                                                Class::Normal => ("Normal".to_string(), TERTIARY),
-                                                Class::Dangerous(why) => (format!("Dangerous · {why}"), ERROR),
-                                            };
-                                            pill(ui, col, &label, col);
-                                        });
-                                    });
-                                    let fr = ui
-                                        .interact(head.response.rect, ui.scope_id().with("focus"), Sense::click())
-                                        .on_hover_text("Click to focus this card: Enter = Allow once, Esc = Deny");
-                                    if fr.clicked() {
-                                        fr.request_focus();
-                                        self.approval_focus = Some(id);
-                                    }
-                                    let focused_now = self.approval_focus == Some(id) || ui.memory(|m| m.has_focus(fr.id));
-                                    focus_resp = Some(fr);
-                                    let target = match sess {
-                                        Some(i) => match hub.get(i) {
-                                            Some(s) => format!("session #{} · {}", s.id, shorten(&s.name(), 26)),
-                                            None => format!("session #{i} (closed)"),
-                                        },
-                                        None => "new connection".to_string(),
-                                    };
-                                    ui.label(small(format!("Target: {target}"), ON_VAR));
-                                    Frame::new()
-                                        .fill(LOWEST)
-                                        .corner_radius(CornerRadius::same(6))
-                                        .inner_margin(Margin::same(8))
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.add(egui::Label::new(mono(what.clone())).wrap());
-                                        });
-                                    match &class {
-                                        Class::ReadOnly => ui.label(small("Risk: Read-only — only inspects state.", SUCCESS)),
-                                        Class::Normal => ui.label(small("Risk: Normal — changes state and needs your OK.", TERTIARY)),
-                                        Class::Dangerous(why) => ui.label(small(format!("Risk: Dangerous — {why}"), ERROR)),
-                                    };
-                                    if focused_now {
-                                        ui.label(small("Card focused: Enter = Allow once · Esc = Deny", PRIMARY));
-                                    }
-                                    ui.columns(2, |c| {
-                                        if primary_btn(&mut c[0], "Allow once", true).clicked() {
-                                            decision = Some(Decision::Once);
-                                        }
-                                        if secondary_btn(&mut c[1], "Deny", true).clicked() {
-                                            decision = Some(Decision::Deny);
-                                        }
-                                    });
-                                    if !dangerous {
-                                        if sess.is_some() && secondary_btn(ui, "Allow for this session", true).clicked() {
-                                            decision = Some(Decision::Session);
-                                        }
-                                        if class == Class::ReadOnly && secondary_btn(ui, "Always allow read-only commands", true).clicked() {
-                                            decision = Some(Decision::AlwaysReadOnly);
-                                        }
-                                    }
-                                });
-                            card_rect = Some(frame.response.rect);
-                        });
-                        let focused = self.approval_focus == Some(id)
-                            || focus_resp.as_ref().is_some_and(|r| ui.memory(|m| m.has_focus(r.id)));
-                        if focused {
-                            if ui.input(|i| i.key_pressed(Key::Enter)) {
-                                decision = Some(Decision::Once);
-                            }
-                            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                                decision = Some(Decision::Deny);
-                            }
-                            if let Some(r) = card_rect {
-                                ui.painter().rect_stroke(r.expand(1.5), CornerRadius::same(12), Stroke::new(1.5, ACCENT), egui::StrokeKind::Outside);
-                            }
-                        }
-                        if let Some(d) = decision {
-                            self.approval_focus = None;
-                            hub.resolve(id, d);
-                        }
-                        ui.add_space(4.0);
-                    }
-
-                    ui.separator();
-
-                    // ---- per-session AI control ----
-                    ui.label(RichText::new("Session AI control").strong().size(14.0));
-                    if let Some(s) = hub.sessions().iter().find(|s| self.selected == Some(s.id)).cloned() {
+                ui.add_space(2.0);
+                card(ui, OUTLINE_VAR, |ui| {
+                    ui.label(RichText::new("Session AI control").strong().size(13.0));
+                    if let Some(s) = hub.get(self.selected.unwrap_or(0)) {
                         ui.label(small(format!("Session #{} · {}", s.id, shorten(&s.name(), 28)), ON_VAR));
                         if let Some(m) = session_mode_control(ui, s.mode()) {
                             set_session_mode(&hub, &s, m);
@@ -1145,498 +1660,764 @@ impl eframe::App for App {
                     } else {
                         ui.label(small("No active session. Open a local shell or connect to a host.", ON_VAR));
                     }
-
-                    ui.separator();
-
-                    // ---- connected agents ----
-                    let clients = hub.client_snapshot();
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Connected agents").strong().size(14.0));
-                        ui.label(small(format!("{} live", clients.len()), ON_VAR));
-                    });
-                    if clients.is_empty() {
-                        ui.label(small("No agents connected yet. Use Connect AI agent above.", ON_VAR));
-                    }
-                    for (sid, info) in &clients {
-                        let col = agent_color(&info.name);
-                        let mut toggle_pause: Option<bool> = None;
-                        let mut disconnect = false;
-                        card(ui, if info.paused { TERTIARY } else { col }, |ui| {
-                            ui.horizontal(|ui| {
-                                dot(ui, col);
-                                ui.label(small(shorten(&info.name, 24), ON).strong());
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if info.paused {
-                                        pill(ui, TERTIARY, "Paused", TERTIARY);
-                                    } else {
-                                        ui.label(small(format!("{} call{}", info.calls, if info.calls == 1 { "" } else { "s" }), ON_VAR));
-                                    }
-                                });
-                            });
-                            let ago = info.last_seen.elapsed().as_secs();
-                            ui.label(small(
-                                format!("first seen {} · last call {} ({ago}s ago)", info.first_seen_text, info.last_seen_text),
-                                ON_VAR,
-                            ));
-                            let touched = if info.sessions.is_empty() {
-                                "no sessions touched yet".to_string()
-                            } else {
-                                format!("sessions {}", info.sessions.iter().map(|i| format!("#{i}")).collect::<Vec<_>>().join(", "))
-                            };
-                            ui.label(small(touched, ON_VAR));
-                            ui.horizontal(|ui| {
-                                if ui.small_button(if info.paused { "Resume" } else { "Pause" }).clicked() {
-                                    toggle_pause = Some(!info.paused);
-                                }
-                                if ui
-                                    .small_button("Disconnect")
-                                    .on_hover_text("Refuse this agent's session id until it reconnects")
-                                    .clicked()
-                                {
-                                    disconnect = true;
-                                }
-                            });
-                        });
-                        if let Some(p) = toggle_pause {
-                            hub.set_client_paused(sid, p);
-                            hub.log(Source::System, "you", 0, format!("{} agent {}", if p { "paused" } else { "resumed" }, info.name));
-                        }
-                        if disconnect {
-                            hub.revoke_client(sid);
-                            self.toast(format!("Disconnected {}; it must reconnect", info.name));
-                        }
-                    }
-
-                    ui.separator();
-
-                    // ---- activity timeline ----
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Activity").strong().size(14.0));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Runbook .md").on_hover_text("Export Markdown runbook (who ran what, exit status)").clicked() {
-                                do_export_md = true;
-                            }
-                            if ui.small_button("JSONL").on_hover_text("Export the full audit log (JSON lines)").clicked() {
-                                do_export_json = true;
-                            }
-                        });
-                    });
-                    let mut agents: Vec<String> = activity.iter().map(|e| e.agent.clone()).collect();
-                    agents.sort();
-                    agents.dedup();
-                    let mut sess_ids: Vec<u32> = activity.iter().map(|e| e.session).filter(|n| *n > 0).collect();
-                    sess_ids.sort_unstable();
-                    sess_ids.dedup();
-                    ui.horizontal_wrapped(|ui| {
-                        egui::ComboBox::from_id_salt("act_agent")
-                            .selected_text(self.act_agent.clone().unwrap_or_else(|| "All agents".into()))
-                            .width(98.0)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.act_agent, None, "All agents");
-                                for a in &agents {
-                                    ui.selectable_value(&mut self.act_agent, Some(a.clone()), a);
-                                }
-                            });
-                        egui::ComboBox::from_id_salt("act_session")
-                            .selected_text(self.act_session.map(|s| format!("#{s}")).unwrap_or_else(|| "All sessions".into()))
-                            .width(96.0)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.act_session, None, "All sessions");
-                                for s in &sess_ids {
-                                    ui.selectable_value(&mut self.act_session, Some(*s), format!("#{s}"));
-                                }
-                            });
-                        egui::ComboBox::from_id_salt("act_status")
-                            .selected_text(match self.act_status {
-                                ActivityStatus::All => "All statuses",
-                                ActivityStatus::Ok => "Exit 0",
-                                ActivityStatus::Failed => "Non-zero exit",
-                                ActivityStatus::Other => "Other / none",
-                            })
-                            .width(100.0)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.act_status, ActivityStatus::All, "All statuses");
-                                ui.selectable_value(&mut self.act_status, ActivityStatus::Ok, "Exit 0");
-                                ui.selectable_value(&mut self.act_status, ActivityStatus::Failed, "Non-zero exit");
-                                ui.selectable_value(&mut self.act_status, ActivityStatus::Other, "Other / none");
-                            });
-                    });
-                    let filter = ActivityFilter { agent: self.act_agent.clone(), session: self.act_session, status: self.act_status };
-                    let shown_count = activity.iter().filter(|e| activity_matches(&filter, e)).count();
-                    ui.label(small(format!("Showing {shown_count} of {} events", activity.len()), ON_VAR));
-                    if activity.is_empty() {
-                        ui.label(small("No activity yet. Agent commands and input appear here.", ON_VAR));
-                    }
-                    for (idx, e) in activity.iter().enumerate() {
-                        if !activity_matches(&filter, e) {
-                            continue;
-                        }
-                        let color = agent_color(&e.agent);
-                        let tag = match (e.source, e.session) {
-                            (Source::Ai, n) => format!("[{} #{n}]", shorten(&e.agent, 16)),
-                            (Source::System, 0) => format!("[{}]", shorten(&e.agent, 16)),
-                            (Source::System, n) => format!("[{} #{n}]", shorten(&e.agent, 16)),
-                        };
-                        let long = e.text.lines().count() > 4 || e.text.chars().count() > 240;
-                        let expanded = self.expanded_activity.contains(&idx);
-                        let shown = if long && !expanded { truncate_output(&e.text, 4, 240) } else { e.text.clone() };
-                        let mut toggle = false;
-                        card(ui, OUTLINE_VAR, |ui| {
-                            ui.horizontal(|ui| {
-                                dot(ui, color);
-                                ui.label(mono(tag.clone()).color(color));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &e.status {
-                                    Some(s) if s == "exit 0" => ui.label(small(s.clone(), SUCCESS)),
-                                    Some(s) => ui.label(small(s.clone(), TERTIARY)),
-                                    None => ui.label(small(e.time.clone(), ON_VAR)),
-                                });
-                            });
-                            ui.add(egui::Label::new(mono(shown).color(ON_VAR)).wrap());
-                            if long {
-                                let label = if expanded { "Show less".to_string() } else { format!("Show all ({} lines)", e.text.lines().count()) };
-                                if ui.small_button(label).clicked() {
-                                    toggle = true;
-                                }
-                            }
-                        });
-                        if toggle {
-                            if expanded {
-                                self.expanded_activity.remove(&idx);
-                            } else {
-                                self.expanded_activity.insert(idx);
-                            }
-                        }
-                    }
                 });
-            });
-        if do_export_json {
-            self.export_activity();
-        }
-        if do_export_md {
-            self.export_runbook();
-        }
-
-        // --- session tabs + active-session toolbar (left column) ---
-        egui::Panel::top("tabs")
-            .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(12, 6)))
-            .show(ui, |ui| {
-                let mut close = None;
-                let mut pick = None;
-                let mut stop_id = None;
-                let mut commit_rename: Option<(u32, String)> = None;
-                ui.horizontal_wrapped(|ui| {
-                    for s in &sessions {
-                        let alive = s.alive.load(Ordering::SeqCst);
-                        let selected = self.selected == Some(s.id);
-                        let in_other = self.other == Some(s.id);
-                        let mode = s.mode();
-                        let pending_here = pending_all.iter().filter(|(_, sess, _, _, _)| *sess == Some(s.id)).count();
-                        let run = s.running();
-                        let (fill, stroke, text_col) = if selected {
-                            (HIGH, OUTLINE_VAR, ON)
-                        } else if in_other {
-                            (LOW, OUTLINE_VAR, ON)
-                        } else {
-                            (Color32::TRANSPARENT, Color32::TRANSPARENT, ON_VAR)
-                        };
-                        let tab = Frame::new()
-                            .fill(fill)
-                            .stroke(Stroke::new(1.0, stroke))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(10, 4))
-                            .show(ui, |ui| {
-                                ui.vertical(|ui| {
+                ui.add_space(2.0);
+                let clients = hub.client_snapshot();
+                let session_hint = "Per-agent controls rely on the client's Mcp-Session-Id header. A request with no or an unknown id is treated as an unregistered agent and is not affected by per-agent Pause/Disconnect; global Pause AI and Regenerate token are the hard stops.";
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Connected agents").strong().size(13.0))
+                        .on_hover_text(session_hint);
+                    ui.label(small(format!("{} live", clients.len()), ON_VAR));
+                });
+                egui::ScrollArea::vertical()
+                    .id_salt("agents_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if clients.is_empty() {
+                            ui.label(small("No agents connected yet. Use Connect AI agent above.", ON_VAR));
+                        }
+                        for (sid, info) in &clients {
+                            let col = agent_color(&info.name);
+                            let mut toggle_pause_client: Option<bool> = None;
+                            let mut disconnect = false;
+                            Frame::new()
+                                .fill(CONT)
+                                .stroke(Stroke::new(1.0, if info.paused { TERTIARY } else { col }))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::same(8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.spacing_mut().item_spacing.y = 3.0;
                                     ui.horizontal(|ui| {
-                                        dot(ui, if alive { SUCCESS } else { OUTLINE });
-                                        let renaming_this = self.renaming.as_ref().is_some_and(|(id, _)| *id == s.id);
-                                        if renaming_this {
-                                            let buf = &mut self.renaming.as_mut().unwrap().1;
-                                            let r = ui.add(
-                                                egui::TextEdit::singleline(buf)
-                                                    .font(egui::TextStyle::Monospace)
-                                                    .desired_width(150.0),
-                                            );
-                                            r.request_focus();
-                                            let esc = ui.input(|i| i.key_pressed(Key::Escape));
-                                            if r.lost_focus() && !esc {
-                                                commit_rename = Some((s.id, buf.clone()));
-                                            } else if esc {
-                                                commit_rename = Some((s.id, String::new()));
-                                            }
-                                        } else {
-                                            let lbl = ui
-                                                .add(
-                                                    egui::Label::new(mono(format!("{} {}", s.id, shorten(&s.name(), 24))).color(text_col))
-                                                        .sense(Sense::click()),
-                                                )
-                                                .on_hover_text(format!("{}\nDouble-click to rename", s.name()));
-                                            if lbl.double_clicked() {
-                                                self.renaming = Some((s.id, s.name()));
-                                            } else if lbl.clicked() {
-                                                pick = Some(s.id);
-                                            }
-                                        }
-                                        if mode != SessionMode::Private {
-                                            ui.label(small(mode_chip(mode), PRIMARY)).on_hover_text(mode_description(mode));
-                                        }
-                                        if s.ai_typing.load(Ordering::SeqCst) {
-                                            let who = s.typing_agent.lock().unwrap().clone();
-                                            let col = agent_color(if who.is_empty() { "AI" } else { &who });
-                                            pill(ui, col, "AI is typing…", col);
-                                        }
-                                        if pending_here > 0 {
-                                            pill(
-                                                ui,
-                                                ERROR,
-                                                &format!("{pending_here} approval{}", if pending_here == 1 { "" } else { "s" }),
-                                                ERROR,
-                                            );
-                                        }
-                                        if ui.add(egui::Label::new(small("✕", OUTLINE)).sense(Sense::click())).clicked() {
-                                            close = Some(s.id);
-                                        }
-                                    });
-                                    if let Some(r) = &run {
-                                        let col = agent_color(&r.agent);
-                                        ui.horizontal(|ui| {
-                                            dot(ui, col);
-                                            let cmd = r.cmd.lines().next().unwrap_or("");
-                                            ui.label(small(format!("{} running: {}", shorten(&r.agent, 14), shorten(cmd, 22)), ON));
-                                            ui.label(mono(fmt_elapsed(r.started.elapsed())).color(col));
-                                            if ui
-                                                .small_button("Stop")
-                                                .on_hover_text("Send Ctrl-C to stop this command")
-                                                .clicked()
-                                            {
-                                                stop_id = Some(s.id);
+                                        dot(ui, col);
+                                        ui.label(small(shorten(&info.name, 24), ON).strong());
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if info.paused {
+                                                pill(ui, TERTIARY, "Paused", TERTIARY);
+                                            } else {
+                                                ui.label(small(
+                                                    format!("{} call{}", info.calls, if info.calls == 1 { "" } else { "s" }),
+                                                    ON_VAR,
+                                                ));
                                             }
                                         });
-                                    }
+                                    });
+                                    let ago = info.last_seen.elapsed().as_secs();
+                                    ui.label(small(
+                                        format!("first {} · last {} ({ago}s ago)", info.first_seen_text, info.last_seen_text),
+                                        ON_VAR,
+                                    ));
+                                    let touched = if info.sessions.is_empty() {
+                                        "no sessions touched yet".to_string()
+                                    } else {
+                                        format!(
+                                            "sessions {}",
+                                            info.sessions.iter().map(|i| format!("#{i}")).collect::<Vec<_>>().join(", ")
+                                        )
+                                    };
+                                    ui.horizontal(|ui| {
+                                        ui.label(small(touched, ON_VAR));
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if icons::icon_text_button(ui, Icon::Close, "Disconnect", false, false)
+                                                .on_hover_text(format!("{session_hint}\nRevokes this session id (HTTP 404) until the agent re-initializes."))
+                                                .clicked()
+                                            {
+                                                disconnect = true;
+                                            }
+                                            if icons::icon_text_button(
+                                                ui,
+                                                if info.paused { Icon::Play } else { Icon::Pause },
+                                                if info.paused { "Resume" } else { "Pause" },
+                                                false,
+                                                false,
+                                            )
+                                            .on_hover_text(session_hint)
+                                            .clicked()
+                                            {
+                                                toggle_pause_client = Some(!info.paused);
+                                            }
+                                        });
+                                    });
                                 });
+                            if let Some(p) = toggle_pause_client {
+                                hub.set_client_paused(sid, p);
+                                hub.log(
+                                    Source::System,
+                                    "you",
+                                    0,
+                                    format!("{} agent {}", if p { "paused" } else { "resumed" }, info.name),
+                                );
+                            }
+                            if disconnect {
+                                hub.revoke_client(sid);
+                                self.toast(format!("Disconnected {}; it must reconnect", info.name));
+                            }
+                        }
+                    });
+            }
+            RightTab::Approvals => {
+                let mut req = hub.require_approval.load(Ordering::SeqCst);
+                ui.horizontal(|ui| {
+                    if ui
+                        .checkbox(&mut req, "Require approval")
+                        .on_hover_text("Ask before every AI action; dangerous commands always ask")
+                        .changed()
+                    {
+                        hub.set_require_approval(req);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if pending_count > 0 {
+                            pill(ui, ERROR, &format!("{pending_count} pending"), ERROR);
+                        } else {
+                            ui.label(small("0 pending", ON_VAR));
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("approvals_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if pending_all.is_empty() {
+                            ui.label(small(
+                                "No approvals waiting. Agent actions that need your OK appear here, at the top of the panel.",
+                                ON_VAR,
+                            ));
+                        }
+                        for p in pending_all {
+                            self.approval_card(ui, &hub, p, allow_approval_keys);
+                            ui.add_space(4.0);
+                        }
+                    });
+            }
+            RightTab::Activity => {
+                let mut do_export_json = false;
+                let mut do_export_md = false;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Activity").strong().size(13.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .small_button("JSONL")
+                            .on_hover_text("Export the full audit log (JSON lines)")
+                            .clicked()
+                        {
+                            do_export_json = true;
+                        }
+                        if ui
+                            .small_button("Runbook .md")
+                            .on_hover_text("Export Markdown runbook (who ran what, exit status)")
+                            .clicked()
+                        {
+                            do_export_md = true;
+                        }
+                    });
+                });
+                let mut agents: Vec<String> = activity.iter().map(|e| e.agent.clone()).collect();
+                agents.sort();
+                agents.dedup();
+                let mut sess_ids: Vec<u32> = activity.iter().map(|e| e.session).filter(|n| *n > 0).collect();
+                sess_ids.sort_unstable();
+                sess_ids.dedup();
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("act_agent")
+                        .selected_text(self.act_agent.clone().unwrap_or_else(|| "All agents".into()))
+                        .width(84.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.act_agent, None, "All agents");
+                            for a in &agents {
+                                ui.selectable_value(&mut self.act_agent, Some(a.clone()), a);
+                            }
+                        });
+                    egui::ComboBox::from_id_salt("act_session")
+                        .selected_text(self.act_session.map(|s| format!("#{s}")).unwrap_or_else(|| "All sessions".into()))
+                        .width(78.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.act_session, None, "All sessions");
+                            for s in &sess_ids {
+                                ui.selectable_value(&mut self.act_session, Some(*s), format!("#{s}"));
+                            }
+                        });
+                    egui::ComboBox::from_id_salt("act_status")
+                        .selected_text(match self.act_status {
+                            ActivityStatus::All => "Any status",
+                            ActivityStatus::Ok => "Exit 0",
+                            ActivityStatus::Failed => "Non-zero exit",
+                            ActivityStatus::Other => "Other / none",
+                        })
+                        .width(84.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.act_status, ActivityStatus::All, "Any status");
+                            ui.selectable_value(&mut self.act_status, ActivityStatus::Ok, "Exit 0");
+                            ui.selectable_value(&mut self.act_status, ActivityStatus::Failed, "Non-zero exit");
+                            ui.selectable_value(&mut self.act_status, ActivityStatus::Other, "Other / none");
+                        });
+                });
+                let filter = ActivityFilter {
+                    agent: self.act_agent.clone(),
+                    session: self.act_session,
+                    status: self.act_status,
+                };
+                let shown_count = activity.iter().filter(|e| activity_matches(&filter, e)).count();
+                ui.label(small(format!("Showing {shown_count} of {} events", activity.len()), ON_VAR));
+                egui::ScrollArea::vertical()
+                    .id_salt("activity_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if activity.is_empty() {
+                            ui.label(small("No activity yet. Agent commands and input appear here.", ON_VAR));
+                        }
+                        for (idx, e) in activity.iter().enumerate() {
+                            if !activity_matches(&filter, e) {
+                                continue;
+                            }
+                            let color = agent_color(&e.agent);
+                            let tag = match (e.source, e.session) {
+                                (Source::Ai, n) => format!("[{} #{n}]", shorten(&e.agent, 16)),
+                                (Source::System, 0) => format!("[{}]", shorten(&e.agent, 16)),
+                                (Source::System, n) => format!("[{} #{n}]", shorten(&e.agent, 16)),
+                            };
+                            let long = e.text.lines().count() > 4 || e.text.chars().count() > 240;
+                            let expanded = self.expanded_activity.contains(&idx);
+                            let shown = if long && !expanded { truncate_output(&e.text, 4, 240) } else { e.text.clone() };
+                            let mut toggle = false;
+                            card(ui, OUTLINE_VAR, |ui| {
+                                ui.horizontal(|ui| {
+                                    dot(ui, color);
+                                    ui.label(mono(tag.clone()).color(color));
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| match &e.status {
+                                        Some(s) if s == "exit 0" => ui.label(small(s.clone(), SUCCESS)),
+                                        Some(s) => ui.label(small(s.clone(), TERTIARY)),
+                                        None => ui.label(small(e.time.clone(), ON_VAR)),
+                                    });
+                                });
+                                ui.add(egui::Label::new(mono(shown).color(ON_VAR)).wrap());
+                                if long {
+                                    let label = if expanded {
+                                        "Show less".to_string()
+                                    } else {
+                                        format!("Show all ({} lines)", e.text.lines().count())
+                                    };
+                                    if ui.small_button(label).clicked() {
+                                        toggle = true;
+                                    }
+                                }
                             });
-                        if selected {
-                            let r = tab.response.rect;
-                            ui.painter().rect_filled(
-                                Rect::from_min_max(Pos2::new(r.left() + 8.0, r.bottom() - 2.0), Pos2::new(r.right() - 8.0, r.bottom())),
-                                1.0,
-                                ACCENT,
+                            if toggle {
+                                if expanded {
+                                    self.expanded_activity.remove(&idx);
+                                } else {
+                                    self.expanded_activity.insert(idx);
+                                }
+                            }
+                        }
+                    });
+                if do_export_json {
+                    self.export_activity();
+                }
+                if do_export_md {
+                    self.export_runbook();
+                }
+            }
+        }
+        if collapse {
+            self.panel_collapsed = true;
+            hub.update_settings(|s| s.panel_collapsed = true);
+        }
+        let _ = ctx;
+    }
+
+    fn show_right_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, data: &RightPanelData<'_>) {
+        let pending_all = data.pending_all;
+        let paused = data.paused;
+        let hub = self.hub.clone();
+        let pending_count = pending_all.len();
+        if self.panel_collapsed {
+            let mut expand: Option<RightTab> = None;
+            let mut toggle_pause = false;
+            egui::Panel::right("side_collapsed")
+                .exact_size(46.0)
+                .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(6, 8)))
+                .show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        if icons::icon_button(ui, Icon::PanelRight, 18, "Show Agents / Approvals / Activity panel", false).clicked() {
+                            expand = Some(RightTab::Agents);
+                        }
+                        ui.add_space(4.0);
+                        if icons::icon_button(ui, Icon::Robot, 18, "Agents", self.right_tab == RightTab::Agents).clicked() {
+                            expand = Some(RightTab::Agents);
+                        }
+                        let shield = icons::icon_button(
+                            ui,
+                            Icon::Shield,
+                            18,
+                            &format!("Approvals{}", if pending_count > 0 { format!(" ({pending_count} pending)") } else { String::new() }),
+                            self.right_tab == RightTab::Approvals,
+                        );
+                        if pending_count > 0 {
+                            let c = Pos2::new(shield.rect.right() - 5.0, shield.rect.top() + 6.0);
+                            ui.painter().circle_filled(c, 7.5, ERROR);
+                            ui.painter().text(
+                                c,
+                                egui::Align2::CENTER_CENTER,
+                                pending_count.min(9).to_string(),
+                                FontId::proportional(9.5),
+                                BG,
                             );
                         }
-                    }
-                });
-                if let Some(id) = pick {
-                    self.select(id);
-                }
-                if let Some((id, name)) = commit_rename {
-                    if !name.trim().is_empty() {
-                        self.hub.rename(id, &name);
-                    }
-                    self.renaming = None;
-                }
-                if let Some(id) = close {
-                    self.hub.remove(id);
-                    if self.selected == Some(id) {
-                        self.selected = None;
-                    }
-                }
-                if let Some(id) = stop_id
-                    && let Some(s) = self.hub.get(id)
-                {
-                    self.hub.stop_agent(&s);
-                }
-                if let Some(cur) = self.current() {
-                    ui.add_space(2.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if let Some(m) = session_mode_control(ui, cur.mode()) {
-                            set_session_mode(&self.hub, &cur, m);
+                        if shield.clicked() {
+                            expand = Some(RightTab::Approvals);
                         }
-                        if cur.ai_waiting.load(Ordering::SeqCst) {
-                            pill(ui, TERTIARY, "AI waiting for you to stop typing", TERTIARY);
+                        if icons::icon_button(ui, Icon::Pulse, 18, "Activity", self.right_tab == RightTab::Activity).clicked() {
+                            expand = Some(RightTab::Activity);
                         }
-                        let code_btn = secondary_btn(ui, &format!("Code {}  ⧉", cur.code), false)
-                            .on_hover_text("Copy a message you can paste into any AI so it joins exactly this session");
-                        if code_btn.clicked() {
-                            ui.ctx().copy_text(format!(
-                                "Join my termshare terminal session with join code {} (call the join_session tool with code \"{}\", then use the returned session id).",
-                                cur.code, cur.code
-                            ));
-                            self.copied = Some(("code", Instant::now()));
-                            self.notice = Some((format!("Copied join message for session {} ({})", cur.id, cur.code), Instant::now()));
-                        }
-                        let split_label = if self.other.is_some() { "Unsplit" } else { "Split" };
-                        if secondary_btn(ui, split_label, false).on_hover_text("Show two sessions side by side").clicked() {
-                            if self.other.is_some() {
-                                self.other = None;
-                                self.active_second = false;
-                            } else if let Some(o) = sessions.iter().find(|x| x.id != cur.id) {
-                                self.other = Some(o.id);
-                            } else if let Ok(n) = self.hub.spawn(None, false) {
-                                self.other = Some(n.id);
-                            }
-                        }
-                        if self.other.is_some() {
-                            let lbl = if self.split_vertical { "▥" } else { "▤" };
-                            if secondary_btn(ui, lbl, false).on_hover_text("Switch side-by-side / stacked").clicked() {
-                                self.split_vertical = !self.split_vertical;
-                            }
-                        }
-                        if !cur.alive.load(Ordering::SeqCst) && secondary_btn(ui, "Reconnect", false).clicked() {
-                            self.hub.reconnect(cur.id);
+                        ui.add_space(8.0);
+                        if icons::icon_button(
+                            ui,
+                            if paused { Icon::Play } else { Icon::Pause },
+                            18,
+                            if paused { "Resume AI access" } else { "Pause AI" },
+                            paused,
+                        )
+                        .clicked()
+                        {
+                            toggle_pause = true;
                         }
                     });
-                }
-            });
-
-        // --- status footer ---
-        let cur = self.current();
-        egui::Panel::bottom("footer")
-            .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(16, 4)))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if let Some(s) = &cur {
-                        ui.label(mono(s.name()).color(ON_VAR));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let (r, c) = s.parser.lock().unwrap().screen().size();
-                            ui.label(mono(format!("{}×{}", c.get(), r.get())).color(ON_VAR));
-                            ui.label(mono("UTF-8").color(ON_VAR));
-                        });
-                    } else {
-                        ui.label(mono("no session").color(OUTLINE));
-                    }
                 });
-            });
-
-        // --- terminal ---
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(LOWEST).inner_margin(Margin::same(8)))
-            .show(ui, |ui| {
-                let Some(s) = cur else {
-                    ui.centered_and_justified(|ui| {
-                        ui.label(small("Open a session: type user@host above, or start a local shell.", ON_VAR));
-                    });
-                    return;
-                };
-                let other = self.other.and_then(|o| self.hub.get(o));
-                match other {
-                    None => {
-                        self.terminal(ui, &ctx, &s, true);
-                    }
-                    Some(o) => {
-                        let full = ui.available_rect_before_wrap();
-                        let gap = 14.0;
-                        let (ra, rb) = if self.split_vertical {
-                            let w = (full.width() - gap) / 2.0;
-                            (
-                                Rect::from_min_size(full.min, Vec2::new(w, full.height())),
-                                Rect::from_min_size(Pos2::new(full.min.x + w + gap, full.min.y), Vec2::new(w, full.height())),
-                            )
-                        } else {
-                            let h = (full.height() - gap) / 2.0;
-                            (
-                                Rect::from_min_size(full.min, Vec2::new(full.width(), h)),
-                                Rect::from_min_size(Pos2::new(full.min.x, full.min.y + h + gap), Vec2::new(full.width(), h)),
-                            )
-                        };
-                        let (first, second) = if self.active_second { (o.clone(), s.clone()) } else { (s.clone(), o.clone()) };
-                        let mut ua = ui.new_child(egui::UiBuilder::new().max_rect(ra));
-                        let click_a = self.terminal(&mut ua, &ctx, &first, !self.active_second);
-                        let mut ub = ui.new_child(egui::UiBuilder::new().max_rect(rb));
-                        let click_b = self.terminal(&mut ub, &ctx, &second, self.active_second);
-                        let active_rect = if self.active_second { rb } else { ra };
-                        ui.painter().rect_stroke(active_rect.expand(3.0), 4.0, Stroke::new(1.0, ACCENT.linear_multiply(0.6)), egui::StrokeKind::Outside);
-                        if (click_a && self.active_second) || (click_b && !self.active_second) {
-                            std::mem::swap(&mut self.selected, &mut self.other);
-                            self.active_second = !self.active_second;
-                            self.sel = None;
-                        }
-                        ui.allocate_rect(full, Sense::hover());
-                    }
-                }
-            });
-
-        // --- "Connect AI agent" wizard ---
-        if self.show_connect {
-            let mut open = true;
-            let mut regen = false;
-            let hub = self.hub.clone();
-            let scoped_session = if self.conn_scope == 1 { self.current() } else { None };
-            if let Some(sc) = &scoped_session {
-                sc.shared.store(true, Ordering::SeqCst); // binding an agent to a session shares it
+            if toggle_pause {
+                self.toggle_pause();
             }
-            let url = match &scoped_session {
-                Some(sc) => format!("{status}/session/{}", sc.id),
-                None => status.clone(),
-            };
-            let name = match &scoped_session {
-                Some(sc) => format!("termshare-session-{}", sc.id),
-                None => "termshare".to_string(),
-            };
-            let token = hub.token.lock().unwrap().clone();
-            let masked = mask_token(&token);
-            let clients = hub.client_snapshot();
-            let has_cur = self.current().is_some();
-            let cur_label = self
-                .current()
-                .map(|c| format!("Only session {}", c.id))
-                .unwrap_or_else(|| "Only current session".to_string());
-            egui::Window::new("Connect an AI agent")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .min_width(560.0)
-                .max_width(560.0)
-                .frame(
-                    Frame::new()
-                        .fill(CONT)
-                        .stroke(Stroke::new(1.0, OUTLINE_VAR))
-                        .corner_radius(CornerRadius::same(12))
-                        .inner_margin(Margin::same(16)),
-                )
-                .show(&ctx, |ui| {
-                    ui.set_width(ui.available_width());
-                    let screen_h = ctx.input(|i| i.viewport().inner_rect.map(|r| r.height()).unwrap_or(720.0));
-                    let list_h = (screen_h - 360.0).clamp(80.0, 300.0);
+            if let Some(tab) = expand {
+                self.right_tab = tab;
+                self.panel_collapsed = false;
+                hub.update_settings(|s| s.panel_collapsed = false);
+            }
+            return;
+        }
+
+        let resp = egui::Panel::right("side")
+            .resizable(true)
+            .default_size(self.panel_width)
+            .min_size(280.0)
+            .max_size(560.0)
+            .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(12, 8)))
+            .show(ui, |ui| {
+                self.right_panel_contents(ui, ctx, data);
+            });
+        let width = resp.response.rect.width();
+        if (width - self.panel_width).abs() > 0.5 {
+            self.panel_width = width.clamp(280.0, 560.0);
+            self.panel_width_dirty = true;
+        }
+        if self.panel_width_dirty && !ctx.input(|i| i.pointer.primary_down()) {
+            let w = self.panel_width;
+            hub.update_settings(|s| s.panel_width = w);
+            self.panel_width_dirty = false;
+        }
+    }
+
+    fn session_toolbar(&mut self, ui: &mut egui::Ui, cur: &Arc<Session>, ctx: &egui::Context) {
+        let hub = self.hub.clone();
+        let mut do_rename = false;
+        let mut do_share = false;
+        let mut do_private = false;
+        let mut do_copy_code = false;
+        let mut do_split = false;
+        let mut do_unsplit = false;
+        let mut do_switch_orientation = false;
+        let mut do_reconnect = false;
+        let mut do_close = false;
+        ui.horizontal(|ui| {
+            if let Some(m) = session_mode_control(ui, cur.mode()) {
+                set_session_mode(&hub, cur, m);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let resp = icons::icon_button(ui, Icon::Ellipsis, 17, "Session actions: share, rename, split, reconnect, close", false);
+                egui::Popup::menu(&resp).show(|ui| {
+                    ui.set_min_width(190.0);
+                    if ui.button("Rename session…").clicked() {
+                        do_rename = true;
+                        ui.close();
+                    }
+                    if cur.mode() == SessionMode::Private {
+                        if ui.button("Share with AI (Auto)").clicked() {
+                            do_share = true;
+                            ui.close();
+                        }
+                    } else if ui.button("Stop sharing (Private)").clicked() {
+                        do_private = true;
+                        ui.close();
+                    }
+                    if ui.button(format!("Copy join code ({})", cur.code)).clicked() {
+                        do_copy_code = true;
+                        ui.close();
+                    }
+                    ui.separator();
+                    if self.other.is_some() {
+                        if ui.button("Unsplit view").clicked() {
+                            do_unsplit = true;
+                            ui.close();
+                        }
+                        if ui
+                            .button(if self.split_vertical { "Stack top / bottom" } else { "Place side by side" })
+                            .clicked()
+                        {
+                            do_switch_orientation = true;
+                            ui.close();
+                        }
+                    } else if ui.button("Split with another session").clicked() {
+                        do_split = true;
+                        ui.close();
+                    }
+                    if !cur.alive.load(Ordering::SeqCst) && ui.button("Reconnect").clicked() {
+                        do_reconnect = true;
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Close session").clicked() {
+                        do_close = true;
+                        ui.close();
+                    }
+                });
+            });
+        });
+        if cur.ai_waiting.load(Ordering::SeqCst) {
+            pill(ui, TERTIARY, "AI waiting for you to stop typing", TERTIARY);
+        }
+        if cur.ai_typing.load(Ordering::SeqCst) {
+            let who = cur.typing_agent.lock().unwrap().clone();
+            let col = agent_color(if who.is_empty() { "AI" } else { &who });
+            pill(ui, col, "AI is typing…", col);
+        }
+        if let Some(r) = cur.running() {
+            let col = agent_color(&r.agent);
+            ui.horizontal_wrapped(|ui| {
+                dot(ui, col);
+                let cmd = r.cmd.lines().next().unwrap_or("");
+                ui.label(small(
+                    format!("{} running: {}", shorten(&r.agent, 14), shorten(cmd, 20)),
+                    ON,
+                ));
+                ui.label(mono(fmt_elapsed(r.started.elapsed())).color(col));
+                if icons::icon_text_button(ui, Icon::Stop, "Stop", false, false)
+                    .on_hover_text("Send Ctrl-C to stop this command")
+                    .clicked()
+                {
+                    hub.stop_agent(cur);
+                }
+            });
+        }
+        if do_rename {
+            self.renaming = Some((cur.id, cur.name()));
+        }
+        if do_share {
+            set_session_mode(&hub, cur, SessionMode::Auto);
+        }
+        if do_private {
+            set_session_mode(&hub, cur, SessionMode::Private);
+        }
+        if do_copy_code {
+            self.copy_join_code(ctx, cur);
+        }
+        if do_split {
+            self.toggle_split();
+        }
+        if do_unsplit {
+            self.other = None;
+            self.active_second = false;
+        }
+        if do_switch_orientation {
+            self.split_vertical = !self.split_vertical;
+        }
+        if do_reconnect {
+            hub.reconnect(cur.id);
+        }
+        if do_close {
+            hub.remove(cur.id);
+            if self.selected == Some(cur.id) {
+                self.selected = None;
+            }
+        }
+    }
+
+    fn host_dialogs(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.host_dialog.take() else { return };
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        match &mut dlg {
+            HostDialog::Add { name, args, group } => {
+                egui::Window::new("Add host")
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .frame(window_frame())
+                    .show(ctx, |ui| {
+                        ui.label(small("Name", ON_VAR));
+                        ui.add(egui::TextEdit::singleline(name).desired_width(280.0));
+                        ui.label(small("ssh arguments (e.g. user@host -p 2222)", ON_VAR));
+                        ui.add(egui::TextEdit::singleline(args).desired_width(280.0));
+                        ui.label(small("Group (optional)", ON_VAR));
+                        ui.add(egui::TextEdit::singleline(group).desired_width(280.0));
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if primary_btn(ui, "Save", false).clicked() {
+                                save = true;
+                            }
+                            if secondary_btn(ui, "Cancel", false).clicked() {
+                                cancel = true;
+                            }
+                        });
+                    });
+            }
+            HostDialog::Rename { name, .. } => {
+                egui::Window::new("Rename host")
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .frame(window_frame())
+                    .show(ctx, |ui| {
+                        ui.label(small("Host name", ON_VAR));
+                        ui.add(egui::TextEdit::singleline(name).desired_width(280.0));
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if primary_btn(ui, "Save", false).clicked() {
+                                save = true;
+                            }
+                            if secondary_btn(ui, "Cancel", false).clicked() {
+                                cancel = true;
+                            }
+                        });
+                    });
+            }
+            HostDialog::Group { idx, group } => {
+                egui::Window::new("Move host to group")
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .frame(window_frame())
+                    .show(ctx, |ui| {
+                        let _ = idx;
+                        ui.label(small("Group name (empty = Ungrouped)", ON_VAR));
+                        ui.add(egui::TextEdit::singleline(group).desired_width(280.0));
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if primary_btn(ui, "Save", false).clicked() {
+                                save = true;
+                            }
+                            if secondary_btn(ui, "Cancel", false).clicked() {
+                                cancel = true;
+                            }
+                        });
+                    });
+            }
+        }
+        if save {
+            open = false;
+            let hub = self.hub.clone();
+            match &dlg {
+                HostDialog::Add { name, args, group } => {
+                    let (name, args, group) = (name.trim().to_string(), args.trim().to_string(), group.trim().to_string());
+                    if !name.is_empty() && !args.is_empty() {
+                        hub.update_settings(|st| {
+                            st.hosts.push(SavedHost { name, args, group, last_used: None });
+                        });
+                    }
+                }
+                HostDialog::Rename { idx, name } => {
+                    let idx = *idx;
+                    let name = name.trim().to_string();
+                    if !name.is_empty() {
+                        hub.update_settings(|st| {
+                            if let Some(h) = st.hosts.get_mut(idx) {
+                                h.name = name;
+                            }
+                        });
+                    }
+                }
+                HostDialog::Group { idx, group } => {
+                    let idx = *idx;
+                    let group = group.trim().to_string();
+                    hub.update_settings(|st| {
+                        if let Some(h) = st.hosts.get_mut(idx) {
+                            h.group = group;
+                        }
+                    });
+                }
+            }
+        }
+        if open && !cancel && !save {
+            self.host_dialog = Some(dlg);
+        }
+    }
+
+    fn palette_window(&mut self, ctx: &egui::Context, sessions: &[Arc<Session>], paused: bool) {
+        if !self.show_palette {
+            return;
+        }
+        let hosts = self.hub.settings.lock().unwrap().hosts.clone();
+        let items = build_palette_items(sessions, &hosts, paused, self.selected);
+        let filtered = filter_palette(&items, &self.palette_query);
+        if self.palette_sel >= filtered.len() {
+            self.palette_sel = filtered.len().saturating_sub(1);
+        }
+        let mut clicked_action: Option<PaletteAction> = None;
+        let screen_w = ctx.input(|i| i.viewport().inner_rect.map(|r| r.width()).unwrap_or(900.0));
+        let w = (screen_w - 80.0).clamp(280.0, 520.0);
+        egui::Window::new("Command palette")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 52.0])
+            .fixed_size(Vec2::new(w, 0.0))
+            .frame(window_frame())
+            .show(ctx, |ui| {
+                ui.set_width(w - 32.0);
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                    icons::paint_icon(ui.painter(), r, Icon::Search, ON_VAR);
+                    let aw = ui.available_width();
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.palette_query)
+                            .frame(Frame::NONE)
+                            .hint_text("Type a command, or an ssh destination like user@host")
+                            .desired_width(aw)
+                            .font(FontId::proportional(14.0)),
+                    );
+                    if self.palette_focus {
+                        resp.request_focus();
+                        self.palette_focus = false;
+                    }
+                    if resp.changed() {
+                        self.palette_sel = 0;
+                    }
+                });
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt("palette_scroll")
+                    .max_height(280.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        if filtered.is_empty() {
+                            ui.label(small("No matching commands. Try ssh user@host or a saved host name.", ON_VAR));
+                        }
+                        for (i, item) in filtered.iter().enumerate() {
+                            let selected = i == self.palette_sel;
+                            let b = egui::Button::new(
+                                RichText::new(format!("{}\n{}", item.title, item.subtitle))
+                                    .size(12.5)
+                                    .color(if selected { ON } else { ON_VAR }),
+                            )
+                            .fill(if selected { HIGH } else { Color32::TRANSPARENT })
+                            .stroke(if selected { Stroke::new(1.0, ACCENT) } else { Stroke::NONE })
+                            .corner_radius(CornerRadius::same(6))
+                            .min_size(Vec2::new(ui.available_width(), 34.0));
+                            if ui.add(b).clicked() {
+                                clicked_action = Some(item.action.clone());
+                            }
+                        }
+                    });
+                ui.separator();
+                ui.label(small(
+                    "Up/Down to choose · Enter to run · Esc to close · Ctrl+Shift+P toggles",
+                    OUTLINE,
+                ));
+            });
+        if let Some(a) = clicked_action {
+            self.show_palette = false;
+            self.palette_focus = false;
+            self.apply_palette_action(ctx, a);
+        }
+    }
+
+    fn connect_wizard(&mut self, ctx: &egui::Context, status: &str) {
+        if !self.show_connect {
+            return;
+        }
+        let mut open = true;
+        let mut regen = false;
+        let hub = self.hub.clone();
+        let scoped_session = if self.conn_scope == 1 { self.current() } else { None };
+        if let Some(sc) = &scoped_session {
+            sc.shared.store(true, Ordering::SeqCst);
+        }
+        let url = match &scoped_session {
+            Some(sc) => format!("{status}/session/{}", sc.id),
+            None => status.to_string(),
+        };
+        let name = match &scoped_session {
+            Some(sc) => format!("termshare-session-{}", sc.id),
+            None => "termshare".to_string(),
+        };
+        let token = hub.token.lock().unwrap().clone();
+        let masked = mask_token(&token);
+        let clients = hub.client_snapshot();
+        let has_cur = self.current().is_some();
+        let cur_label = self
+            .current()
+            .map(|c| format!("Only session {}", c.id))
+            .unwrap_or_else(|| "Only current session".to_string());
+        egui::Window::new("Connect an AI agent")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .min_width(560.0)
+            .max_width(560.0)
+            .frame(
+                Frame::new()
+                    .fill(CONT)
+                    .stroke(Stroke::new(1.0, OUTLINE_VAR))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(16)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(ui.available_width());
+                let screen_h = ctx.input(|i| i.viewport().inner_rect.map(|r| r.height()).unwrap_or(720.0));
+                let list_h = (screen_h - 360.0).clamp(80.0, 300.0);
+                ui.label(small(
+                    "Connect an external AI agent (Claude Code, Codex, OpenCode or any MCP client). The agent can then see and control the sessions you share.",
+                    ON_VAR,
+                ));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(small("Scope", ON_VAR));
+                    ui.selectable_value(&mut self.conn_scope, 0, "All shared sessions");
+                    ui.add_enabled_ui(has_cur, |ui| {
+                        ui.selectable_value(&mut self.conn_scope, 1, cur_label.clone());
+                    });
+                });
+                if scoped_session.is_some() {
                     ui.label(small(
-                        "Connect an external AI agent (Claude Code, Codex, OpenCode or any MCP client). The agent can then see and control the sessions you share.",
+                        "This endpoint controls only that session, so an agent can join mid-way without knowing ids. The session becomes shared while this scope is selected.",
+                        TERTIARY,
+                    ));
+                } else {
+                    ui.label(small(
+                        "Agents see only sessions whose AI mode is shared (Read-only, Type-only or Auto). Set it in the session toolbar or sidebar.",
                         ON_VAR,
                     ));
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(small("Scope", ON_VAR));
-                        ui.selectable_value(&mut self.conn_scope, 0, "All shared sessions");
-                        ui.add_enabled_ui(has_cur, |ui| {
-                            ui.selectable_value(&mut self.conn_scope, 1, cur_label.clone());
-                        });
-                    });
-                    if scoped_session.is_some() {
-                        ui.label(small(
-                            "This endpoint controls only that session, so an agent can join mid-way without knowing ids. The session becomes shared while this scope is selected.",
-                            TERTIARY,
-                        ));
-                    } else {
-                        ui.label(small(
-                            "Agents see only sessions whose AI mode is shared (Read-only, Type-only or Auto). Set it in the session toolbar or sidebar.",
-                            ON_VAR,
-                        ));
+                }
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (tab, label) in [
+                        (ConnTab::Claude, "Claude Code"),
+                        (ConnTab::Codex, "Codex"),
+                        (ConnTab::OpenCode, "OpenCode"),
+                        (ConnTab::Other, "Other"),
+                    ] {
+                        ui.selectable_value(&mut self.conn_tab, tab, label);
                     }
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for (tab, label) in [
-                            (ConnTab::Claude, "Claude Code"),
-                            (ConnTab::Codex, "Codex"),
-                            (ConnTab::OpenCode, "OpenCode"),
-                            (ConnTab::Other, "Other"),
-                        ] {
-                            ui.selectable_value(&mut self.conn_tab, tab, label);
-                        }
-                    });
-                    ui.separator();
-                    egui::ScrollArea::vertical()
-                        .max_height(list_h)
-                        .min_scrolled_height(list_h)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
+                });
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(list_h)
+                    .min_scrolled_height(list_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                         snippet(ui, "url", "Endpoint", &url, &url, &mut self.copied);
                         ui.label(small("Token is masked on screen; Copy puts the real value on your clipboard.", ON_VAR));
                         ui.add_space(4.0);
@@ -1712,72 +2493,493 @@ impl eframe::App for App {
                             }
                         }
                     });
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        if secondary_btn(ui, "Test connection", false).clicked() {
-                            self.conn_test_started = Some(Instant::now());
-                            ctx.request_repaint();
-                        }
-                        if !self.confirm_regen
-                            && secondary_btn(ui, "Regenerate token", false)
-                                .on_hover_text("Rotate the bearer token; connected agents will be refused until reconfigured")
-                                .clicked()
-                        {
-                            self.confirm_regen = true;
-                        }
-                        if secondary_btn(ui, "Close", false).clicked() {
-                            self.show_connect = false;
-                        }
-                    });
-                    if !clients.is_empty() {
-                        let names: Vec<String> = clients
-                            .iter()
-                            .map(|(_, c)| format!("{} ({} call{})", c.name, c.calls, if c.calls == 1 { "" } else { "s" }))
-                            .collect();
-                        ui.label(small(format!("Connected: {}", names.join(", ")), SUCCESS));
-                    } else if let Some(t) = self.conn_test_started {
-                        ui.label(small(
-                            format!(
-                                "Waiting for an agent to connect… Ask it to list termshare sessions (checking {}s)",
-                                t.elapsed().as_secs()
-                            ),
-                            TERTIARY,
-                        ));
-                    } else {
-                        ui.label(small("No agent connected yet. Use Test connection after configuring an agent.", ON_VAR));
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    if secondary_btn(ui, "Test connection", false).clicked() {
+                        self.conn_test_started = Some(Instant::now());
+                        ctx.request_repaint();
                     }
-                    if self.confirm_regen {
-                        ui.add_space(4.0);
-                        card(ui, ERROR, |ui| {
-                            ui.label(small(
-                                "Regenerate the token? Every connected agent will be refused until you paste the new token into its config.",
-                                ERROR,
-                            ));
-                            ui.horizontal(|ui| {
-                                if primary_btn(ui, "Confirm regenerate", false).clicked() {
-                                    regen = true;
-                                }
-                                if secondary_btn(ui, "Cancel", false).clicked() {
-                                    self.confirm_regen = false;
-                                }
-                            });
-                        });
+                    if !self.confirm_regen
+                        && secondary_btn(ui, "Regenerate token", false)
+                            .on_hover_text("Rotate the bearer token; connected agents will be refused until reconfigured")
+                            .clicked()
+                    {
+                        self.confirm_regen = true;
+                    }
+                    if secondary_btn(ui, "Close", false).clicked() {
+                        self.show_connect = false;
                     }
                 });
-            if regen {
-                hub.rotate_token();
-                self.confirm_regen = false;
-                self.conn_test_started = None;
-                self.toast("Token regenerated — connected agents must reconnect with the new token");
-            }
-            if !open {
-                self.show_connect = false;
+                if !clients.is_empty() {
+                    let names: Vec<String> = clients
+                        .iter()
+                        .map(|(_, c)| format!("{} ({} call{})", c.name, c.calls, if c.calls == 1 { "" } else { "s" }))
+                        .collect();
+                    ui.label(small(format!("Connected: {}", names.join(", ")), SUCCESS));
+                } else if let Some(t) = self.conn_test_started {
+                    ui.label(small(
+                        format!(
+                            "Waiting for an agent to connect… Ask it to list termshare sessions (checking {}s)",
+                            t.elapsed().as_secs()
+                        ),
+                        TERTIARY,
+                    ));
+                } else {
+                    ui.label(small("No agent connected yet. Use Test connection after configuring an agent.", ON_VAR));
+                }
+                if self.confirm_regen {
+                    ui.add_space(4.0);
+                    card(ui, ERROR, |ui| {
+                        ui.label(small(
+                            "Regenerate the token? Every connected agent will be refused until you paste the new token into its config.",
+                            ERROR,
+                        ));
+                        ui.horizontal(|ui| {
+                            if primary_btn(ui, "Confirm regenerate", false).clicked() {
+                                regen = true;
+                            }
+                            if secondary_btn(ui, "Cancel", false).clicked() {
+                                self.confirm_regen = false;
+                            }
+                        });
+                    });
+                }
+            });
+        if regen {
+            hub.rotate_token();
+            self.confirm_regen = false;
+            self.conn_test_started = None;
+            self.toast("Token regenerated — connected agents must reconnect with the new token");
+        }
+        if !open {
+            self.show_connect = false;
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        // A click anywhere drops approval keyboard focus; clicking a card's header
+        // below re-arms it for that card only.
+        if ctx.input(|i| i.pointer.any_click()) {
+            self.approval_focus = None;
+        }
+
+        // window state: focus tracking (for toasts), tray hide-on-close, "show" requests
+        self.hub.window_focused.store(ctx.input(|i| i.focused), Ordering::SeqCst);
+        if ctx.input(|i| i.viewport().close_requested())
+            && self._tray.is_some()
+            && self.hub.settings.lock().unwrap().close_to_tray
+            && !self.hub.quit_requested.load(Ordering::SeqCst)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+        if self.hub.show_requested.swap(false, Ordering::SeqCst) {
+            crate::tray::show_window(&ctx, &self.hub);
+        }
+        if let Some(r) = &mut self.replay {
+            r.tick();
+            if r.playing {
+                ctx.request_repaint_after(Duration::from_millis(33));
             }
         }
 
+        let sessions = self.hub.sessions();
+        if self.current().is_none() {
+            self.selected = sessions.iter().find(|s| Some(s.id) != self.other).or(sessions.first()).map(|s| s.id);
+        }
+        if self.other.is_some_and(|o| self.hub.get(o).is_none() || Some(o) == self.selected) {
+            self.other = None;
+            self.active_second = false;
+        }
+        let status = self.hub.mcp_status.lock().unwrap().clone();
+        let listening = status.starts_with("http");
+        let port = status.rsplit(':').next().and_then(|x| x.strip_suffix("/mcp")).unwrap_or("?").to_string();
+        let activity: Vec<LogEntry> = self.hub.activity.lock().unwrap().clone();
+        let pending_all: Vec<(u32, Option<u32>, String, String, Class)> = self
+            .hub
+            .pending
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| (p.id, p.session, p.agent.clone(), p.what.clone(), p.class.clone()))
+            .collect();
+        if self.approval_focus.is_some_and(|fid| !pending_all.iter().any(|(id, ..)| *id == fid)) {
+            self.approval_focus = None;
+        }
+        let paused = self.hub.paused.load(Ordering::SeqCst);
+        let require_approval = self.hub.require_approval.load(Ordering::SeqCst);
+
+        // --- command palette shortcut + modal keyboard handling (before terminal input) ---
+        let palette_shortcut = ctx.input_mut(|i| i.consume_key(palette_shortcut_mods(), Key::P));
+        let palette_was_open = self.show_palette;
+        if palette_shortcut {
+            if self.show_palette {
+                self.show_palette = false;
+                self.palette_focus = false;
+            } else {
+                self.open_palette();
+            }
+            // Never let the shortcut leak as typed text into the terminal or the query box.
+            ctx.input_mut(|i| {
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Text(t) if t.eq_ignore_ascii_case("p")))
+            });
+        }
+        let palette_modal = palette_shortcut || palette_was_open;
+        let mut palette_key_action: Option<PaletteAction> = None;
+        if self.show_palette {
+            let hosts = self.hub.settings.lock().unwrap().hosts.clone();
+            let items = build_palette_items(&sessions, &hosts, paused, self.selected);
+            let filtered = filter_palette(&items, &self.palette_query);
+            if self.palette_sel >= filtered.len() {
+                self.palette_sel = filtered.len().saturating_sub(1);
+            }
+            if !filtered.is_empty() {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)) {
+                    self.palette_sel = (self.palette_sel + 1) % filtered.len();
+                }
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)) {
+                    self.palette_sel = (self.palette_sel + filtered.len() - 1) % filtered.len();
+                }
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+                    palette_key_action = Some(filtered[self.palette_sel].action.clone());
+                }
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+                self.show_palette = false;
+                self.palette_focus = false;
+            }
+        }
+        if let Some(a) = palette_key_action {
+            self.show_palette = false;
+            self.palette_focus = false;
+            self.apply_palette_action(&ctx, a);
+        }
+        let allow_approval_keys = !palette_modal && !self.show_palette && !self.show_connect && !self.show_settings;
+
+        // --- banners: crash notice, transient toast ---
+        if self.crashed {
+            egui::Panel::top("crash")
+                .frame(Frame::new().fill(Color32::from_rgb(0x4A, 0x1F, 0x1B)).inner_margin(Margin::symmetric(16, 6)))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(small("termshare closed unexpectedly last time. A crash report was saved.", ERROR));
+                        if ui.small_button("Show log").clicked() {
+                            reveal(&crate::settings::crash_log_path());
+                        }
+                        if ui.small_button("Dismiss").clicked() {
+                            self.crashed = false;
+                        }
+                    });
+                });
+        }
+        if self.notice.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(6)) {
+            self.notice = None;
+        }
+        if let Some((msg, _)) = &self.notice {
+            egui::Panel::bottom("toast")
+                .frame(Frame::new().fill(HIGHEST).inner_margin(Margin::symmetric(16, 6)))
+                .show(ui, |ui| {
+                    ui.label(small(msg.clone(), ON));
+                });
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+
+        // --- top bar, footer, sidebars ---
+        self.top_bar(ui);
+        self.footer(ui, self.current().as_ref(), paused, require_approval);
+        self.show_hosts_sidebar(ui);
+        let panel_data = RightPanelData {
+            listening,
+            port: &port,
+            pending_all: &pending_all,
+            paused,
+            activity: &activity,
+            allow_approval_keys,
+        };
+        self.show_right_panel(ui, &ctx, &panel_data);
+
+        // --- session tabs + active-session toolbar (main column) ---
+        egui::Panel::top("tabs")
+            .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(10, 5)))
+            .show(ui, |ui| {
+                let mut close = None;
+                let mut pick = None;
+                let mut commit_rename: Option<(u32, String)> = None;
+                let mut new_local = false;
+                egui::ScrollArea::horizontal()
+                    .id_salt("tabs_scroll")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for s in &sessions {
+                                let alive = s.alive.load(Ordering::SeqCst);
+                                let selected = self.selected == Some(s.id);
+                                let in_other = self.other == Some(s.id);
+                                let mode = s.mode();
+                                let pending_here = pending_all.iter().filter(|(_, sess, _, _, _)| *sess == Some(s.id)).count();
+                                let run = s.running();
+                                let dot_col = if let Some(r) = &run {
+                                    agent_color(&r.agent)
+                                } else if alive {
+                                    SUCCESS
+                                } else {
+                                    OUTLINE
+                                };
+                                let (fill, stroke, text_col) = if selected {
+                                    (HIGH, OUTLINE_VAR, ON)
+                                } else if in_other {
+                                    (LOW, OUTLINE_VAR, ON)
+                                } else {
+                                    (Color32::TRANSPARENT, Color32::TRANSPARENT, ON_VAR)
+                                };
+                                Frame::new()
+                                    .fill(fill)
+                                    .stroke(Stroke::new(1.0, stroke))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(7, 3))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            dot(ui, dot_col);
+                                            let renaming_this = self.renaming.as_ref().is_some_and(|(id, _)| *id == s.id);
+                                            if renaming_this {
+                                                let buf = &mut self.renaming.as_mut().unwrap().1;
+                                                let r = ui.add(
+                                                    egui::TextEdit::singleline(buf)
+                                                        .font(egui::TextStyle::Monospace)
+                                                        .desired_width(120.0),
+                                                );
+                                                r.request_focus();
+                                                let esc = ui.input(|i| i.key_pressed(Key::Escape));
+                                                if r.lost_focus() && !esc {
+                                                    commit_rename = Some((s.id, buf.clone()));
+                                                } else if esc {
+                                                    commit_rename = Some((s.id, String::new()));
+                                                }
+                                            } else {
+                                                let lbl = ui
+                                                    .add(
+                                                        egui::Label::new(
+                                                            mono(format!("{} {}", s.id, shorten(&s.name(), 18))).color(text_col),
+                                                        )
+                                                        .sense(Sense::click()),
+                                                    )
+                                                    .on_hover_text(format!("{}\nDouble-click to rename", s.name()));
+                                                if lbl.double_clicked() {
+                                                    self.renaming = Some((s.id, s.name()));
+                                                } else if lbl.clicked() {
+                                                    pick = Some(s.id);
+                                                }
+                                            }
+                                            let mode_col = if mode == SessionMode::Private { OUTLINE } else { PRIMARY };
+                                            Frame::new()
+                                                .fill(LOWEST)
+                                                .corner_radius(CornerRadius::same(4))
+                                                .inner_margin(Margin::symmetric(4, 1))
+                                                .show(ui, |ui| {
+                                                    ui.label(small(mode.label(), mode_col)).on_hover_text(mode_description(mode));
+                                                });
+                                            if pending_here > 0 {
+                                                pill(ui, ERROR, &format!("{pending_here}!"), ERROR)
+                                                    .on_hover_text(format!("{pending_here} approval(s) waiting for this session"));
+                                            }
+                                            if icons::icon_button(ui, Icon::Close, 11, "Close session", false).clicked() {
+                                                close = Some(s.id);
+                                            }
+                                        });
+                                    });
+                            }
+                            if icons::icon_button(ui, Icon::Plus, 15, "New local shell", false).clicked() {
+                                new_local = true;
+                            }
+                        });
+                    });
+                if let Some(id) = pick {
+                    self.select(id);
+                }
+                if let Some((id, name)) = commit_rename {
+                    if !name.trim().is_empty() {
+                        self.hub.rename(id, &name);
+                    }
+                    self.renaming = None;
+                }
+                if let Some(id) = close {
+                    self.hub.remove(id);
+                    if self.selected == Some(id) {
+                        self.selected = None;
+                    }
+                }
+                if new_local {
+                    self.spawn_local();
+                }
+                if let Some(cur) = self.current() {
+                    ui.add_space(2.0);
+                    self.session_toolbar(ui, &cur, &ctx);
+                }
+            });
+
+        // --- terminal or empty state ---
+        let cur = self.current();
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(LOWEST).inner_margin(Margin::same(8)))
+            .show(ui, |ui| {
+                let Some(s) = cur else {
+                    let mut quick_connect: Option<String> = None;
+                    let mut start_local = false;
+                    let mut open_agent = false;
+                    let mut open_recent: Option<String> = None;
+                    let screen_w = ctx.input(|i| i.viewport().inner_rect.map(|r| r.width()).unwrap_or(900.0));
+                    let avail_w = ui.available_width();
+                    let card_w = (avail_w - 24.0).clamp(180.0, 440.0).min((avail_w - 8.0).max(120.0));
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(6.0);
+                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
+                        icons::paint_icon(ui.painter(), ir, Icon::Terminal, PRIMARY);
+                        ui.label(RichText::new("No session open").strong().size(18.0));
+                        ui.label(small("Connect to a host, start a local shell, or hand an AI agent your shared sessions.", ON_VAR));
+                        ui.add_space(6.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(card_w, 0.0),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                card(ui, OUTLINE_VAR, |ui| {
+                                    ui.label(RichText::new("Quick connect").strong().size(13.0));
+                                    let mut enter = false;
+                                    Frame::new()
+                                        .fill(LOWEST)
+                                        .stroke(Stroke::new(1.0, OUTLINE_VAR))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(Margin::symmetric(10, 6))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(mono("ssh").color(PRIMARY));
+                                                let w = ui.available_width();
+                                                let r = ui.add(
+                                                    egui::TextEdit::singleline(&mut self.empty_ssh_input)
+                                                        .frame(Frame::NONE)
+                                                        .font(egui::TextStyle::Monospace)
+                                                        .hint_text("user@host (extra ssh args allowed)")
+                                                        .desired_width(w),
+                                                );
+                                                enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                                            });
+                                        });
+                                    ui.horizontal_wrapped(|ui| {
+                                        if primary_btn(ui, "Connect", false).clicked() {
+                                            quick_connect = Some(self.empty_ssh_input.trim().to_string());
+                                        }
+                                        if secondary_btn(ui, "Local shell", false).clicked() {
+                                            start_local = true;
+                                        }
+                                        if icons::icon_text_button(ui, Icon::Plug, "Connect an agent", false, false).clicked() {
+                                            open_agent = true;
+                                        }
+                                    });
+                                    if enter && !self.empty_ssh_input.trim().is_empty() {
+                                        quick_connect = Some(self.empty_ssh_input.trim().to_string());
+                                    }
+                                });
+                            },
+                        );
+                        ui.add_space(4.0);
+                        let recent = self.hub.settings.lock().unwrap().recent_hosts.clone();
+                        if !recent.is_empty() {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(card_w, 0.0),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    ui.label(small("Recent hosts", ON_VAR));
+                                    ui.horizontal_wrapped(|ui| {
+                                        for h in recent.iter().take(5) {
+                                            if secondary_btn(ui, &shorten(h, 24), false)
+                                                .on_hover_text(format!("ssh {h}"))
+                                                .clicked()
+                                            {
+                                                open_recent = Some(h.clone());
+                                            }
+                                        }
+                                    });
+                                },
+                            );
+                        }
+                        ui.add_space(4.0);
+                        ui.label(small(
+                            format!("Press Ctrl+Shift+P for commands · window {:.0}px wide", screen_w),
+                            OUTLINE,
+                        ));
+                    });
+                    if let Some(args) = quick_connect.or(open_recent)
+                        && !args.is_empty()
+                    {
+                        self.connect_ssh(&args);
+                    }
+                    if start_local {
+                        self.spawn_local();
+                    }
+                    if open_agent {
+                        self.show_connect = true;
+                        self.confirm_regen = false;
+                        self.conn_test_started = None;
+                    }
+                    return;
+                };
+                let other = self.other.and_then(|o| self.hub.get(o));
+                let block_input = palette_modal || self.show_palette || self.show_connect || self.show_settings;
+                match other {
+                    None => {
+                        self.terminal(ui, &ctx, &s, true, block_input);
+                    }
+                    Some(o) => {
+                        let full = ui.available_rect_before_wrap();
+                        let gap = 14.0;
+                        let (ra, rb) = if self.split_vertical {
+                            let w = (full.width() - gap) / 2.0;
+                            (
+                                Rect::from_min_size(full.min, Vec2::new(w, full.height())),
+                                Rect::from_min_size(Pos2::new(full.min.x + w + gap, full.min.y), Vec2::new(w, full.height())),
+                            )
+                        } else {
+                            let h = (full.height() - gap) / 2.0;
+                            (
+                                Rect::from_min_size(full.min, Vec2::new(full.width(), h)),
+                                Rect::from_min_size(Pos2::new(full.min.x, full.min.y + h + gap), Vec2::new(full.width(), h)),
+                            )
+                        };
+                        let (first, second) = if self.active_second { (o.clone(), s.clone()) } else { (s.clone(), o.clone()) };
+                        let mut ua = ui.new_child(egui::UiBuilder::new().max_rect(ra));
+                        let click_a = self.terminal(&mut ua, &ctx, &first, !self.active_second, block_input);
+                        let mut ub = ui.new_child(egui::UiBuilder::new().max_rect(rb));
+                        let click_b = self.terminal(&mut ub, &ctx, &second, self.active_second, block_input);
+                        let active_rect = if self.active_second { rb } else { ra };
+                        ui.painter().rect_stroke(
+                            active_rect.expand(3.0),
+                            4.0,
+                            Stroke::new(1.0, ACCENT.linear_multiply(0.6)),
+                            egui::StrokeKind::Outside,
+                        );
+                        if (click_a && self.active_second) || (click_b && !self.active_second) {
+                            std::mem::swap(&mut self.selected, &mut self.other);
+                            self.active_second = !self.active_second;
+                            self.sel = None;
+                        }
+                        ui.allocate_rect(full, Sense::hover());
+                    }
+                }
+            });
+
+        // --- windows: connect wizard, settings, replay, host dialogs, palette ---
+        self.connect_wizard(&ctx, &status);
         self.settings_window(&ctx);
         self.replay_window(&ctx);
+        self.host_dialogs(&ctx);
+        self.palette_window(&ctx, &sessions, paused);
+
         let need_tick = self.show_connect
+            || self.show_palette
             || !self.hub.clients.lock().unwrap().is_empty()
             || self
                 .hub
@@ -1841,7 +3043,7 @@ impl App {
                         self.hub.set_manual_enter(manual);
                     }
                 });
-                ui.label(small("Each open session has its own mode (Private / Read-only / Type-only / Auto) in its toolbar.", ON_VAR));
+                ui.label(small("Each open session has its own mode (Private / Read-only / Type-only / Auto) in its toolbar and the Agents panel.", ON_VAR));
                 let mut req = self.hub.require_approval.load(Ordering::SeqCst);
                 if ui.checkbox(&mut req, "Require my approval for AI actions").changed() {
                     self.hub.set_require_approval(req);
@@ -1978,7 +3180,7 @@ impl App {
     }
 
     /// Returns true when the pane was clicked (so the caller can give it focus).
-    fn terminal(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, s: &Arc<Session>, active: bool) -> bool {
+    fn terminal(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, s: &Arc<Session>, active: bool, block_input: bool) -> bool {
         let (cw, ch) = ctx.fonts_mut(|f| (f.glyph_width(&self.font, 'M'), f.row_height(&self.font)));
         let avail = ui.available_size();
         let cols = ((avail.x / cw).floor() as u16).max(2);
@@ -1991,7 +3193,7 @@ impl App {
             resp.request_focus();
             self.approval_focus = None;
         }
-        if active && !ctx.egui_wants_keyboard_input() {
+        if active && !block_input && !ctx.egui_wants_keyboard_input() {
             resp.request_focus();
         }
         ctx.memory_mut(|m| {
@@ -2034,7 +3236,7 @@ impl App {
         let mut copy_now = false;
 
         // ---- input ----
-        if resp.has_focus() {
+        if resp.has_focus() && !block_input {
             let app_cursor = s.parser.lock().unwrap().screen().application_cursor();
             let events = ui.input(|i| i.events.clone());
             for ev in events {
@@ -2317,5 +3519,37 @@ mod tests {
         let t = agent_instructions("http://127.0.0.1:47821/mcp/session/7", "T", Some(7));
         assert!(t.contains("bound to terminal session 7"));
         assert!(t.contains("\"session\":7"));
+    }
+
+    #[test]
+    fn palette_shortcut_is_ctrl_shift_p_not_a_plain_ctrl_letter() {
+        let m = palette_shortcut_mods();
+        assert!(m.ctrl && m.shift && !m.alt && !m.command && !m.mac_cmd);
+    }
+
+    #[test]
+    fn palette_filters_commands_hosts_sessions_and_ssh_targets() {
+        let hosts = vec![
+            SavedHost { name: "web".into(), args: "u@web".into(), group: "prod".into(), last_used: None },
+            SavedHost { name: "nas".into(), args: "u@nas.lan".into(), group: "home".into(), last_used: None },
+        ];
+        let items = build_palette_items(&[], &hosts, false, None);
+        let hit = filter_palette(&items, "pause");
+        assert!(hit.iter().any(|i| i.action == PaletteAction::TogglePause));
+        assert!(!hit.iter().any(|i| matches!(i.action, PaletteAction::OpenHost { .. })));
+        let host = filter_palette(&items, "prod web");
+        assert_eq!(host.len(), 1);
+        assert_eq!(host[0].action, PaletteAction::OpenHost { idx: 0, args: "u@web".into() });
+        let resume = filter_palette(&build_palette_items(&[], &hosts, true, None), "resume");
+        assert!(resume.iter().any(|i| i.action == PaletteAction::TogglePause && i.title == "Resume AI access"));
+
+        assert_eq!(palette_connect_target("ssh alice@box -p 2222").as_deref(), Some("alice@box -p 2222"));
+        assert_eq!(palette_connect_target("alice@box").as_deref(), Some("alice@box"));
+        assert_eq!(palette_connect_target("box.example.com").as_deref(), Some("box.example.com"));
+        assert!(palette_connect_target("pause").is_none());
+        assert!(palette_connect_target("/local/path").is_none());
+        let ssh = filter_palette(&items, "ssh bob@example.com");
+        assert_eq!(ssh[0].action, PaletteAction::ConnectArgs("bob@example.com".into()));
+        assert_eq!(ssh[0].title, "Connect bob@example.com");
     }
 }

@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod hub;
+mod icons;
 mod mcp;
 mod notify;
 mod safety;

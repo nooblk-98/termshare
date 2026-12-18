@@ -13,6 +13,12 @@ pub struct SavedHost {
     pub name: String,
     /// Arguments passed to ssh, e.g. "user@host -p 2222".
     pub args: String,
+    /// Optional host group shown in the left sidebar (empty = Ungrouped).
+    #[serde(default)]
+    pub group: String,
+    /// Last time this host was opened, as a local RFC 3339 timestamp.
+    #[serde(default)]
+    pub last_used: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -39,6 +45,12 @@ pub struct Settings {
     pub notifications: bool,
     pub hosts: Vec<SavedHost>,
     pub last_sessions: Vec<SavedSession>,
+    /// Width of the right-hand Agents/Approvals/Activity panel.
+    pub panel_width: f32,
+    pub panel_collapsed: bool,
+    pub hosts_collapsed: bool,
+    /// Recently typed host arguments (newest first) for the empty state.
+    pub recent_hosts: Vec<String>,
 }
 
 impl Default for Settings {
@@ -56,6 +68,10 @@ impl Default for Settings {
             notifications: true,
             hosts: vec![],
             last_sessions: vec![],
+            panel_width: 340.0,
+            panel_collapsed: false,
+            hosts_collapsed: false,
+            recent_hosts: vec![],
         }
     }
 }
@@ -85,6 +101,10 @@ impl Settings {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
         s.font_size = s.font_size.clamp(9.0, 32.0);
+        if !s.panel_width.is_finite() {
+            s.panel_width = 340.0;
+        }
+        s.panel_width = s.panel_width.clamp(280.0, 560.0);
         s
     }
 
@@ -112,8 +132,50 @@ pub fn parse_ssh_config(text: &str) -> Vec<SavedHost> {
             if pat.contains(['*', '?', '!']) || out.iter().any(|h| h.name == pat) {
                 continue;
             }
-            out.push(SavedHost { name: pat.to_string(), args: pat.to_string() });
+            out.push(SavedHost { name: pat.to_string(), args: pat.to_string(), group: String::new(), last_used: None });
         }
+    }
+    out
+}
+
+/// Case-insensitive token search across host name, ssh args and group.
+pub fn host_matches(h: &SavedHost, query: &str) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    let hay = format!("{} {} {}", h.name, h.args, h.group).to_ascii_lowercase();
+    q.split_whitespace().all(|tok| hay.contains(tok))
+}
+
+/// Filter saved hosts and group them for the left sidebar. Groups are sorted
+/// by name with "Ungrouped" last; within a group, most recently used first.
+pub fn grouped_hosts(hosts: &[SavedHost], query: &str) -> Vec<(String, Vec<usize>)> {
+    let mut groups: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
+    for (i, h) in hosts.iter().enumerate() {
+        if !host_matches(h, query) {
+            continue;
+        }
+        let g = h.group.trim();
+        let key = if g.is_empty() { "Ungrouped".to_string() } else { g.to_string() };
+        groups.entry(key).or_default().push(i);
+    }
+    let ungrouped = groups.remove("Ungrouped");
+    let mut out: Vec<(String, Vec<usize>)> = groups.into_iter().collect();
+    for (_, idxs) in out.iter_mut() {
+        idxs.sort_by(|&a, &b| {
+            let ua = hosts[a].last_used.as_deref().unwrap_or("");
+            let ub = hosts[b].last_used.as_deref().unwrap_or("");
+            ub.cmp(ua).then_with(|| hosts[a].name.to_lowercase().cmp(&hosts[b].name.to_lowercase()))
+        });
+    }
+    if let Some(mut idxs) = ungrouped {
+        idxs.sort_by(|&a, &b| {
+            let ua = hosts[a].last_used.as_deref().unwrap_or("");
+            let ub = hosts[b].last_used.as_deref().unwrap_or("");
+            ub.cmp(ua).then_with(|| hosts[a].name.to_lowercase().cmp(&hosts[b].name.to_lowercase()))
+        });
+        out.push(("Ungrouped".to_string(), idxs));
     }
     out
 }
@@ -218,6 +280,55 @@ mod tests {
         assert_eq!(s.port, DEFAULT_PORT);
         assert!(s.require_approval);
         assert_eq!(s.hosts.len(), 1);
+    }
+
+    #[test]
+    fn old_settings_and_hosts_load_with_new_defaults() {
+        let old = r#"{"font_size": 16.0, "hosts":[{"name":"web","args":"u@web"}]}"#;
+        let s: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(s.panel_width, 340.0);
+        assert!(!s.panel_collapsed && !s.hosts_collapsed);
+        assert!(s.recent_hosts.is_empty());
+        assert_eq!(s.hosts[0].group, "");
+        assert_eq!(s.hosts[0].last_used, None);
+
+        let new = r#"{"panel_width":420.0,"panel_collapsed":true,"hosts_collapsed":true,
+            "recent_hosts":["u@a"],"hosts":[{"name":"a","args":"u@a","group":"prod","last_used":"2026-01-01T00:00:00+00:00"}]}"#;
+        let s: Settings = serde_json::from_str(new).unwrap();
+        assert_eq!(s.panel_width, 420.0);
+        assert!(s.panel_collapsed && s.hosts_collapsed);
+        assert_eq!(s.recent_hosts, ["u@a"]);
+        assert_eq!(s.hosts[0].group, "prod");
+        assert!(s.hosts[0].last_used.is_some());
+    }
+
+    #[test]
+    fn host_search_and_grouping_use_name_args_group_and_last_used() {
+        let mk = |name: &str, args: &str, group: &str, used: Option<&str>| SavedHost {
+            name: name.into(),
+            args: args.into(),
+            group: group.into(),
+            last_used: used.map(str::to_string),
+        };
+        let hosts = vec![
+            mk("web", "u@web1", "prod", Some("2026-01-02T00:00:00Z")),
+            mk("db", "u@db1", "prod", Some("2026-01-03T00:00:00Z")),
+            mk("nas", "u@nas", "", None),
+            mk("dev", "u@dev.example.com -p 2222", "dev", None),
+        ];
+        assert_eq!(grouped_hosts(&hosts, "").len(), 3);
+        let groups = grouped_hosts(&hosts, "");
+        let names: Vec<&str> = groups.iter().map(|(g, _)| g.as_str()).collect();
+        assert_eq!(names, ["dev", "prod", "Ungrouped"]);
+        let prod = &groups.iter().find(|(g, _)| g == "prod").unwrap().1;
+        assert_eq!(prod, &[1, 0], "most recently used first");
+        let only_dev = grouped_hosts(&hosts, "DEV");
+        assert_eq!(only_dev.len(), 1);
+        assert_eq!(only_dev[0].1, vec![3]);
+        let search_args = grouped_hosts(&hosts, "example.com 2222");
+        assert_eq!(search_args.len(), 1);
+        assert_eq!(search_args[0].1, vec![3]);
+        assert!(grouped_hosts(&hosts, "missing").is_empty());
     }
 
     #[test]
