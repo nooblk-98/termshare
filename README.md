@@ -18,6 +18,9 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
   The right panel can be collapsed to a slim rail; the Approvals tab shows a pending badge even while collapsed, and a one-click
   jump appears on the other tabs when approvals are waiting. Saved hosts keep an optional `group` and `last_used` field
   (`#[serde(default)]`), so older `settings.json` files still load.
+  When the window is narrower than 1000px the hosts sidebar auto-collapses (re-open it from the top bar or rail; your saved
+  preference is not overwritten), and the right panel width is capped to `window_width - 220 - 260` so a narrow window keeps
+  usable terminal columns.
 - **Hosts sidebar.** Host rows show a green dot when a matching session is open and grey otherwise. Right-click a host for
   **Open in new session**, **Rename…**, **Group…**, or **Forget**; click it to open a new session. Saved hosts can be added and
   imported from `~/.ssh/config`.
@@ -54,7 +57,19 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
   and logs it). Shared sessions get a coloured border and gutter marks in each agent's colour, plus an "AI is typing…" indicator.
 - **Activity** can be filtered by agent, session and status; long entries collapse; export JSONL or a Markdown runbook
   (timeline of who ran what and the exit status).
-- Select text with the mouse; copy with Ctrl+C (when text is selected, otherwise Ctrl-C goes to the shell) or Ctrl+Shift+C.
+- **Select text** with the mouse; copy with Ctrl+C (when text is selected, otherwise Ctrl-C goes to the shell) or Ctrl+Shift+C.
+  Selection and copy semantics are unchanged; pasting from the clipboard is available from the terminal right-click menu or Ctrl+V.
+- **Scrollback search (`Ctrl+Shift+F`).** Opens a search bar with match count, highlighted matches (current match outlined),
+  and previous/next navigation (Enter / Shift+Enter or the arrow buttons). Esc closes it. The shortcut is consumed so it never
+  reaches the terminal; plain `Ctrl`+letter keys (for example plain Ctrl+F) still go to the shell.
+- **Terminal right-click menu:** Copy (selected text), Paste, Search…, and Clear scrollback (keeps the visible screen).
+- **Links and paste safety:** Ctrl+click a `http://` or `https://` URL in the terminal to open it in the default browser
+  (logged as "opened link …" in Activity). Pasting text that contains newlines asks for confirmation with a preview;
+  single-line paste is immediate.
+- **Terminal appearance (Settings → Terminal):** five colour theme presets — Material Dark (default/current), Solarized Dark,
+  Dracula, Gruvbox Dark and Paper Light — switch live and persist as `theme`; font choice (Cascadia Mono, Consolas,
+  JetBrains Mono, DejaVu Sans Mono, or System monospace) persists as `font_family` and falls back through its candidate list
+  to the system monospace font if the selected font is not installed.
 
 ## MCP tools
 `list_sessions`, `connect`, `run_command`, `send_input`, `read_screen`, `read_output`, `wait_for`, `close_session`

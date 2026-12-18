@@ -36,6 +36,151 @@ const ERROR: Color32 = Color32::from_rgb(0xFF, 0xB4, 0xAB);
 const DEF_FG: Color32 = ON;
 const DEF_BG: Color32 = LOWEST;
 
+// ---------- terminal colour themes + font presets (PR 3) ----------
+
+#[derive(Clone, Copy)]
+struct TerminalTheme {
+    id: &'static str,
+    name: &'static str,
+    fg: Color32,
+    bg: Color32,
+    cursor: Color32,
+    selection_bg: Color32,
+    selection_fg: Color32,
+    search_bg: Color32,
+    search_current_bg: Color32,
+    palette: [Color32; 16],
+}
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+static THEMES: [TerminalTheme; 5] = [
+    TerminalTheme {
+        id: "material-dark",
+        name: "Material Dark (default)",
+        fg: DEF_FG,
+        bg: DEF_BG,
+        cursor: rgb(220, 220, 220),
+        selection_bg: rgb(52, 92, 160),
+        selection_fg: Color32::WHITE,
+        search_bg: rgb(74, 72, 32),
+        search_current_bg: rgb(148, 106, 26),
+        palette: [
+            rgb(0, 0, 0), rgb(205, 49, 49), rgb(13, 188, 121), rgb(229, 229, 16),
+            rgb(36, 114, 200), rgb(188, 63, 188), rgb(17, 168, 205), rgb(229, 229, 229),
+            rgb(102, 102, 102), rgb(241, 76, 76), rgb(35, 209, 139), rgb(245, 245, 67),
+            rgb(59, 142, 234), rgb(214, 112, 214), rgb(41, 184, 219), rgb(255, 255, 255),
+        ],
+    },
+    TerminalTheme {
+        id: "solarized-dark",
+        name: "Solarized Dark",
+        fg: rgb(0x83, 0x94, 0x96),
+        bg: rgb(0x00, 0x2B, 0x36),
+        cursor: rgb(0x93, 0xA1, 0xA1),
+        selection_bg: rgb(0x07, 0x36, 0x42),
+        selection_fg: rgb(0xEE, 0xE8, 0xD5),
+        search_bg: rgb(0x17, 0x45, 0x4C),
+        search_current_bg: rgb(0x6B, 0x4E, 0x00),
+        palette: [
+            rgb(0x07, 0x36, 0x42), rgb(0xDC, 0x32, 0x2F), rgb(0x85, 0x99, 0x00), rgb(0xB5, 0x89, 0x00),
+            rgb(0x26, 0x8B, 0xD2), rgb(0xD3, 0x36, 0x82), rgb(0x2A, 0xA1, 0x98), rgb(0xEE, 0xE8, 0xD5),
+            rgb(0x00, 0x2B, 0x36), rgb(0xCB, 0x4B, 0x16), rgb(0x58, 0x6E, 0x75), rgb(0x65, 0x7B, 0x83),
+            rgb(0x83, 0x94, 0x96), rgb(0x6C, 0x71, 0xC4), rgb(0x93, 0xA1, 0xA1), rgb(0xFD, 0xF6, 0xE3),
+        ],
+    },
+    TerminalTheme {
+        id: "dracula",
+        name: "Dracula",
+        fg: rgb(0xF8, 0xF8, 0xF2),
+        bg: rgb(0x28, 0x2A, 0x36),
+        cursor: rgb(0xF8, 0xF8, 0xF2),
+        selection_bg: rgb(0x44, 0x47, 0x5A),
+        selection_fg: rgb(0xF8, 0xF8, 0xF2),
+        search_bg: rgb(0x4A, 0x4C, 0x63),
+        search_current_bg: rgb(0x8F, 0x6A, 0x1E),
+        palette: [
+            rgb(0x21, 0x22, 0x2C), rgb(0xFF, 0x55, 0x55), rgb(0x50, 0xFA, 0x7B), rgb(0xF1, 0xFA, 0x8C),
+            rgb(0xBD, 0x93, 0xF9), rgb(0xFF, 0x79, 0xC6), rgb(0x8B, 0xE9, 0xFD), rgb(0xF8, 0xF8, 0xF2),
+            rgb(0x62, 0x72, 0xA4), rgb(0xFF, 0x6E, 0x6E), rgb(0x69, 0xFF, 0x94), rgb(0xFF, 0xFF, 0xA5),
+            rgb(0xD6, 0xAC, 0xFF), rgb(0xFF, 0x92, 0xDF), rgb(0xA4, 0xFF, 0xFF), rgb(0xFF, 0xFF, 0xFF),
+        ],
+    },
+    TerminalTheme {
+        id: "gruvbox-dark",
+        name: "Gruvbox Dark",
+        fg: rgb(0xEB, 0xDB, 0xB2),
+        bg: rgb(0x28, 0x28, 0x28),
+        cursor: rgb(0xEB, 0xDB, 0xB2),
+        selection_bg: rgb(0x50, 0x49, 0x45),
+        selection_fg: rgb(0xEB, 0xDB, 0xB2),
+        search_bg: rgb(0x45, 0x40, 0x3B),
+        search_current_bg: rgb(0x8F, 0x6A, 0x1E),
+        palette: [
+            rgb(0x28, 0x28, 0x28), rgb(0xCC, 0x24, 0x1D), rgb(0x98, 0x97, 0x1A), rgb(0xD7, 0x99, 0x21),
+            rgb(0x45, 0x85, 0x88), rgb(0xB1, 0x62, 0x86), rgb(0x68, 0x9D, 0x6A), rgb(0xA8, 0x99, 0x84),
+            rgb(0x92, 0x83, 0x74), rgb(0xFB, 0x49, 0x34), rgb(0xB8, 0xBB, 0x26), rgb(0xFA, 0xBD, 0x2F),
+            rgb(0x83, 0xA5, 0x98), rgb(0xD3, 0x86, 0x9B), rgb(0x8E, 0xC0, 0x7C), rgb(0xEB, 0xDB, 0xB2),
+        ],
+    },
+    TerminalTheme {
+        id: "paper-light",
+        name: "Paper Light",
+        fg: rgb(0x2B, 0x2B, 0x2B),
+        bg: rgb(0xF7, 0xF3, 0xE8),
+        cursor: rgb(0x2B, 0x2B, 0x2B),
+        selection_bg: rgb(0xB3, 0xD4, 0xFC),
+        selection_fg: rgb(0x1A, 0x1A, 0x1A),
+        search_bg: rgb(0xFF, 0xE5, 0x8F),
+        search_current_bg: rgb(0xFF, 0xB3, 0x00),
+        palette: [
+            rgb(0x2B, 0x2B, 0x2B), rgb(0xC9, 0x1A, 0x1A), rgb(0x2E, 0x7D, 0x32), rgb(0xA6, 0x7C, 0x00),
+            rgb(0x1E, 0x5A, 0xA8), rgb(0x8E, 0x3A, 0x8E), rgb(0x0F, 0x7C, 0x82), rgb(0xB3, 0xB3, 0xB3),
+            rgb(0x66, 0x66, 0x66), rgb(0xE5, 0x39, 0x35), rgb(0x43, 0xA0, 0x47), rgb(0xC4, 0x90, 0x00),
+            rgb(0x3B, 0x78, 0xD8), rgb(0xAB, 0x47, 0xBC), rgb(0x26, 0xA6, 0xAD), rgb(0xF5, 0xF5, 0xF5),
+        ],
+    },
+];
+
+fn theme_preset(id: &str) -> &'static TerminalTheme {
+    THEMES.iter().find(|t| t.id == id).unwrap_or(&THEMES[0])
+}
+
+#[derive(Clone, Copy)]
+struct FontPreset {
+    id: &'static str,
+    label: &'static str,
+    /// Candidate file names tried in order; the first readable one is used and
+    /// egui's built-in monospace family remains the fallback.
+    candidates: &'static [&'static str],
+}
+
+static FONT_PRESETS: [FontPreset; 5] = [
+    FontPreset { id: "cascadia-mono", label: "Cascadia Mono", candidates: &["CascadiaMono.ttf", "CascadiaCode.ttf", "consola.ttf"] },
+    FontPreset { id: "consolas", label: "Consolas", candidates: &["consola.ttf", "CascadiaMono.ttf", "cour.ttf"] },
+    FontPreset { id: "jetbrains-mono", label: "JetBrains Mono", candidates: &["JetBrainsMono-Regular.ttf", "JetBrainsMonoNL-Regular.ttf", "CascadiaMono.ttf", "consola.ttf"] },
+    FontPreset { id: "dejavu-sans-mono", label: "DejaVu Sans Mono", candidates: &["DejaVuSansMono.ttf", "LiberationMono-Regular.ttf", "NotoSansMono-Regular.ttf"] },
+    FontPreset { id: "system", label: "System monospace", candidates: &[] },
+];
+
+fn font_preset(id: &str) -> FontPreset {
+    *FONT_PRESETS.iter().find(|f| f.id == id).unwrap_or(&FONT_PRESETS[0])
+}
+
+const NARROW_WINDOW_WIDTH: f32 = 1000.0;
+
+/// Maximum right-panel width at a given window width: leaves room for the
+/// 220px hosts sidebar and 260px of terminal, clamped to the user range.
+fn panel_max_width(window_width: f32) -> f32 {
+    (window_width - 220.0 - 260.0).clamp(280.0, 560.0)
+}
+
+fn search_shortcut_mods() -> egui::Modifiers {
+    egui::Modifiers::CTRL | egui::Modifiers::SHIFT
+}
+
 /// Text selection in viewport (row, col) cells; cleared when the view scrolls.
 struct Sel {
     session: u32,
@@ -136,6 +281,144 @@ fn palette_connect_target(query: &str) -> Option<String> {
     looks_host.then(|| q.to_string())
 }
 
+// ---------- terminal search / links / paste helpers (PR 3) ----------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SearchHit {
+    /// Absolute row from the oldest scrollback row (visible rows follow scrollback rows).
+    row: usize,
+    start: u16,
+    end: u16,
+}
+
+#[derive(Clone, Debug)]
+struct PasteConfirm {
+    session: u32,
+    text: String,
+}
+
+fn find_matches_in_text(line: &str, query: &str) -> Vec<(u16, u16)> {
+    if query.is_empty() {
+        return vec![];
+    }
+    let hay: Vec<char> = line.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let needle: Vec<char> = query.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let mut out = Vec::new();
+    if needle.len() > hay.len() {
+        return out;
+    }
+    let mut i = 0usize;
+    while i + needle.len() <= hay.len() {
+        if hay[i..i + needle.len()] == needle[..] {
+            out.push((i as u16, (i + needle.len()) as u16));
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Search every scrollback + visible row of a vt100 parser. Rows are absolute
+/// (0 = oldest scrollback row); columns are character cells on that row.
+fn search_parser(parser: &mut vt100::Parser, query: &str) -> Vec<SearchHit> {
+    if query.is_empty() {
+        return vec![];
+    }
+    let (rows, cols) = {
+        let s = parser.screen();
+        let (r, c) = s.size();
+        (r.get() as usize, c.get())
+    };
+    let sb_len = parser.screen().scrollback_len();
+    let mut hits = Vec::new();
+    for abs in 0..(sb_len + rows) {
+        let sc = sb_len.saturating_sub(abs);
+        parser.screen_mut().set_scrollback(sc);
+        let base = sb_len - parser.screen().scrollback();
+        let r = abs - base;
+        let line = parser.screen().rows(0, cols).nth(r).unwrap_or_default();
+        let line = line.trim_end();
+        for (start, end) in find_matches_in_text(line, query) {
+            hits.push(SearchHit { row: abs, start, end });
+        }
+    }
+    parser.screen_mut().set_scrollback(0);
+    hits
+}
+
+/// Center the viewport on a match row (clamped to the live viewport).
+fn scroll_to_hit(s: &Arc<Session>, hit: &SearchHit) {
+    let p = s.parser.lock().unwrap();
+    let rows = p.screen().size().0.get() as usize;
+    let sb_len = p.screen().scrollback_len();
+    let desired_base = hit.row.saturating_sub(rows / 2);
+    let sc = sb_len.saturating_sub(desired_base).min(sb_len);
+    *s.scroll.lock().unwrap() = sc;
+}
+
+fn find_urls_in_line(line: &str) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let rest = &line[i..];
+        let scheme_len = if rest.starts_with("https://") {
+            Some(8)
+        } else if rest.starts_with("http://") {
+            Some(7)
+        } else {
+            None
+        };
+        if let Some(sl) = scheme_len {
+            let boundary = i == 0
+                || line[..i]
+                    .chars()
+                    .last()
+                    .is_some_and(|c| c.is_whitespace() || "([<{\"'".contains(c));
+            if boundary {
+                let mut end = i + sl;
+                while end < bytes.len() {
+                    let c = line[end..].chars().next().unwrap();
+                    if c.is_whitespace() || c.is_control() || "\"'<>`".contains(c) {
+                        break;
+                    }
+                    end += c.len_utf8();
+                }
+                while end > i + sl {
+                    let c = line[..end].chars().last().unwrap();
+                    if ".,;:!?)]}".contains(c) {
+                        end -= c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if end > i + sl {
+                    let start_col = line[..i].chars().count();
+                    let end_col = line[..end].chars().count();
+                    out.push((start_col, end_col, line[i..end].to_string()));
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        let c = line[i..].chars().next().unwrap();
+        i += c.len_utf8();
+    }
+    out
+}
+
+fn find_url_at(line: &str, col: usize) -> Option<String> {
+    find_urls_in_line(line)
+        .into_iter()
+        .find(|(start, end, _)| col >= *start && col < *end)
+        .map(|(_, _, url)| url)
+}
+
+fn paste_needs_confirm(text: &str) -> bool {
+    text.contains('\n') || text.contains('\r')
+}
+
 pub struct App {
     sel: Option<Sel>,
     hub: Arc<Hub>,
@@ -183,6 +466,21 @@ pub struct App {
     palette_sel: usize,
     palette_focus: bool,
     focus_ssh_input: bool,
+    // ---- terminal quality (PR 3) ----
+    search_open: bool,
+    search_query: String,
+    search_focus: bool,
+    search_current: usize,
+    search_hits: Vec<SearchHit>,
+    search_cache_key: Option<(u32, String, u64, u16, u16)>,
+    search_jump_pending: bool,
+    paste_confirm: Option<PasteConfirm>,
+    paste_requested: Option<Instant>,
+    // ---- narrow-window layout follow-up ----
+    window_width: f32,
+    window_narrow: bool,
+    narrow_hosts_override: bool,
+    hosts_effective_collapsed: bool,
     _tray: Option<crate::tray::Tray>,
 }
 
@@ -262,7 +560,8 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, hub: Arc<Hub>, crashed: bool) -> Self {
         *hub.repaint.lock().unwrap() = Some(cc.egui_ctx.clone());
         cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark)); // dark title bar
-        install_fonts(&cc.egui_ctx);
+        let font_family = hub.settings.lock().unwrap().font_family.clone();
+        install_fonts(&cc.egui_ctx, &font_family);
         apply_style(&cc.egui_ctx);
         let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("valid icon");
         let logo = cc.egui_ctx.load_texture(
@@ -308,6 +607,19 @@ impl App {
             palette_sel: 0,
             palette_focus: false,
             focus_ssh_input: false,
+            search_open: false,
+            search_query: String::new(),
+            search_focus: false,
+            search_current: 0,
+            search_hits: vec![],
+            search_cache_key: None,
+            search_jump_pending: false,
+            paste_confirm: None,
+            paste_requested: None,
+            window_width: 1200.0,
+            window_narrow: false,
+            narrow_hosts_override: false,
+            hosts_effective_collapsed: false,
             _tray: tray,
             hub,
             selected,
@@ -590,6 +902,13 @@ fn open_folder(path: &std::path::Path) {
     }
 }
 
+struct CellPaint<'a> {
+    range: Option<((u16, u16), (u16, u16))>,
+    theme: TerminalTheme,
+    /// Visible-viewport `(row, start_col, end_col, is_current)` ranges.
+    highlights: &'a [(u16, u16, u16, bool)],
+}
+
 /// Draw the cells of a vt100 screen (shared by the live terminal and the replay viewer).
 fn paint_cells(
     painter: &egui::Painter,
@@ -598,28 +917,43 @@ fn paint_cells(
     font: &FontId,
     cw: f32,
     ch: f32,
-    range: Option<((u16, u16), (u16, u16))>,
+    paint: CellPaint<'_>,
 ) {
+    let range = paint.range;
+    let theme = paint.theme;
+    let highlights = paint.highlights;
     let (srows, scols) = screen.size();
     let (srows, scols) = (srows.get(), scols.get());
     let in_sel = |r: u16, c: u16| range.is_some_and(|(a, b)| (r, c) >= a && (r, c) <= b);
+    let search_bg_at = |r: u16, c: u16| {
+        highlights
+            .iter()
+            .find(|(hr, start, end, _)| *hr == r && c >= *start && c < *end)
+            .map(|(_, _, _, current)| if *current { theme.search_current_bg } else { theme.search_bg })
+    };
     for r in 0..srows {
         for c in 0..scols {
             let Some(cell) = screen.cell(r, c) else { continue };
             if cell.is_wide_continuation() {
                 continue;
             }
-            let (mut fg, mut bg) = (xterm_color(cell.fgcolor(), DEF_FG), xterm_color(cell.bgcolor(), DEF_BG));
+            let (mut fg, mut bg) = (
+                xterm_color(cell.fgcolor(), theme.fg, &theme.palette),
+                xterm_color(cell.bgcolor(), theme.bg, &theme.palette),
+            );
             if cell.inverse() {
                 std::mem::swap(&mut fg, &mut bg);
             }
+            if let Some(search_bg) = search_bg_at(r, c) {
+                bg = search_bg;
+            }
             if in_sel(r, c) {
-                bg = Color32::from_rgb(52, 92, 160);
-                fg = Color32::WHITE;
+                bg = theme.selection_bg;
+                fg = theme.selection_fg;
             }
             let w = if cell.is_wide() { 2.0 } else { 1.0 };
             let pos = Pos2::new(origin.x + c as f32 * cw, origin.y + r as f32 * ch);
-            if bg != DEF_BG {
+            if bg != theme.bg {
                 painter.rect_filled(Rect::from_min_size(pos, Vec2::new(cw * w, ch)), 0.0, bg);
             }
             let txt = cell.contents();
@@ -636,27 +970,70 @@ fn paint_cells(
 
 // ---------- theme helpers ----------
 
-fn install_fonts(ctx: &egui::Context) {
+fn font_search_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = vec![];
     #[cfg(windows)]
     {
-        let mut fonts = egui::FontDefinitions::default();
-        let mut load = |name: &str, files: &[&str], family: egui::FontFamily| {
-            for f in files {
-                if let Ok(bytes) = std::fs::read(format!("C:\\Windows\\Fonts\\{f}")) {
-                    fonts.font_data.insert(name.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
-                    if let Some(list) = fonts.families.get_mut(&family) {
-                        list.insert(0, name.to_string());
-                    }
-                    break;
-                }
-            }
-        };
-        load("ui-sans", &["segoeui.ttf"], egui::FontFamily::Proportional);
-        load("ui-mono", &["CascadiaMono.ttf", "CascadiaCode.ttf", "consola.ttf"], egui::FontFamily::Monospace);
-        ctx.set_fonts(fonts);
+        dirs.push(std::path::PathBuf::from("C:\\Windows\\Fonts"));
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            dirs.push(std::path::PathBuf::from(local).join("Microsoft").join("Windows").join("Fonts"));
+        }
     }
     #[cfg(not(windows))]
-    let _ = ctx;
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            dirs.push(std::path::PathBuf::from(&home).join(".local/share/fonts"));
+            dirs.push(std::path::PathBuf::from(&home).join(".fonts"));
+        }
+        for d in [
+            "/usr/share/fonts/truetype/dejavu",
+            "/usr/share/fonts/truetype/liberation",
+            "/usr/share/fonts/truetype/liberation2",
+            "/usr/share/fonts/truetype/noto",
+            "/usr/share/fonts/truetype/jetbrains-mono",
+            "/usr/share/fonts/opentype/urw-base35",
+            "/usr/share/fonts",
+        ] {
+            dirs.push(std::path::PathBuf::from(d));
+        }
+    }
+    dirs
+}
+
+fn load_font_file(
+    fonts: &mut egui::FontDefinitions,
+    name: &str,
+    family: egui::FontFamily,
+    dirs: &[std::path::PathBuf],
+    files: &[&str],
+) -> bool {
+    for dir in dirs {
+        for f in files {
+            if let Ok(bytes) = std::fs::read(dir.join(f)) {
+                fonts.font_data.insert(name.to_string(), Arc::new(egui::FontData::from_owned(bytes)));
+                if let Some(list) = fonts.families.get_mut(&family) {
+                    list.insert(0, name.to_string());
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Install UI + terminal fonts. The chosen terminal font is inserted at the
+/// front of the monospace family; egui's built-in monospace remains the
+/// fallback when the chosen font is not installed.
+fn install_fonts(ctx: &egui::Context, font_id: &str) {
+    let mut fonts = egui::FontDefinitions::default();
+    let dirs = font_search_dirs();
+    #[cfg(windows)]
+    {
+        let _ = load_font_file(&mut fonts, "ui-sans", egui::FontFamily::Proportional, &dirs, &["segoeui.ttf"]);
+    }
+    let preset = font_preset(font_id);
+    let _loaded = load_font_file(&mut fonts, "term-mono", egui::FontFamily::Monospace, &dirs, preset.candidates);
+    ctx.set_fonts(fonts);
 }
 
 fn apply_style(ctx: &egui::Context) {
@@ -844,21 +1221,14 @@ fn snippet(
         });
 }
 
-fn xterm_color(c: vt100::Color, default: Color32) -> Color32 {
-    const BASE: [(u8, u8, u8); 16] = [
-        (0, 0, 0), (205, 49, 49), (13, 188, 121), (229, 229, 16),
-        (36, 114, 200), (188, 63, 188), (17, 168, 205), (229, 229, 229),
-        (102, 102, 102), (241, 76, 76), (35, 209, 139), (245, 245, 67),
-        (59, 142, 234), (214, 112, 214), (41, 184, 219), (255, 255, 255),
-    ];
+fn xterm_color(c: vt100::Color, default: Color32, palette: &[Color32; 16]) -> Color32 {
     match c {
         vt100::Color::Default => default,
         vt100::Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
         vt100::Color::Idx(i) => {
             let i = i as usize;
             if i < 16 {
-                let (r, g, b) = BASE[i];
-                Color32::from_rgb(r, g, b)
+                palette[i]
             } else if i < 232 {
                 let n = i - 16;
                 let lv = |v: usize| if v == 0 { 0 } else { (55 + v * 40) as u8 };
@@ -1078,9 +1448,8 @@ impl App {
         match action {
             PaletteAction::NewLocalShell => self.spawn_local(),
             PaletteAction::FocusConnectInput => {
-                if self.hosts_collapsed {
-                    self.hosts_collapsed = false;
-                    hub.update_settings(|s| s.hosts_collapsed = false);
+                if self.hosts_effective_collapsed {
+                    self.set_hosts_sidebar(true);
                 }
                 self.focus_ssh_input = true;
             }
@@ -1112,9 +1481,8 @@ impl App {
                 self.recordings = list_recordings();
             }
             PaletteAction::ToggleHostsSidebar => {
-                self.hosts_collapsed = !self.hosts_collapsed;
-                let v = self.hosts_collapsed;
-                hub.update_settings(|s| s.hosts_collapsed = v);
+                let open = self.hosts_effective_collapsed;
+                self.set_hosts_sidebar(open);
             }
             PaletteAction::ToggleAgentPanel => {
                 self.panel_collapsed = !self.panel_collapsed;
@@ -1135,6 +1503,22 @@ impl App {
         }
     }
 
+    fn set_hosts_sidebar(&mut self, open: bool) {
+        let hub = self.hub.clone();
+        if open {
+            self.hosts_collapsed = false;
+            if self.window_narrow {
+                self.narrow_hosts_override = true;
+            }
+        } else {
+            self.hosts_collapsed = true;
+            self.narrow_hosts_override = false;
+        }
+        self.hosts_effective_collapsed = self.hosts_collapsed || (self.window_narrow && !self.narrow_hosts_override);
+        let v = self.hosts_collapsed;
+        hub.update_settings(|s| s.hosts_collapsed = v);
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("topbar")
             .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(12, 6)))
@@ -1143,10 +1527,9 @@ impl App {
                     ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(22.0)));
                     ui.label(RichText::new("termshare").strong().size(15.0));
                     ui.separator();
-                    if icons::icon_button(ui, Icon::PanelLeft, 17, "Toggle hosts sidebar", !self.hosts_collapsed).clicked() {
-                        self.hosts_collapsed = !self.hosts_collapsed;
-                        let v = self.hosts_collapsed;
-                        self.hub.update_settings(|s| s.hosts_collapsed = v);
+                    if icons::icon_button(ui, Icon::PanelLeft, 17, "Toggle hosts sidebar", !self.hosts_effective_collapsed).clicked() {
+                        let open = self.hosts_effective_collapsed;
+                        self.set_hosts_sidebar(open);
                     }
                     if icons::icon_button(ui, Icon::PanelRight, 17, "Toggle Agents / Approvals / Activity panel", !self.panel_collapsed).clicked() {
                         self.panel_collapsed = !self.panel_collapsed;
@@ -1204,7 +1587,7 @@ impl App {
 
     fn show_hosts_sidebar(&mut self, ui: &mut egui::Ui) {
         let hub = self.hub.clone();
-        if self.hosts_collapsed {
+        if self.hosts_effective_collapsed {
             let mut expand = false;
             egui::Panel::left("hosts_rail")
                 .exact_size(44.0)
@@ -1228,8 +1611,7 @@ impl App {
                     });
                 });
             if expand {
-                self.hosts_collapsed = false;
-                hub.update_settings(|s| s.hosts_collapsed = false);
+                self.set_hosts_sidebar(true);
             }
             return;
         }
@@ -1401,8 +1783,7 @@ impl App {
 
         self.ssh_input = quick_input;
         if collapse {
-            self.hosts_collapsed = true;
-            hub.update_settings(|s| s.hosts_collapsed = true);
+            self.set_hosts_sidebar(false);
         }
         if add_clicked {
             self.host_dialog = Some(HostDialog::Add {
@@ -1995,18 +2376,21 @@ impl App {
             return;
         }
 
+        let panel_max = panel_max_width(self.window_width);
+        let effective_w = self.panel_width.min(panel_max).max(280.0);
         let resp = egui::Panel::right("side")
             .resizable(true)
-            .default_size(self.panel_width)
+            .default_size(effective_w)
             .min_size(280.0)
-            .max_size(560.0)
+            .max_size(panel_max)
             .frame(Frame::new().fill(LOW).inner_margin(Margin::symmetric(12, 8)))
             .show(ui, |ui| {
                 self.right_panel_contents(ui, ctx, data);
             });
         let width = resp.response.rect.width();
-        if (width - self.panel_width).abs() > 0.5 {
-            self.panel_width = width.clamp(280.0, 560.0);
+        let clamped = width.clamp(280.0, panel_max);
+        if (clamped - self.panel_width).abs() > 0.5 {
+            self.panel_width = clamped;
             self.panel_width_dirty = true;
         }
         if self.panel_width_dirty && !ctx.input(|i| i.pointer.primary_down()) {
@@ -2333,6 +2717,168 @@ impl App {
         }
     }
 
+    fn search_bar(&mut self, ui: &mut egui::Ui, s: &Arc<Session>, ctx: &egui::Context) {
+        let raw_total = s.raw.lock().unwrap().total();
+        let (rows, cols) = {
+            let p = s.parser.lock().unwrap();
+            let (r, c) = p.screen().size();
+            (r.get(), c.get())
+        };
+        let key = (s.id, self.search_query.clone(), raw_total, cols, rows);
+        if self.search_cache_key.as_ref() != Some(&key) {
+            let hits = if self.search_query.is_empty() {
+                vec![]
+            } else {
+                let mut p = s.parser.lock().unwrap();
+                search_parser(&mut p, &self.search_query)
+            };
+            self.search_hits = hits;
+            self.search_cache_key = Some(key);
+            self.search_current = 0;
+            self.search_jump_pending = true;
+        }
+        if self.search_hits.is_empty() {
+            self.search_current = 0;
+        } else if self.search_current >= self.search_hits.len() {
+            self.search_current = self.search_hits.len() - 1;
+        }
+        if self.search_jump_pending {
+            if let Some(hit) = self.search_hits.get(self.search_current) {
+                scroll_to_hit(s, hit);
+            }
+            self.search_jump_pending = false;
+        }
+        let mut close = false;
+        let mut step: i32 = 0;
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::Enter)) {
+            step = -1;
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+            step = 1;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            close = true;
+        }
+        ui.add_space(2.0);
+        ui.horizontal_wrapped(|ui| {
+            Frame::new()
+                .fill(LOWEST)
+                .stroke(Stroke::new(1.0, OUTLINE_VAR))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                        icons::paint_icon(ui.painter(), r, Icon::Search, ON_VAR);
+                        let w = (ui.available_width() - 185.0).max(80.0);
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.search_query)
+                                .frame(Frame::NONE)
+                                .hint_text("Search scrollback")
+                                .desired_width(w),
+                        );
+                        if self.search_focus {
+                            resp.request_focus();
+                            self.search_focus = false;
+                        }
+                        if resp.changed() {
+                            self.search_cache_key = None;
+                            self.search_jump_pending = true;
+                        }
+                    });
+                });
+            let count = if self.search_query.is_empty() {
+                "0/0".to_string()
+            } else if self.search_hits.is_empty() {
+                "No matches".to_string()
+            } else {
+                format!("{}/{}", self.search_current + 1, self.search_hits.len())
+            };
+            ui.label(small(count, ON_VAR));
+            if icons::icon_button(ui, Icon::ChevronUp, 14, "Previous match (Shift+Enter)", false).clicked() {
+                step = -1;
+            }
+            if icons::icon_button(ui, Icon::ChevronDown, 14, "Next match (Enter)", false).clicked() {
+                step = 1;
+            }
+            if icons::icon_button(ui, Icon::Close, 14, "Close search (Esc)", false).clicked() {
+                close = true;
+            }
+        });
+        if step != 0 && !self.search_hits.is_empty() {
+            let n = self.search_hits.len();
+            self.search_current = if step > 0 {
+                (self.search_current + 1) % n
+            } else {
+                (self.search_current + n - 1) % n
+            };
+            scroll_to_hit(s, &self.search_hits[self.search_current]);
+            self.search_jump_pending = false;
+        }
+        if close {
+            self.search_open = false;
+            self.search_focus = false;
+            ctx.request_repaint();
+        }
+    }
+
+    fn paste_confirm_window(&mut self, ctx: &egui::Context) {
+        let Some(c) = self.paste_confirm.clone() else { return };
+        let session_label = match self.hub.get(c.session) {
+            Some(s) => format!("#{} · {}", s.id, shorten(&s.name(), 24)),
+            None => format!("#{} (closed)", c.session),
+        };
+        let lines = c.text.lines().count().max(1);
+        let preview = truncate_output(&c.text.replace('\t', "    "), 6, 500);
+        let mut open = true;
+        let mut do_paste = false;
+        let mut cancel = false;
+        egui::Window::new("Paste multiple lines?")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(window_frame())
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.label(small(
+                    format!("Paste {lines} lines into session {session_label}? A multi-line paste can run commands before you see them."),
+                    TERTIARY,
+                ));
+                ui.add_space(4.0);
+                Frame::new()
+                    .fill(LOWEST)
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(egui::Label::new(mono(preview.clone())).wrap());
+                    });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if primary_btn(ui, "Paste", false).clicked() {
+                        do_paste = true;
+                    }
+                    if secondary_btn(ui, "Cancel", false).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            cancel = true;
+        }
+        if do_paste {
+            if let Some(c) = self.paste_confirm.take()
+                && let Some(s) = self.hub.get(c.session)
+            {
+                self.sel = None;
+                *s.scroll.lock().unwrap() = 0;
+                s.write_human(c.text.as_bytes());
+            }
+        } else if cancel || !open {
+            self.paste_confirm = None;
+        }
+    }
+
     fn connect_wizard(&mut self, ctx: &egui::Context, status: &str) {
         if !self.show_connect {
             return;
@@ -2560,6 +3106,15 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let win_w = ctx
+            .input(|i| i.viewport().inner_rect.map(|r| r.width()))
+            .unwrap_or(self.window_width);
+        self.window_width = win_w;
+        self.window_narrow = win_w < NARROW_WINDOW_WIDTH;
+        if !self.window_narrow {
+            self.narrow_hosts_override = false;
+        }
+        self.hosts_effective_collapsed = self.hosts_collapsed || (self.window_narrow && !self.narrow_hosts_override);
         // A click anywhere drops approval keyboard focus; clicking a card's header
         // below re-arms it for that card only.
         if ctx.input(|i| i.pointer.any_click()) {
@@ -2658,7 +3213,37 @@ impl eframe::App for App {
             self.palette_focus = false;
             self.apply_palette_action(&ctx, a);
         }
-        let allow_approval_keys = !palette_modal && !self.show_palette && !self.show_connect && !self.show_settings;
+        // --- Ctrl+Shift+F scrollback search shortcut (plain Ctrl keys are untouched) ---
+        let search_shortcut = ctx.input_mut(|i| i.consume_key(search_shortcut_mods(), Key::F));
+        let search_was_open = self.search_open;
+        if search_shortcut {
+            if self.search_open {
+                self.search_open = false;
+                self.search_focus = false;
+            } else {
+                self.search_open = true;
+                self.search_focus = true;
+                self.search_jump_pending = true;
+                self.search_cache_key = None;
+            }
+            ctx.input_mut(|i| {
+                i.events
+                    .retain(|e| !matches!(e, egui::Event::Text(t) if t.eq_ignore_ascii_case("f")))
+            });
+        }
+        let search_modal = search_shortcut || search_was_open || self.search_open;
+        if self.paste_requested.is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
+            self.paste_requested = None;
+        }
+        if self.current().is_none() && self.search_open {
+            self.search_open = false;
+        }
+        let allow_approval_keys = !palette_modal
+            && !self.show_palette
+            && !self.show_connect
+            && !self.show_settings
+            && !search_modal
+            && self.paste_confirm.is_none();
 
         // --- banners: crash notice, transient toast ---
         if self.crashed {
@@ -2819,6 +3404,9 @@ impl eframe::App for App {
                 if let Some(cur) = self.current() {
                     ui.add_space(2.0);
                     self.session_toolbar(ui, &cur, &ctx);
+                    if self.search_open {
+                        self.search_bar(ui, &cur, &ctx);
+                    }
                 }
             });
 
@@ -2928,7 +3516,12 @@ impl eframe::App for App {
                     return;
                 };
                 let other = self.other.and_then(|o| self.hub.get(o));
-                let block_input = palette_modal || self.show_palette || self.show_connect || self.show_settings;
+                let block_input = palette_modal
+                    || self.show_palette
+                    || self.show_connect
+                    || self.show_settings
+                    || search_modal
+                    || self.paste_confirm.is_some();
                 match other {
                     None => {
                         self.terminal(ui, &ctx, &s, true, block_input);
@@ -2977,6 +3570,7 @@ impl eframe::App for App {
         self.replay_window(&ctx);
         self.host_dialogs(&ctx);
         self.palette_window(&ctx, &sessions, paused);
+        self.paste_confirm_window(&ctx);
 
         let need_tick = self.show_connect
             || self.show_palette
@@ -3016,7 +3610,18 @@ impl App {
         }
         let mut open = true;
         let mut st = self.hub.settings.lock().unwrap().clone();
-        let before = (st.font_size, st.port, st.auto_allow_readonly, st.close_to_tray, st.restore_sessions, st.auto_reconnect, st.record_sessions, st.notifications);
+        let before = (
+            st.font_size,
+            st.port,
+            st.auto_allow_readonly,
+            st.close_to_tray,
+            st.restore_sessions,
+            st.auto_reconnect,
+            st.record_sessions,
+            st.notifications,
+            st.theme.clone(),
+            st.font_family.clone(),
+        );
         let mut replay_pick: Option<std::path::PathBuf> = None;
         egui::Window::new("Settings")
             .open(&mut open)
@@ -3028,6 +3633,30 @@ impl App {
             .frame(window_frame())
             .show(ctx, |ui| {
                 ui.label(RichText::new("Terminal").strong());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(small("Theme", ON_VAR));
+                    egui::ComboBox::from_id_salt("theme_select")
+                        .selected_text(theme_preset(&st.theme).name)
+                        .width(180.0)
+                        .show_ui(ui, |ui| {
+                            for th in &THEMES {
+                                ui.selectable_value(&mut st.theme, th.id.to_string(), th.name);
+                            }
+                        });
+                    ui.label(small("Font", ON_VAR));
+                    egui::ComboBox::from_id_salt("font_select")
+                        .selected_text(font_preset(&st.font_family).label)
+                        .width(150.0)
+                        .show_ui(ui, |ui| {
+                            for fp in &FONT_PRESETS {
+                                ui.selectable_value(&mut st.font_family, fp.id.to_string(), fp.label);
+                            }
+                        });
+                });
+                ui.label(small(
+                    "Font choices fall back to your system monospace if the selected font is not installed.",
+                    ON_VAR,
+                ));
                 ui.horizontal(|ui| {
                     ui.label(small("Font size", ON_VAR));
                     ui.add(egui::Slider::new(&mut st.font_size, 10.0..=26.0).step_by(1.0));
@@ -3116,9 +3745,21 @@ impl App {
                 self.toast("Could not read that recording");
             }
         }
-        let after = (st.font_size, st.port, st.auto_allow_readonly, st.close_to_tray, st.restore_sessions, st.auto_reconnect, st.record_sessions, st.notifications);
+        let after = (
+            st.font_size,
+            st.port,
+            st.auto_allow_readonly,
+            st.close_to_tray,
+            st.restore_sessions,
+            st.auto_reconnect,
+            st.record_sessions,
+            st.notifications,
+            st.theme.clone(),
+            st.font_family.clone(),
+        );
         if before != after {
             self.font = FontId::monospace(st.font_size);
+            let font_changed = before.9 != st.font_family;
             self.hub.update_settings(|s| {
                 s.font_size = st.font_size;
                 s.port = st.port;
@@ -3128,7 +3769,13 @@ impl App {
                 s.auto_reconnect = st.auto_reconnect;
                 s.record_sessions = st.record_sessions;
                 s.notifications = st.notifications;
+                s.theme = st.theme.clone();
+                s.font_family = st.font_family.clone();
             });
+            if font_changed {
+                install_fonts(ctx, &st.font_family);
+                ctx.request_repaint();
+            }
         }
         if !open {
             self.show_settings = false;
@@ -3138,6 +3785,7 @@ impl App {
     fn replay_window(&mut self, ctx: &egui::Context) {
         let Some(r) = self.replay.as_mut() else { return };
         let (cw, ch) = ctx.fonts_mut(|f| (f.glyph_width(&self.font, 'M'), f.row_height(&self.font)));
+        let theme = *theme_preset(&self.hub.settings.lock().unwrap().theme);
         let mut open = true;
         egui::Window::new(format!("Replay · {}", r.name))
             .open(&mut open)
@@ -3170,8 +3818,16 @@ impl App {
                     let size = Vec2::new(r.size.0 as f32 * cw, r.size.1 as f32 * ch);
                     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                     let painter = ui.painter_at(rect);
-                    painter.rect_filled(rect, 0.0, LOWEST);
-                    paint_cells(&painter, rect.min, r.parser.screen(), &self.font, cw, ch, None);
+                    painter.rect_filled(rect, 0.0, theme.bg);
+                    paint_cells(
+                        &painter,
+                        rect.min,
+                        r.parser.screen(),
+                        &self.font,
+                        cw,
+                        ch,
+                        CellPaint { range: None, theme, highlights: &[] },
+                    );
                 });
             });
         if !open {
@@ -3181,6 +3837,7 @@ impl App {
 
     /// Returns true when the pane was clicked (so the caller can give it focus).
     fn terminal(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, s: &Arc<Session>, active: bool, block_input: bool) -> bool {
+        let theme = *theme_preset(&self.hub.settings.lock().unwrap().theme);
         let (cw, ch) = ctx.fonts_mut(|f| (f.glyph_width(&self.font, 'M'), f.row_height(&self.font)));
         let avail = ui.available_size();
         let cols = ((avail.x / cw).floor() as u16).max(2);
@@ -3192,6 +3849,10 @@ impl App {
         if pane_clicked {
             resp.request_focus();
             self.approval_focus = None;
+            if self.search_open {
+                self.search_open = false;
+                self.search_focus = false;
+            }
         }
         if active && !block_input && !ctx.egui_wants_keyboard_input() {
             resp.request_focus();
@@ -3234,15 +3895,76 @@ impl App {
         }
         let has_sel = self.sel.as_ref().is_some_and(|x| x.a != x.b);
         let mut copy_now = false;
+        let mut copy_menu = false;
+
+        // ---- terminal right-click menu ----
+        let mut menu_paste = false;
+        let mut menu_search = false;
+        let mut menu_clear = false;
+        resp.context_menu(|ui| {
+            if ui
+                .add_enabled(has_sel, egui::Button::new("Copy"))
+                .on_hover_text("Copy the selected text")
+                .clicked()
+            {
+                copy_menu = true;
+                ui.close();
+            }
+            if ui.button("Paste").on_hover_text("Paste from the clipboard").clicked() {
+                menu_paste = true;
+                ui.close();
+            }
+            if ui.button("Search…").on_hover_text("Search scrollback (Ctrl+Shift+F)").clicked() {
+                menu_search = true;
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("Clear scrollback").on_hover_text("Keep the visible screen, drop scrollback history").clicked() {
+                menu_clear = true;
+                ui.close();
+            }
+        });
+        if menu_paste {
+            resp.request_focus();
+            self.paste_requested = Some(Instant::now());
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
+        if menu_search {
+            self.search_open = true;
+            self.search_focus = true;
+            self.search_jump_pending = true;
+            self.search_cache_key = None;
+        }
+        if menu_clear {
+            s.parser.lock().unwrap().screen_mut().clear_scrollback();
+            *s.scroll.lock().unwrap() = 0;
+            if self.sel.as_ref().is_some_and(|x| x.session == s.id) {
+                self.sel = None;
+            }
+            self.search_cache_key = None;
+            self.search_hits.clear();
+            self.search_current = 0;
+        }
 
         // ---- input ----
-        if resp.has_focus() && !block_input {
+        let paste_event_expected = self.paste_requested.is_some();
+        if (resp.has_focus() || paste_event_expected) && !block_input {
             let app_cursor = s.parser.lock().unwrap().screen().application_cursor();
             let events = ui.input(|i| i.events.clone());
             for ev in events {
                 let out: Option<String> = match ev {
                     egui::Event::Text(t) => Some(t),
-                    egui::Event::Paste(t) => Some(t),
+                    egui::Event::Paste(t) => {
+                        self.paste_requested = None;
+                        if paste_needs_confirm(&t) {
+                            if self.paste_confirm.is_none() {
+                                self.paste_confirm = Some(PasteConfirm { session: s.id, text: t });
+                            }
+                            None
+                        } else {
+                            Some(t)
+                        }
+                    }
                     egui::Event::Copy => {
                         if has_sel {
                             copy_now = true;
@@ -3280,8 +4002,18 @@ impl App {
             }
         }
 
+        // Ctrl+click on a URL cell
+        let ctrl_click_cell = if resp.clicked_by(egui::PointerButton::Primary)
+            && ctx.input(|i| i.modifiers.ctrl || i.modifiers.command)
+        {
+            resp.interact_pointer_pos().map(&cell_at)
+        } else {
+            None
+        };
+
         // ---- paint ----
         let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, theme.bg);
         let mut parser = s.parser.lock().unwrap();
         let scroll = *s.scroll.lock().unwrap();
         parser.screen_mut().set_scrollback(usize::MAX);
@@ -3295,15 +4027,54 @@ impl App {
         let range = self.sel.as_ref().filter(|x| x.a != x.b).map(|x| {
             if x.a <= x.b { (x.a, x.b) } else { (x.b, x.a) }
         });
-        paint_cells(&painter, origin, screen, &self.font, cw, ch, range);
+        let base_abs = sb_len.saturating_sub(eff_scroll);
+        let highlights: Vec<(u16, u16, u16, bool)> = if active && self.search_open {
+            self.search_hits
+                .iter()
+                .enumerate()
+                .filter_map(|(i, h)| {
+                    let rel = h.row as isize - base_abs as isize;
+                    if rel >= 0 && rel < srows as isize {
+                        Some((rel as u16, h.start, h.end.min(scols), i == self.search_current))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        paint_cells(
+            &painter,
+            origin,
+            screen,
+            &self.font,
+            cw,
+            ch,
+            CellPaint { range, theme, highlights: &highlights },
+        );
+        if active
+            && self.search_open
+            && let Some((r, start, end)) = highlights.iter().find(|h| h.3).map(|h| (h.0, h.1, h.2))
+        {
+            let hr = Rect::from_min_size(
+                Pos2::new(origin.x + start as f32 * cw, origin.y + r as f32 * ch),
+                Vec2::new((end.saturating_sub(start)).max(1) as f32 * cw, ch),
+            );
+            painter.rect_stroke(
+                hr.expand(1.0),
+                2.0,
+                Stroke::new(1.5, theme.cursor),
+                egui::StrokeKind::Outside,
+            );
+        }
         // gutter: rows touched by AI commands get a bar in that agent's colour
         let shared = s.shared.load(Ordering::SeqCst);
         {
             let marks = s.marks.lock().unwrap();
-            let base = sb_len.saturating_sub(eff_scroll);
             let gp = ui.painter();
             for r in 0..srows {
-                let abs = base + r as usize;
+                let abs = base_abs + r as usize;
                 if let Some(m) = marks
                     .iter()
                     .rev()
@@ -3338,7 +4109,14 @@ impl App {
                 egui::StrokeKind::Outside,
             );
         }
-        if copy_now {
+        let mut url_to_open: Option<String> = None;
+        if let Some((cr, cc)) = ctrl_click_cell
+            && let Some(line) = screen.rows(0, scols).nth(cr as usize)
+            && let Some(u) = find_url_at(&line, cc as usize)
+        {
+            url_to_open = Some(u);
+        }
+        if copy_now || copy_menu {
             if let Some((a, b)) = range {
                 let mut out = String::new();
                 for r in a.0..=b.0 {
@@ -3364,7 +4142,11 @@ impl App {
         if scroll == 0 && !screen.hide_cursor() {
             let (cr, cc) = screen.cursor_position();
             let pos = Pos2::new(origin.x + cc as f32 * cw, origin.y + cr as f32 * ch);
-            let color = if resp.has_focus() { Color32::from_rgba_unmultiplied(220, 220, 220, 150) } else { Color32::TRANSPARENT };
+            let color = if resp.has_focus() {
+                Color32::from_rgba_unmultiplied(theme.cursor.r(), theme.cursor.g(), theme.cursor.b(), 150)
+            } else {
+                Color32::TRANSPARENT
+            };
             painter.rect_filled(Rect::from_min_size(pos, Vec2::new(cw, ch)), 0.0, color);
             if !resp.has_focus() {
                 painter.rect_stroke(
@@ -3385,6 +4167,12 @@ impl App {
             );
         }
         parser.screen_mut().set_scrollback(0);
+        drop(parser);
+        if let Some(url) = url_to_open {
+            ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
+            self.hub.log(Source::System, "you", s.id, format!("opened link {url}"));
+            self.toast(format!("Opening {url}"));
+        }
         pane_clicked
     }
 }
@@ -3551,5 +4339,85 @@ mod tests {
         let ssh = filter_palette(&items, "ssh bob@example.com");
         assert_eq!(ssh[0].action, PaletteAction::ConnectArgs("bob@example.com".into()));
         assert_eq!(ssh[0].title, "Connect bob@example.com");
+    }
+
+    #[test]
+    fn terminal_themes_include_current_one_and_fallback_for_unknown_id() {
+        assert!(THEMES.len() >= 4);
+        assert_eq!(THEMES[0].id, "material-dark");
+        assert_eq!(theme_preset("material-dark").fg, DEF_FG);
+        assert_eq!(theme_preset("material-dark").bg, DEF_BG);
+        assert_eq!(theme_preset("material-dark").palette[1], Color32::from_rgb(205, 49, 49));
+        assert_eq!(theme_preset("does-not-exist").id, "material-dark");
+        let mut ids: Vec<&str> = THEMES.iter().map(|t| t.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), THEMES.len());
+        let t = theme_preset("dracula");
+        assert_eq!(xterm_color(vt100::Color::Idx(4), t.fg, &t.palette), t.palette[4]);
+        assert_eq!(xterm_color(vt100::Color::Default, t.fg, &t.palette), t.fg);
+    }
+
+    #[test]
+    fn font_presets_keep_fallback_order_and_default_for_unknown() {
+        assert_eq!(font_preset("consolas").candidates[0], "consola.ttf");
+        assert_eq!(font_preset("cascadia-mono").candidates[0], "CascadiaMono.ttf");
+        assert_eq!(font_preset("cascadia-mono").candidates.last(), Some(&"consola.ttf"));
+        assert_eq!(font_preset("nope").id, "cascadia-mono");
+        assert!(font_preset("system").candidates.is_empty());
+        assert!(font_search_dirs().len() >= 1);
+    }
+
+    #[test]
+    fn narrow_window_and_panel_caps_leave_terminal_room() {
+        assert_eq!(NARROW_WINDOW_WIDTH, 1000.0);
+        assert_eq!(panel_max_width(1200.0), 560.0);
+        assert_eq!(panel_max_width(860.0), 380.0);
+        assert_eq!(panel_max_width(700.0), 280.0);
+    }
+
+    #[test]
+    fn search_matching_is_case_insensitive_and_finds_scrollback_rows() {
+        assert_eq!(find_matches_in_text("two TWO two", "two"), vec![(0, 3), (4, 7), (8, 11)]);
+        assert!(find_matches_in_text("short", "longer query").is_empty());
+        assert!(find_matches_in_text("anything", "").is_empty());
+
+        let nz = std::num::NonZeroU16::new;
+        let mut parser = vt100::Parser::new(nz(3).unwrap(), nz(20).unwrap(), 100);
+        for i in 0..8 {
+            parser.process(format!("row{i} needle\r\n").as_bytes());
+        }
+        let hits = search_parser(&mut parser, "NEEDLE");
+        assert_eq!(hits.len(), 8, "visible rows plus scrolled-back rows must all match");
+        assert!(hits.iter().all(|h| h.start == 5 && h.end == 11));
+        assert!(hits.windows(2).all(|w| w[0].row < w[1].row));
+        assert_eq!(parser.screen().scrollback(), 0, "search restores live viewport");
+    }
+
+    #[test]
+    fn ctrl_click_url_detection_and_multiline_paste_confirmation() {
+        let line = "visit https://example.com/a?b=1, and http://x.test/p).";
+        let urls = find_urls_in_line(line);
+        assert_eq!(urls.len(), 2);
+        assert_eq!(urls[0].2, "https://example.com/a?b=1");
+        assert_eq!(urls[1].2, "http://x.test/p");
+        assert_eq!(find_url_at(line, 10).as_deref(), Some("https://example.com/a?b=1"));
+        assert_eq!(find_url_at(line, 40).as_deref(), Some("http://x.test/p"));
+        assert!(find_url_at(line, 2).is_none());
+        assert!(find_urls_in_line("xhttps://not-a-url").is_empty());
+        assert!(find_urls_in_line("see (https://example.com/ok)").iter().any(|u| u.2 == "https://example.com/ok"));
+
+        assert!(!paste_needs_confirm("single line"));
+        assert!(paste_needs_confirm("echo one\necho two"));
+        assert!(paste_needs_confirm("echo one\recho two"));
+    }
+
+    #[test]
+    fn search_shortcut_does_not_match_plain_ctrl_keys() {
+        let shift_f = search_shortcut_mods();
+        assert!(shift_f.ctrl && shift_f.shift && !shift_f.alt && !shift_f.command && !shift_f.mac_cmd);
+        assert!(egui::Modifiers::CTRL.matches_logically(egui::Modifiers::CTRL));
+        assert!(!egui::Modifiers::CTRL.matches_logically(shift_f));
+        assert!((egui::Modifiers::CTRL | egui::Modifiers::SHIFT).matches_logically(shift_f));
     }
 }

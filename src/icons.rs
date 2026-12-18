@@ -25,6 +25,8 @@ pub enum Icon {
     Folder,
     Import,
     Plug,
+    ChevronUp,
+    ChevronDown,
 }
 
 fn pt(c: Pos2, r: f32, x: f32, y: f32) -> Pos2 {
@@ -159,6 +161,14 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line(pt(c, r, -0.2, -0.2), pt(c, r, -0.2, -0.62));
             line(pt(c, r, 0.2, -0.2), pt(c, r, 0.2, -0.62));
             line(pt(c, r, 0.0, 0.44), pt(c, r, 0.0, 0.66));
+        }
+        Icon::ChevronUp => {
+            line(pt(c, r, -0.42, 0.2), pt(c, r, 0.0, -0.24));
+            line(pt(c, r, 0.0, -0.24), pt(c, r, 0.42, 0.2));
+        }
+        Icon::ChevronDown => {
+            line(pt(c, r, -0.42, -0.2), pt(c, r, 0.0, 0.24));
+            line(pt(c, r, 0.0, 0.24), pt(c, r, 0.42, -0.2));
         }
     }
 }
