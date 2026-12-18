@@ -1,0 +1,337 @@
+[
+  {
+    "step": "initialize",
+    "http": 200,
+    "body": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": {
+        "capabilities": {
+          "tools": {}
+        },
+        "instructions": "Shared terminal: the human sees everything you run, live, and can type in the same shell. Use run_command for normal commands; send_input for interactive programs.",
+        "protocolVersion": "2025-03-26",
+        "serverInfo": {
+          "name": "termshare",
+          "version": "0.2.0"
+        }
+      }
+    },
+    "error": null
+  },
+  {
+    "step": "tools/list",
+    "http": 200,
+    "body": {
+      "id": 2,
+      "jsonrpc": "2.0",
+      "result": {
+        "tools": [
+          {
+            "description": "List open terminal sessions shared with the user.",
+            "inputSchema": {
+              "properties": {},
+              "type": "object"
+            },
+            "name": "list_sessions"
+          },
+          {
+            "description": "Attach to the terminal session whose join code the user gave you (shown on its tab in termshare, e.g. K7QX2M). Returns the session id; this also shares that session with you. Use this first when the user pastes a code.",
+            "inputSchema": {
+              "properties": {
+                "code": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code"
+              ],
+              "type": "object"
+            },
+            "name": "join_session"
+          },
+          {
+            "description": "Open a new session. ssh_args are passed to ssh (e.g. \"user@host -p 22\"); omit for a local shell. The user may need to approve and type passwords themselves.",
+            "inputSchema": {
+              "properties": {
+                "ssh_args": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "name": "connect"
+          },
+          {
+            "description": "Run a command in the shared shell and wait for it to finish. Returns output and exit code. Assumes a POSIX shell (bash/sh) on the remote.",
+            "inputSchema": {
+              "properties": {
+                "command": {
+                  "type": "string"
+                },
+                "session": {
+                  "description": "Session id, or the join code the user gave you",
+                  "type": [
+                    "integer",
+                    "string"
+                  ]
+                },
+                "timeout_secs": {
+                  "description": "default 60",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "session",
+                "command"
+              ],
+              "type": "object"
+            },
+            "name": "run_command"
+          },
+          {
+            "description": "Send raw keystrokes (use \\r for Enter, \\u0003 for Ctrl-C). For interactive programs, prompts, editors.",
+            "inputSchema": {
+              "properties": {
+                "session": {
+                  "description": "Session id, or the join code the user gave you",
+                  "type": [
+                    "integer",
+                    "string"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "session",
+                "text"
+              ],
+              "type": "object"
+            },
+            "name": "send_input"
+          },
+          {
+            "description": "Current visible screen of the session as text.",
+            "inputSchema": {
+              "properties": {
+                "session": {
+                  "description": "Session id, or the join code the user gave you",
+                  "type": [
+                    "integer",
+                    "string"
+                  ]
+                }
+              },
+              "required": [
+                "session"
+              ],
+              "type": "object"
+            },
+            "name": "read_screen"
+          },
+          {
+            "description": "Raw output since a byte cursor (0 = from the start of the retained log). Returns next cursor.",
+            "inputSchema": {
+              "properties": {
+                "session": {
+                  "description": "Session id, or the join code the user gave you",
+                  "type": [
+                    "integer",
+                    "string"
+                  ]
+                },
+                "since": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "session"
+              ],
+              "type": "object"
+            },
+            "name": "read_output"
+          },
+          {
+            "description": "Wait until text appears in new output.",
+            "inputSchema": {
+              "properties": {
+                "pattern": {
+                  "type": "string"
+                },
+                "session": {
+                  "description": "Session id, or the join code the user gave you",
+                  "type": [
+                    "integer",
+                    "string"
+                  ]
+                },
+                "timeout_secs": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "session",
+                "pattern"
+              ],
+              "type": "object"
+            },
+            "name": "wait_for"
+          },
+          {
+            "description": "Close a session.",
+            "inputSchema": {
+              "properties": {
+                "session": {
+                  "description": "Session id, or the join code the user gave you",
+                  "type": [
+                    "integer",
+                    "string"
+                  ]
+                }
+              },
+              "required": [
+                "session"
+              ],
+              "type": "object"
+            },
+            "name": "close_session"
+          }
+        ]
+      }
+    },
+    "error": null
+  },
+  {
+    "step": "list_sessions(empty)",
+    "http": 200,
+    "body": {
+      "id": 3,
+      "jsonrpc": "2.0",
+      "result": {
+        "content": [
+          {
+            "text": "[]",
+            "type": "text"
+          }
+        ],
+        "isError": false
+      }
+    },
+    "error": null
+  },
+  {
+    "step": "connect(local shell)",
+    "http": 200,
+    "body": {
+      "id": 4,
+      "jsonrpc": "2.0",
+      "result": {
+        "content": [
+          {
+            "text": "Opened session 1 (local \u00b7 bash). If ssh asks for a password, ask the user to type it in the app.",
+            "type": "text"
+          }
+        ],
+        "isError": false
+      }
+    },
+    "error": null
+  },
+  {
+    "step": "list_sessions",
+    "http": 200,
+    "body": {
+      "id": 5,
+      "jsonrpc": "2.0",
+      "result": {
+        "content": [
+          {
+            "text": "[\n  {\n    \"alive\": true,\n    \"id\": 1,\n    \"name\": \"local \u00b7 bash\",\n    \"read_only\": false\n  }\n]",
+            "type": "text"
+          }
+        ],
+        "isError": false
+      }
+    },
+    "error": null
+  },
+  {
+    "step": "run_command(echo hello)",
+    "http": 200,
+    "body": {
+      "id": 6,
+      "jsonrpc": "2.0",
+      "result": {
+        "content": [
+          {
+            "text": "hello\n[exit code: 0]",
+            "type": "text"
+          }
+        ],
+        "isError": false
+      }
+    },
+    "error": null
+  },
+  {
+    "step": "read_screen",
+    "http": 200,
+    "body": {
+      "id": 7,
+      "jsonrpc": "2.0",
+      "result": {
+        "content": [
+          {
+            "text": " : __ts_init; [ -n \"$BASH_VERSION\" ] && { __ts_pc() { local e=$?; printf '\nCOMMAND=\"__ts_pc${PROMPT_COMMAND:+;$PROMPT_COMMAND}\"; }; [ -n \"$ZSH_VERSIO\n]133;D;%s\\007' \"$e\"; }; precmd_functions+=(__ts_pc); }; true\nlahiru@home:~$ echo hello\nhello\nlahiru@home:~$\n--- cursor: row 5, col 15 | alive ---",
+            "type": "text"
+          }
+        ],
+        "isError": false
+      }
+    },
+    "error": null
+  },
+  {
+    "step": "unknown_tool",
+    "http": 200,
+    "body": {
+      "id": 8,
+      "jsonrpc": "2.0",
+      "result": {
+        "content": [
+          {
+            "text": "unknown tool bogus",
+            "type": "text"
+          }
+        ],
+        "isError": true
+      }
+    },
+    "error": null
+  },
+  {
+    "step": "ping",
+    "http": 200,
+    "body": {
+      "id": 9,
+      "jsonrpc": "2.0",
+      "result": {}
+    },
+    "error": null
+  },
+  {
+    "step": "unknown_method",
+    "http": 200,
+    "body": {
+      "error": {
+        "code": -32601,
+        "message": "method not found"
+      },
+      "id": 10,
+      "jsonrpc": "2.0"
+    },
+    "error": null
+  }
+]

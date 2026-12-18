@@ -1,0 +1,204 @@
+{
+  "steps": [
+    {
+      "ok": true,
+      "msg": "Saved panel width 440 capped to 380 at 860px (got 380.0)"
+    },
+    {
+      "ok": true,
+      "msg": "Auto-collapse at <1000px did not overwrite the saved hosts_collapsed preference"
+    },
+    {
+      "ok": true,
+      "msg": "reopened"
+    },
+    {
+      "ok": true,
+      "msg": "Manual hosts collapse persisted"
+    },
+    {
+      "ok": true,
+      "msg": "Drag shrank right panel to ~340 (got 340.0)"
+    },
+    {
+      "ok": true,
+      "msg": "MCP initialize returns session id"
+    },
+    {
+      "ok": true,
+      "msg": "local shell session is shared and listed"
+    },
+    {
+      "ok": true,
+      "msg": "Plain Ctrl+F reached the shell as 0x06 (got '06')"
+    },
+    {
+      "ok": true,
+      "msg": "Ctrl+Shift+F was consumed (nothing sent to the shell reader)"
+    },
+    {
+      "ok": true,
+      "msg": "Ctrl+C still sends 0x03 after closing search (got '03')"
+    },
+    {
+      "ok": true,
+      "msg": "Ctrl+click logged/opened the URL"
+    },
+    {
+      "ok": true,
+      "msg": "Browser opener received the URL"
+    },
+    {
+      "ok": true,
+      "msg": "Existing Ctrl+C copied the selection unchanged (got 'COPY_ME_123')"
+    },
+    {
+      "ok": true,
+      "msg": "Right-click Copy copied the selection (got 'COPY_ME_123')"
+    },
+    {
+      "ok": true,
+      "msg": "Right-click Paste pasted the single-line clipboard text"
+    },
+    {
+      "ok": true,
+      "msg": "Multi-line paste waited for confirmation"
+    },
+    {
+      "ok": true,
+      "msg": "Confirmed multi-line paste executed both lines"
+    },
+    {
+      "ok": true,
+      "msg": "Terminal accepts typing after closing search"
+    },
+    {
+      "ok": true,
+      "msg": "Search query was not typed into the terminal"
+    },
+    {
+      "ok": true,
+      "msg": "Theme selection persisted as dracula"
+    },
+    {
+      "ok": true,
+      "msg": "Font selection persisted as dejavu-sans-mono"
+    },
+    {
+      "ok": true,
+      "msg": "Theme switched live to paper-light"
+    },
+    {
+      "ok": true,
+      "msg": "Stop interrupted sleep 60 with stopped-by-user marker"
+    },
+    {
+      "ok": true,
+      "msg": "Esc denied dangerous rm -rf"
+    },
+    {
+      "ok": true,
+      "msg": "Read-only mode refuses run_command"
+    },
+    {
+      "ok": true,
+      "msg": "Runbook export from Activity tab works after layout changes"
+    }
+  ],
+  "logs": {
+    "initial_layout": {
+      "panel_width": 380.0,
+      "hosts_collapsed": false
+    },
+    "panel_after_drag": 340.0,
+    "initialize": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": {
+        "capabilities": {
+          "tools": {}
+        },
+        "instructions": "Shared terminal: the human sees everything you run, live, and can type in the same shell. Use run_command for normal commands; send_input for interactive programs.",
+        "protocolVersion": "2025-03-26",
+        "serverInfo": {
+          "name": "termshare",
+          "version": "0.2.0"
+        }
+      }
+    },
+    "plain_ctrl_f": "06",
+    "ctrl_shift_f_leak": "",
+    "ctrl_c_after_search": "03",
+    "url_audit": [
+      "{\"event\":\"opened link https://example.com/pr3-link\",\"id\":1,\"session\":1,\"ts\":\"2026-12-18T10:35:50.535334803+05:30\",\"who\":\"you\"}"
+    ],
+    "browser_log": "https://example.com/pr3-link\n",
+    "ctrl_c_clipboard": "COPY_ME_123",
+    "menu_copy_clipboard": "COPY_ME_123",
+    "paste_before_confirm": "lahiru@home:~$\n--- cursor: row 0, col 15 | alive ---",
+    "paste_after_confirm": "lahiru@home:~$ echo PASTE_ONE\nPASTE_ONE\nlahiru@home:~$ echo PASTE_TWO\nPASTE_TWO\nlahiru@home:~$\n--- cursor: row 4, col 15 | alive ---",
+    "screen_after_search": "line 16 needle https://example.com/link/16\nline 17 needle https://example.com/link/17\nline 18 needle https://example.com/link/18\nline 19 needle https://example.com/link/19\nline 20 needle https://example.com/link/20\nline 21 needle https://example.com/link/21\nline 22 needle https://example.com/link/22\nline 23 needle https://example.com/link/23\nline 24 needle https://example.com/link/24\nline 25 needle https://example.com/link/25\nline 26 needle https://example.com/link/26\nline 27 needle https://example.com/link/27\nline 28 needle https://example.com/link/28\nline 29 needle https://example.com/link/29\nline 30 needle https://example.com/link/30\nlahiru@home:~$ echo AFTER_SEARCH\nAFTER_SEARCH\nlahiru@home:~$\n--- cursor: row 17, col 15 | alive ---",
+    "stop_thread_alive": false,
+    "sleep_stop_result": [
+      200,
+      {
+        "id": 7,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "^C\n[stopped by user (Ctrl-C)]",
+              "type": "text"
+            }
+          ],
+          "isError": true
+        }
+      },
+      {
+        "content-type": "application/json",
+        "content-length": "118",
+        "connection": "close",
+        "date": "Fri, 18 Dec 2026 05:06:50 GMT"
+      }
+    ],
+    "danger_result": [
+      200,
+      {
+        "id": 8,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "Denied by user (or timed out).",
+              "type": "text"
+            }
+          ],
+          "isError": true
+        }
+      },
+      {
+        "content-type": "application/json",
+        "content-length": "118",
+        "connection": "close",
+        "date": "Fri, 18 Dec 2026 05:06:53 GMT"
+      }
+    ],
+    "readonly_refusal": {
+      "id": 9,
+      "jsonrpc": "2.0",
+      "result": {
+        "content": [
+          {
+            "text": "This session is read-only for AI: only read-only commands (ls, cat, df, ...) are allowed.",
+            "type": "text"
+          }
+        ],
+        "isError": true
+      }
+    },
+    "runbook_files": [
+      "termshare-runbook-20261218-103655.md"
+    ]
+  },
+  "ok": true
+}
