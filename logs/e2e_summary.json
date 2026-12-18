@@ -1,0 +1,185 @@
+{
+  "steps": [
+    {
+      "ok": true,
+      "msg": "MCP initialize returns session id"
+    },
+    {
+      "ok": true,
+      "msg": "palette created local shell session #1"
+    },
+    {
+      "ok": true,
+      "msg": "Ctrl+Shift+P did not leak into the terminal"
+    },
+    {
+      "ok": true,
+      "msg": "sleep 60 request returned after Stop"
+    },
+    {
+      "ok": true,
+      "msg": "Stop sent Ctrl-C and result says stopped by user"
+    },
+    {
+      "ok": true,
+      "msg": "Esc denied dangerous command; nothing created"
+    },
+    {
+      "ok": true,
+      "msg": "Read-only refuses run_command"
+    },
+    {
+      "ok": true,
+      "msg": "Runbook .md export from the Activity tab wrote a Markdown file"
+    },
+    {
+      "ok": true,
+      "msg": "Runbook includes who ran what and exit status"
+    },
+    {
+      "ok": true,
+      "msg": "Pause AI refuses tool calls globally"
+    },
+    {
+      "ok": true,
+      "msg": "Resume AI restores tool calls"
+    },
+    {
+      "ok": true,
+      "msg": "Rename host persisted"
+    },
+    {
+      "ok": true,
+      "msg": "Group host persisted"
+    },
+    {
+      "ok": true,
+      "msg": "Forget host persisted"
+    },
+    {
+      "ok": true,
+      "msg": "Import from ~/.ssh/config added host"
+    },
+    {
+      "ok": true,
+      "msg": "Opening saved host created a live session"
+    },
+    {
+      "ok": true,
+      "msg": "Recent hosts updated with opened host"
+    },
+    {
+      "ok": true,
+      "msg": "Hosts sidebar collapse persisted"
+    },
+    {
+      "ok": true,
+      "msg": "Right panel drag resized and persisted width (340.0 -> 440.0)"
+    },
+    {
+      "ok": true,
+      "msg": "Right panel width remembered after restart"
+    },
+    {
+      "ok": true,
+      "msg": "Hosts sidebar collapsed state remembered after restart"
+    }
+  ],
+  "logs": {
+    "initialize": {
+      "id": 1,
+      "jsonrpc": "2.0",
+      "result": {
+        "capabilities": {
+          "tools": {}
+        },
+        "instructions": "Shared terminal: the human sees everything you run, live, and can type in the same shell. Use run_command for normal commands; send_input for interactive programs.",
+        "protocolVersion": "2025-03-26",
+        "serverInfo": {
+          "name": "termshare",
+          "version": "0.2.0"
+        }
+      }
+    },
+    "read_screen_no_leak": "lahiru@home:~$ echo PR2_NO_LEAK\nPR2_NO_LEAK\nlahiru@home:~$\n--- cursor: row 2, col 15 | alive ---",
+    "sleep_stop_result": [
+      200,
+      {
+        "id": 5,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "^C\n[stopped by user (Ctrl-C)]",
+              "type": "text"
+            }
+          ],
+          "isError": true
+        }
+      },
+      {
+        "content-type": "application/json",
+        "content-length": "118",
+        "connection": "close",
+        "date": "Fri, 18 Dec 2026 03:30:43 GMT"
+      }
+    ],
+    "danger_result": [
+      200,
+      {
+        "id": 6,
+        "jsonrpc": "2.0",
+        "result": {
+          "content": [
+            {
+              "text": "Denied by user (or timed out).",
+              "type": "text"
+            }
+          ],
+          "isError": true
+        }
+      },
+      {
+        "content-type": "application/json",
+        "content-length": "118",
+        "connection": "close",
+        "date": "Fri, 18 Dec 2026 03:30:45 GMT"
+      }
+    ],
+    "readonly_refusal": {
+      "id": 7,
+      "jsonrpc": "2.0",
+      "result": {
+        "content": [
+          {
+            "text": "This session is read-only for AI: only read-only commands (ls, cat, df, ...) are allowed.",
+            "type": "text"
+          }
+        ],
+        "isError": true
+      }
+    },
+    "runbook_files": [
+      "termshare-runbook-20261218-090048.md"
+    ],
+    "paused_tool_call": {
+      "id": 8,
+      "jsonrpc": "2.0",
+      "result": {
+        "content": [
+          {
+            "text": "The user has paused AI access in termshare. Wait for them to resume it.",
+            "type": "text"
+          }
+        ],
+        "isError": true
+      }
+    },
+    "panel_width": {
+      "old": 340.0,
+      "new": 440.0
+    },
+    "panel_width_after_restart": 440.0
+  },
+  "ok": true
+}

@@ -1,0 +1,201 @@
+warning: unused dependency `winresource`
+  --> Cargo.toml:20:1
+   |
+20 | winresource = "0.1.34"
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `winresource`
+warning: `termshare` (manifest) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.16s
+--- build exit=0
+   Compiling termshare v0.2.0 (/home/lahiru/.openmausbot/task-workspaces/9f4afb03-41d0-4745-8c4f-6d9c1d173a6c/1b503887-7e47-489b-bc54-c2acf4913c3f/termshare)
+warning: unused dependency `winresource`
+  --> Cargo.toml:20:1
+   |
+20 | winresource = "0.1.34"
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `winresource`
+warning: `termshare` (manifest) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.47s
+     Running unittests src/main.rs (/home/lahiru/termshare-target/debug/build/termshare/b68087f92e6f5be5/out/termshare-b68087f92e6f5be5)
+
+running 27 tests
+test hub::tests::approval_toast_includes_risk_for_dangerous_commands ... ok
+test hub::tests::activity_filter_and_markdown_runbook ... ok
+test hub::tests::marker_ignores_echoed_printf_and_reads_exit_code ... ok
+test hub::tests::prompt_events_bel_and_st_terminators ... ok
+test hub::tests::raw_log_returns_data_since_offset ... ok
+test hub::tests::hide_init_removes_the_echoed_line_and_keeps_the_prompt ... ok
+test hub::tests::client_registry_tracks_activity_pause_and_revoke ... ok
+test hub::tests::session_mode_maps_to_existing_flags ... ok
+test settings::tests::host_search_and_grouping_use_name_args_group_and_last_used ... ok
+test safety::tests::dangerous_commands_are_flagged ... ok
+test mcp::tests::token_generation_and_file_roundtrip ... ok
+test safety::tests::read_only_commands_are_recognised ... ok
+test safety::tests::anything_that_changes_state_is_not_read_only ... ok
+test hub::tests::trim_echo_drops_command_and_marker_lines ... ok
+test settings::tests::old_settings_and_hosts_load_with_new_defaults ... ok
+test settings::tests::settings_roundtrip_and_defaults ... ok
+test settings::tests::ssh_config_hosts_are_imported_without_wildcards ... ok
+test ui::tests::bound_briefing_mentions_the_session ... ok
+test ui::tests::briefing_fills_placeholders_and_has_valid_json_example ... ok
+test ui::tests::claude_snippet_has_command_url_and_header ... ok
+test ui::tests::codex_snippets_are_valid_toml_shapes_and_escape_values ... ok
+test ui::tests::agent_colours_are_stable_and_truncation_keeps_a_tail_marker ... ok
+test ui::tests::opencode_and_other_json_snippets_parse_and_match_schema ... ok
+test ui::tests::palette_shortcut_is_ctrl_shift_p_not_a_plain_ctrl_letter ... ok
+test ui::tests::token_is_masked_and_never_shown_in_full ... ok
+test ui::tests::palette_filters_commands_hosts_sessions_and_ssh_targets ... ok
+test settings::tests::second_instance_pings_the_first ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+--- test exit=0
+   Compiling termshare v0.2.0 (/home/lahiru/.openmausbot/task-workspaces/9f4afb03-41d0-4745-8c4f-6d9c1d173a6c/1b503887-7e47-489b-bc54-c2acf4913c3f/termshare)
+warning: this `if` statement can be collapsed
+   --> src/hub.rs:737:9
+    |
+737 | /         if let Some(s) = self.get(id) {
+738 | |             if !s.alive.load(Ordering::SeqCst) {
+739 | |                 s.attempts.store(0, Ordering::SeqCst);
+740 | |                 s.feed_local("\r\n\x1b[2m[termshare] reconnecting…\x1b[0m\r\n");
+...   |
+746 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#collapsible_if
+    = note: `#[warn(clippy::collapsible_if)]` on by default
+help: collapse nested if block
+    |
+737 ~         if let Some(s) = self.get(id)
+738 ~             && !s.alive.load(Ordering::SeqCst) {
+739 |                 s.attempts.store(0, Ordering::SeqCst);
+...
+744 |                 self.wake();
+745 ~             }
+    |
+
+warning: this `if` statement can be collapsed
+   --> src/mcp.rs:171:5
+    |
+171 | /     if let Some(sid) = new_sid {
+172 | |         if let Ok(v) = sid.parse() {
+173 | |             resp.headers_mut().insert("mcp-session-id", v);
+174 | |         }
+175 | |     }
+    | |_____^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+171 ~     if let Some(sid) = new_sid
+172 ~         && let Ok(v) = sid.parse() {
+173 |             resp.headers_mut().insert("mcp-session-id", v);
+174 ~         }
+    |
+
+warning: used consecutive `str::replace` call
+   --> src/mcp.rs:329:59
+    |
+329 |                     let class = match safety::classify(&t.replace('\r', " ").replace('\n', " ")) {
+    |                                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: replace with: `replace(['\r', '\n'], " ")`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#collapsible_str_replace
+    = note: `#[warn(clippy::collapsible_str_replace)]` on by default
+
+warning: unnecessary `if let` since only the `Ok` variant of the iterator element is used
+   --> src/settings.rs:260:9
+    |
+260 | /         for conn in listener.incoming() {
+261 | |             if let Ok(mut c) = conn {
+262 | |                 let _ = c.set_read_timeout(Some(Duration::from_millis(500)));
+263 | |                 let mut buf = [0u8; 16];
+...   |
+268 | |         }
+    | |_________^
+    |
+help: try `.flatten()` and remove the `if let` statement in the for loop
+   --> src/settings.rs:261:13
+    |
+261 | /             if let Ok(mut c) = conn {
+262 | |                 let _ = c.set_read_timeout(Some(Duration::from_millis(500)));
+263 | |                 let mut buf = [0u8; 16];
+264 | |                 if c.read(&mut buf).unwrap_or(0) > 0 {
+...   |
+267 | |             }
+    | |_____________^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#manual_flatten
+    = note: `#[warn(clippy::manual_flatten)]` on by default
+help: try
+    |
+260 ~         for mut c in listener.incoming().flatten() {
+261 +             let _ = c.set_read_timeout(Some(Duration::from_millis(500)));
+262 +             let mut buf = [0u8; 16];
+263 +             if c.read(&mut buf).unwrap_or(0) > 0 {
+264 +                 on_show();
+265 +             }
+266 +         }
+    |
+
+warning: this `if` statement can be collapsed
+   --> src/ui.rs:213:13
+    |
+213 | /             if v[1] == "o" {
+214 | |                 if let (Some(t), Some(d)) = (v[0].as_f64(), v[2].as_str()) {
+215 | |                     events.push((t, d.to_string()));
+216 | |                 }
+217 | |             }
+    | |_____________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#collapsible_if
+help: collapse nested if block
+    |
+213 ~             if v[1] == "o"
+214 ~                 && let (Some(t), Some(d)) = (v[0].as_f64(), v[2].as_str()) {
+215 |                     events.push((t, d.to_string()));
+216 ~                 }
+    |
+
+warning: this `if` statement can be collapsed
+    --> src/ui.rs:3230:9
+     |
+3230 | /         if let Some(sel) = &self.sel {
+3231 | |             if sel.session != s.id || sel.scroll != cur_scroll {
+3232 | |                 self.sel = None;
+3233 | |             }
+3234 | |         }
+     | |_________^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#collapsible_if
+help: collapse nested if block
+     |
+3230 ~         if let Some(sel) = &self.sel
+3231 ~             && (sel.session != s.id || sel.scroll != cur_scroll) {
+3232 |                 self.sel = None;
+3233 ~             }
+     |
+
+warning: this expression creates a reference which is immediately dereferenced by the compiler
+    --> src/ui.rs:3351:88
+     |
+3351 | ...                   Some(cell) if !cell.contents().is_empty() => line.push_str(&cell.contents()),
+     |                                                                                  ^^^^^^^^^^^^^^^^ help: change this to: `cell.contents()`
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#needless_borrow
+     = note: `#[warn(clippy::needless_borrow)]` on by default
+
+warning: `termshare` (bin "termshare") generated 7 warnings (run `cargo clippy --fix --bin "termshare" -p termshare -- ` to apply 7 suggestions)
+warning: unused dependency `winresource`
+  --> Cargo.toml:20:1
+   |
+20 | winresource = "0.1.34"
+   | ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `winresource`
+warning: `termshare` (manifest) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.60s
+--- clippy exit=0
