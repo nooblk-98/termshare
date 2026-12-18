@@ -28,6 +28,10 @@ pub enum Icon {
     Plug,
     ChevronUp,
     ChevronDown,
+    Lock,
+    Eye,
+    Keyboard,
+    Bolt,
 }
 
 fn pt(c: Pos2, r: f32, x: f32, y: f32) -> Pos2 {
@@ -170,6 +174,51 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         Icon::ChevronDown => {
             line(pt(c, r, -0.42, -0.2), pt(c, r, 0.0, 0.24));
             line(pt(c, r, 0.0, 0.24), pt(c, r, 0.42, -0.2));
+        }
+        Icon::Lock => {
+            let body = Rect::from_center_size(c + Vec2::new(0.0, r * 0.2), Vec2::new(r * 0.95, r * 0.7));
+            painter.rect_stroke(body, CornerRadius::same(2), st, StrokeKind::Inside);
+            let shackle = vec![
+                pt(c, r, -0.26, -0.15),
+                pt(c, r, -0.26, -0.4),
+                pt(c, r, -0.1, -0.6),
+                pt(c, r, 0.1, -0.6),
+                pt(c, r, 0.26, -0.4),
+                pt(c, r, 0.26, -0.15),
+            ];
+            painter.add(egui::Shape::line(shackle, st));
+        }
+        Icon::Eye => {
+            let mut top = Vec::new();
+            let mut bottom = Vec::new();
+            for i in 0..=16 {
+                let x = -0.78 + 1.56 * (i as f32 / 16.0);
+                let y = 0.42 * (1.0 - (x / 0.78) * (x / 0.78));
+                top.push(pt(c, r, x, -y));
+                bottom.push(pt(c, r, x, y));
+            }
+            painter.add(egui::Shape::line(top, st));
+            painter.add(egui::Shape::line(bottom, st));
+            painter.circle_stroke(c, r * 0.2, st);
+        }
+        Icon::Keyboard => {
+            let body = Rect::from_center_size(c, Vec2::new(r * 1.6, r * 0.96));
+            painter.rect_stroke(body, CornerRadius::same(2), st, StrokeKind::Inside);
+            for i in 0..4 {
+                painter.circle_filled(pt(c, r, -0.48 + i as f32 * 0.32, -0.14), r * 0.06, color);
+            }
+            line(pt(c, r, -0.32, 0.18), pt(c, r, 0.32, 0.18));
+        }
+        Icon::Bolt => {
+            let pts = vec![
+                pt(c, r, 0.18, -0.72),
+                pt(c, r, -0.4, 0.1),
+                pt(c, r, -0.02, 0.1),
+                pt(c, r, -0.18, 0.72),
+                pt(c, r, 0.4, -0.12),
+                pt(c, r, 0.02, -0.12),
+            ];
+            painter.add(egui::Shape::closed_line(pts, thin));
         }
     }
 }

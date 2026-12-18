@@ -78,9 +78,9 @@ impl Default for Settings {
             panel_collapsed: false,
             hosts_collapsed: false,
             recent_hosts: vec![],
-            theme: "material-dark".to_string(),
+            theme: "harbor".to_string(),
             ui_theme: "light".to_string(),
-            font_family: "cascadia-mono".to_string(),
+            font_family: "red-hat-mono".to_string(),
         }
     }
 }
@@ -298,8 +298,8 @@ mod tests {
         assert_eq!(s.panel_width, 340.0);
         assert!(!s.panel_collapsed && !s.hosts_collapsed);
         assert!(s.recent_hosts.is_empty());
-        assert_eq!(s.theme, "material-dark");
-        assert_eq!(s.font_family, "cascadia-mono");
+        assert_eq!(s.theme, "harbor");
+        assert_eq!(s.font_family, "red-hat-mono");
         assert_eq!(s.hosts[0].group, "");
         assert_eq!(s.hosts[0].last_used, None);
 
