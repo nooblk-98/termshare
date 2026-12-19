@@ -124,7 +124,7 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
 static THEMES: [TerminalTheme; 12] = [
     TerminalTheme {
         id: "material-dark",
-        name: "Material Dark (default)",
+        name: "Material Dark",
         fg: DEF_FG,
         bg: DEF_BG,
         cursor: rgb(220, 220, 220),
@@ -141,7 +141,7 @@ static THEMES: [TerminalTheme; 12] = [
     },
     TerminalTheme {
         id: "harbor",
-        name: "Harbor (teal navy)",
+        name: "Harbor (teal navy, default)",
         fg: rgb(0xD6, 0xE2, 0xEA),
         bg: rgb(0x13, 0x21, 0x2C),
         cursor: rgb(0xD6, 0xE2, 0xEA),
@@ -690,6 +690,9 @@ pub struct App {
     renaming: Option<(u32, String)>,
     show_settings: bool,
     settings_section: SettingsSection,
+    /// Bumped whenever the settings page opens or the category changes, so the
+    /// content scrolls back to the top.
+    settings_scroll_epoch: u64,
     replay: Option<Replay>,
     recordings: Vec<std::path::PathBuf>,
     crashed: bool,
@@ -833,6 +836,7 @@ impl App {
             renaming: None,
             show_settings: false,
             settings_section: SettingsSection::Appearance,
+            settings_scroll_epoch: 0,
             replay: None,
             recordings: vec![],
             crashed,
@@ -1848,6 +1852,7 @@ impl App {
             }
             PaletteAction::OpenSettings => {
                 self.show_settings = true;
+                self.settings_scroll_epoch = self.settings_scroll_epoch.wrapping_add(1);
                 self.recordings = list_recordings();
             }
             PaletteAction::ToggleHostsSidebar => {
@@ -1909,6 +1914,7 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icons::icon_button(ui, Icon::Gear, 17, "Settings", false).clicked() {
                             self.show_settings = true;
+                            self.settings_scroll_epoch = self.settings_scroll_epoch.wrapping_add(1);
                             self.recordings = list_recordings();
                         }
                         if icons::icon_text_button(ui, Icon::Search, "Commands", false, false)
@@ -4257,8 +4263,10 @@ impl App {
                 ui.label(small("SETTINGS", pal().outline));
                 ui.add_space(4.0);
                 for s in SettingsSection::ALL {
-                    if settings_nav_item(ui, s.icon(), s.label(), section == s) {
+                    if settings_nav_item(ui, s.icon(), s.label(), section == s) && section != s {
                         section = s;
+                        self.settings_section = s;
+                        self.settings_scroll_epoch = self.settings_scroll_epoch.wrapping_add(1);
                     }
                     ui.add_space(2.0);
                 }
@@ -4271,7 +4279,10 @@ impl App {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(pal().bg).inner_margin(Margin::same(0)))
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("settings_scroll", self.settings_scroll_epoch))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                     egui::Frame::new()
                         .inner_margin(Margin::symmetric(28, 22))
                         .show(ui, |ui| {
@@ -5202,7 +5213,9 @@ fn settings_row(ui: &mut egui::Ui, title: &str, desc: &str, add: impl FnOnce(&mu
 /// Key-value line for the About section.
 fn info_row(ui: &mut egui::Ui, key: &str, value: &str) {
     ui.horizontal(|ui| {
-        ui.add_sized([120.0, 18.0], egui::Label::new(small(key, pal().on_var)));
+        ui.allocate_ui_with_layout(Vec2::new(120.0, 18.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.label(small(key, pal().on_var));
+        });
         ui.add(egui::Label::new(mono(value).color(pal().on)).wrap());
     });
 }

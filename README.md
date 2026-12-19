@@ -12,6 +12,11 @@ Download `termshare-setup-<version>.exe` from the Releases page and run it. It i
 adds a Start Menu entry (optional desktop shortcut) and an uninstaller. A portable `.zip` is also published.
 The installer is not code-signed yet, so Windows SmartScreen may warn on first run.
 
+## What's new in 0.4.1
+- Settings: the content now scrolls back to the top when you open the page or pick another category.
+- Settings → About & diagnostics: the info table is left-aligned.
+- Theme names now match the default: Harbor is marked as the default, Material Dark no longer is.
+
 ## What's new in 0.4.0
 - New full-page **Settings** screen with a category sidebar, on/off switches, terminal theme preview cards, and a keyboard
   shortcut reference. Click the gear or run **Settings** in the command palette; **Esc** or **Back to terminal** returns.
@@ -148,7 +153,7 @@ Dev options: `--no-approval` launch flag; `TERMSHARE_SHELL` / `TERMSHARE_SHELL_A
 - `.github/workflows/release.yml` runs on tags `v*` (the tag must match the version in `Cargo.toml`): it builds the release exe,
   the installer and a portable zip, writes SHA256 checksums and publishes a GitHub Release.
 
-      git tag v0.4.0 && git push origin v0.4.0
+      git tag v0.4.1 && git push origin v0.4.1
 
 ## Known limits
 `run_command` assumes a POSIX shell on the remote and leaves a visible marker line in the terminal.
