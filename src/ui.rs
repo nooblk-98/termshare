@@ -1290,6 +1290,36 @@ fn small(t: impl Into<String>, color: Color32) -> RichText {
     RichText::new(t.into()).size(11.0).color(color)
 }
 
+/// Single-line host input with an "ssh" prefix inside the text edit, so the
+/// prefix, hint, and typed text share one font and one baseline.
+fn ssh_field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32) -> egui::Response {
+    let p = pal();
+    let font = FontId::monospace(12.0);
+    Frame::new()
+        .fill(p.lowest)
+        .stroke(Stroke::new(1.0, p.outline_var))
+        .corner_radius(CornerRadius::same(R_CTRL))
+        .inner_margin(Margin::symmetric(10, 0))
+        .show(ui, |ui| {
+            ui.allocate_ui_with_layout(
+                Vec2::new((width - 20.0).max(40.0), 32.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(value)
+                            .frame(Frame::NONE)
+                            .font(font.clone())
+                            .prefix(RichText::new("ssh ").font(font.clone()).color(p.on_var))
+                            .hint_text(RichText::new(hint.to_owned()).font(font.clone()).color(p.outline))
+                            .desired_width(f32::INFINITY),
+                    )
+                },
+            )
+            .inner
+        })
+        .inner
+}
+
 fn dot(ui: &mut egui::Ui, color: Color32) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
     ui.painter().circle_filled(r.center(), 3.5, color);
@@ -1884,30 +1914,12 @@ impl App {
                         }
                     });
                 });
-                let mut enter = false;
-                Frame::new()
-                    .fill(pal().lowest)
-                    .stroke(Stroke::new(1.0, pal().outline_var))
-                    .corner_radius(CornerRadius::same(R_CTRL))
-                    .inner_margin(Margin::symmetric(8, 5))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(mono("ssh").color(pal().on_var));
-                            let w = ui.available_width();
-                            let r = ui.add(
-                                egui::TextEdit::singleline(&mut quick_input)
-                                    .frame(Frame::NONE)
-                                    .font(egui::TextStyle::Monospace)
-                                    .hint_text("user@host -p 22")
-                                    .desired_width(w),
-                            );
-                            if self.focus_ssh_input {
-                                r.request_focus();
-                                self.focus_ssh_input = false;
-                            }
-                            enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                        });
-                    });
+                let r = ssh_field(ui, &mut quick_input, "user@host -p 22", ui.available_width());
+                if self.focus_ssh_input {
+                    r.request_focus();
+                    self.focus_ssh_input = false;
+                }
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 ui.horizontal_wrapped(|ui| {
                     if primary_btn(ui, "Connect", false).clicked() {
                         connect_now = true;
@@ -3751,27 +3763,8 @@ impl eframe::App for App {
                             Layout::left_to_right(Align::Center),
                             |ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                Frame::new()
-                                    .fill(p.lowest)
-                                    .stroke(Stroke::new(1.0, p.outline_var))
-                                    .corner_radius(CornerRadius::same(R_CTRL))
-                                    .inner_margin(Margin::symmetric(10, 6))
-                                    .show(ui, |ui| {
-                                        ui.set_width(field_w - 20.0);
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 6.0;
-                                            ui.label(mono("ssh").color(p.on_var));
-                                            let w = ui.available_width();
-                                            let r = ui.add(
-                                                egui::TextEdit::singleline(&mut self.empty_ssh_input)
-                                                    .frame(Frame::NONE)
-                                                    .font(egui::TextStyle::Monospace)
-                                                    .hint_text(RichText::new("user@host").size(12.0).color(p.outline))
-                                                    .desired_width(w),
-                                            );
-                                            enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                                        });
-                                    });
+                                let r = ssh_field(ui, &mut self.empty_ssh_input, "user@host", field_w);
+                                enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                                 let b = egui::Button::new(RichText::new("Connect").size(14.0).color(p.on_primary))
                                     .fill(p.primary)
                                     .stroke(Stroke::NONE)

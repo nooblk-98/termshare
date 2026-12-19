@@ -15,6 +15,12 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
 If an older all-users copy is in `C:\Program Files\termshare`, remove it once in Windows Settings → Apps (this one
 time needs admin). The per-user installer uses a separate entry, so both copies can sit side by side.
 
+## What's new in 0.6.4
+
+- **Fixed the quick-connect field alignment.** In the sidebar and on the start screen, the `ssh` prefix, the hint
+  (`user@host` or `user@host -p 22`), and the text you type now share one font, one size, and one baseline. The field
+  height also matches the Connect button.
+
 ## What's new in 0.6.3
 
 - **Manual installs work while termshare is in the tray.** Before Setup asks running apps to close, it writes a short-lived
