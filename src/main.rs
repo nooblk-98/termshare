@@ -11,6 +11,7 @@ mod settings;
 mod timeline;
 mod tray;
 mod ui;
+mod update;
 
 use std::sync::atomic::Ordering;
 

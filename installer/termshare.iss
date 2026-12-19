@@ -36,3 +36,10 @@ Name: "{autodesktop}\termshare"; Filename: "{app}\termshare.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\termshare.exe"; Description: "Launch termshare"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\termshare.exe"; Flags: nowait; Check: IsRelaunch
+
+[Code]
+function IsRelaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;

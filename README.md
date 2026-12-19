@@ -15,6 +15,20 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
 If an older all-users copy is in `C:\Program Files\termshare`, remove it once in Windows Settings → Apps (this one
 time needs admin). The per-user installer uses a separate entry, so both copies can sit side by side.
 
+## What's new in 0.6.0
+
+- **In-app updates:** open **Settings → About & diagnostics** and termshare checks GitHub for the latest release. It shows
+  "You have the latest version." or the new version with a **Download update** button. After the download, click
+  **Install and restart**: termshare downloads the per-user installer, starts it silently, closes and opens again as the
+  new version. No browser and no admin prompt. Open sessions close when the app restarts.
+- The updater accepts only `https://github.com/nooblk-98/termshare/releases/download/...` links from a published (not
+  draft or pre-release) release, and uses `curl.exe` that ships with Windows 10 and 11.
+- The repository is public, so checks and downloads need no account or token. If it ever becomes private again, paste a
+  fine-grained token for `nooblk-98/termshare` with **Contents: Read-only** into **Settings → About & diagnostics →
+  Updates → GitHub token** and click **Save token**. The token is saved as `%APPDATA%\termshare\github_token` and is
+  never shown in diagnostics. `TERMSHARE_GITHUB_TOKEN` overrides the saved token (dev option).
+- The installer accepts `/RELAUNCH=1` to open termshare again after a silent install (used by the in-app updater).
+
 ## What's new in 0.5.2
 
 - New look: warmer neutral grays and one teal accent replace the default blue and cool gray. The logo and app icon are a
@@ -133,6 +147,8 @@ time needs admin). The per-user installer uses a separate entry, so both copies 
 - **Settings page.** Click the gear (or run **Settings** in the command palette) to open a full-window settings page with
   a category sidebar: **Appearance**, **AI & approvals**, **MCP & agents**, **App & sessions**, **Recordings**, and
   **About & diagnostics**. Changes save at once. **Back to terminal** or **Esc** returns to the terminal.
+- **Updates** are in **Settings → About & diagnostics**: check GitHub, download the per-user installer and install it
+  with **Install and restart**. No browser and no admin prompt.
 - **Appearance:** interface Light (default) / Dark switch saved as `ui_theme`; four terminal colour theme cards with a
   live preview — Harbor (default), Material Dark, Paper Light and High Contrast —
   persist as `theme`; font choice (Red Hat Mono default, Cascadia Mono, Consolas, JetBrains Mono, DejaVu Sans Mono, or

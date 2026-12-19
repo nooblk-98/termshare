@@ -588,6 +588,9 @@ pub struct App {
     window_narrow: bool,
     narrow_hosts_override: bool,
     hosts_effective_collapsed: bool,
+    updater: crate::update::Updater,
+    /// Text typed into the GitHub token field in Settings → About (never filled from disk).
+    gh_token_edit: String,
     _tray: Option<crate::tray::Tray>,
 }
 
@@ -729,6 +732,8 @@ impl App {
             window_narrow: false,
             narrow_hosts_override: false,
             hosts_effective_collapsed: false,
+            updater: Default::default(),
+            gh_token_edit: String::new(),
             _tray: tray,
             hub,
             selected,
@@ -3440,6 +3445,14 @@ impl eframe::App for App {
                 ctx.request_repaint_after(Duration::from_millis(33));
             }
         }
+        if self.updater.poll() {
+            // The installer has started; close so it can replace the exe and open the new version.
+            self.hub.quit_requested.store(true, Ordering::SeqCst);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if self.updater.busy() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
 
         let sessions = self.hub.sessions();
         if self.current().is_none() {
@@ -4170,6 +4183,7 @@ impl App {
                                     }
                                 }
                                 SettingsSection::About => {
+                                    self.settings_updates(ui);
                                     let status = self.hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
                                     let port = std::fs::read_to_string(crate::settings::port_file()).unwrap_or_else(|_| "unknown".into());
                                     settings_group(ui, "About", "", |ui| {
@@ -4216,6 +4230,9 @@ impl App {
                 });
             });
         self.settings_section = section;
+        if section == SettingsSection::About && matches!(self.updater.phase(), crate::update::Phase::Idle) {
+            self.updater.check();
+        }
 
         if let Some(p) = replay_pick {
             self.replay = Replay::load(&p);
@@ -4261,6 +4278,130 @@ impl App {
                 install_fonts(ctx, &st.font_family);
                 ctx.request_repaint();
             }
+        }
+    }
+
+    /// Update controls shown at the top of Settings → About & diagnostics.
+    fn settings_updates(&mut self, ui: &mut egui::Ui) {
+        use crate::update::Phase;
+        let phase = self.updater.phase().clone();
+        let has_token = crate::update::has_token();
+        let mut token_edit = std::mem::take(&mut self.gh_token_edit);
+        let mut act: Option<u8> = None; // 0 = check, 1 = download, 2 = install, 3 = save token, 4 = remove token
+        settings_group(
+            ui,
+            "Updates",
+            "Check GitHub for a new version and install it without a browser. The installer is per-user, so it never asks for admin rights.",
+            |ui| {
+                ui.label(small(format!("Installed version: {}", env!("CARGO_PKG_VERSION")), pal().on));
+                ui.add_space(4.0);
+                match &phase {
+                    Phase::Idle => {
+                        if secondary_btn(ui, "Check for updates", false).clicked() {
+                            act = Some(0);
+                        }
+                    }
+                    Phase::Checking => {
+                        ui.label(small("Checking GitHub…", pal().on_var));
+                    }
+                    Phase::UpToDate => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(small("You have the latest version.", pal().on_var));
+                            if secondary_btn(ui, "Check again", false).clicked() {
+                                act = Some(0);
+                            }
+                        });
+                    }
+                    Phase::Available { version, .. } => {
+                        ui.label(small(format!("Version {version} is available."), pal().on));
+                        ui.add_space(4.0);
+                        if primary_btn(ui, "Download update", false).clicked() {
+                            act = Some(1);
+                        }
+                    }
+                    Phase::Downloading { version } => {
+                        ui.label(small(format!("Downloading termshare {version}…"), pal().on_var));
+                    }
+                    Phase::Ready { version, .. } => {
+                        ui.label(small(
+                            format!(
+                                "Version {version} is downloaded. termshare closes and opens again to finish. Open sessions close."
+                            ),
+                            pal().on_var,
+                        ));
+                        ui.add_space(4.0);
+                        if primary_btn(ui, "Install and restart", false).clicked() {
+                            act = Some(2);
+                        }
+                    }
+                    Phase::Installing { version } => {
+                        ui.label(small(format!("Installing termshare {version}…"), pal().on_var));
+                    }
+                    Phase::Failed(e) => {
+                        ui.label(small(e.clone(), pal().error));
+                        ui.add_space(4.0);
+                        if secondary_btn(ui, "Try again", false).clicked() {
+                            act = Some(0);
+                        }
+                    }
+                }
+                ui.add_space(12.0);
+                ui.label(small(
+                    if has_token {
+                        "GitHub token: saved in the app data folder."
+                    } else {
+                        "GitHub token: not set (not needed while the repository is public)."
+                    },
+                    pal().on_var,
+                ));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut token_edit)
+                            .password(true)
+                            .desired_width(300.0)
+                            .hint_text("github_pat_…"),
+                    );
+                    if secondary_btn(ui, "Save token", false).clicked() {
+                        act = Some(3);
+                    }
+                    if has_token && secondary_btn(ui, "Remove token", false).clicked() {
+                        act = Some(4);
+                    }
+                });
+                ui.label(small(
+                    "Only needed if the repository becomes private: a fine-grained token for nooblk-98/termshare with Contents: Read-only.",
+                    pal().on_var,
+                ));
+            },
+        );
+        self.gh_token_edit = token_edit;
+        match (act, phase) {
+            (Some(0), _) => self.updater.check(),
+            (Some(1), Phase::Available { version, url }) => self.updater.download(&version, &url),
+            (Some(2), Phase::Ready { version, path }) => self.updater.install(&version, &path),
+            (Some(3), _) => {
+                if self.gh_token_edit.trim().is_empty() {
+                    self.toast("Paste a GitHub token first");
+                } else {
+                    match crate::update::save_token(&self.gh_token_edit) {
+                        Ok(()) => {
+                            self.gh_token_edit.clear();
+                            self.updater.reset();
+                            self.toast("GitHub token saved");
+                        }
+                        Err(e) => self.toast(e),
+                    }
+                }
+            }
+            (Some(4), _) => match crate::update::save_token("") {
+                Ok(()) => {
+                    self.updater.reset();
+                    self.toast("GitHub token removed");
+                }
+                Err(e) => self.toast(e),
+            },
+            _ => {}
         }
     }
 
