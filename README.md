@@ -12,6 +12,22 @@ Download `termshare-setup-<version>.exe` from the Releases page and run it. It i
 adds a Start Menu entry (optional desktop shortcut) and an uninstaller. A portable `.zip` is also published.
 The installer is not code-signed yet, so Windows SmartScreen may warn on first run.
 
+## What's new in 0.5.2
+
+- New look: warmer neutral grays and one teal accent replace the default blue and cool gray. The logo and app icon are a
+  simple teal mark with `>_`.
+- Simpler empty state: one host field with a Connect button, two quiet links (**Open local shell**, **Connect an agent**)
+  and plain-text recent hosts. The three cards are gone.
+- Fewer boxes: settings groups, the right panel, activity entries, sidebar sessions and recent lists use flat sections
+  and thin lines. Tabs in the right panel and the session strip are plain text with an underline.
+- Fewer badges: status markers are plain text with a dot, and the recent hosts row has no dots.
+- Calmer text: one font size scale (11, 12, 14, 16, 24), less bold text, and "…" on every action that opens a dialog.
+  Removed filler copy ("PowerShell on this PC.", "You approve each command.", the About tagline) and the
+  "Changes save automatically" note in Settings (changes always save at once).
+- Sharper corners: one radius scale (4 for small marks, 6 for controls, 8 for cards).
+- Settings: a wider font size slider and plain-text links for **Back to terminal** and **Commands**.
+- The side panels no longer draw extra border lines next to the window edge.
+
 ## What's new in 0.5.1
 - The empty state now matches the mock: a full-width **Start a session** screen with the logo, a short subtitle and three
   cards: **Connect to a host** (with `ssh` field and Connect button), **Open a local shell** and **Connect an AI agent**.

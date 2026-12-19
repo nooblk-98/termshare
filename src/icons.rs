@@ -20,7 +20,6 @@ pub enum Icon {
     Shield,
     Pulse,
     Terminal,
-    Server,
     PanelLeft,
     PanelRight,
     Ellipsis,
@@ -41,7 +40,6 @@ pub enum Icon {
     SunLight,
     HalfMoon,
     ArrowLeft,
-    CheckCircle,
 }
 
 fn pt(c: Pos2, r: f32, x: f32, y: f32) -> Pos2 {
@@ -145,14 +143,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line(pt(c, r, -0.45, -0.24), pt(c, r, -0.15, 0.0));
             line(pt(c, r, -0.15, 0.0), pt(c, r, -0.45, 0.24));
             line(pt(c, r, 0.05, 0.26), pt(c, r, 0.45, 0.26));
-        }
-        Icon::Server => {
-            let top = Rect::from_min_max(pt(c, r, -0.72, -0.68), pt(c, r, 0.72, -0.08));
-            let bot = Rect::from_min_max(pt(c, r, -0.72, 0.12), pt(c, r, 0.72, 0.72));
-            painter.rect_stroke(top, CornerRadius::same(2), st, StrokeKind::Inside);
-            painter.rect_stroke(bot, CornerRadius::same(2), st, StrokeKind::Inside);
-            painter.circle_filled(pt(c, r, -0.46, -0.38), r * 0.10, color);
-            painter.circle_filled(pt(c, r, -0.46, 0.42), r * 0.10, color);
         }
         Icon::PanelLeft => {
             let q = Rect::from_center_size(c, Vec2::new(r * 1.55, r * 1.3));
@@ -306,11 +296,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line(pt(c, r, 0.55, 0.0), pt(c, r, -0.55, 0.0));
             painter.add(egui::Shape::line(vec![pt(c, r, -0.20, -0.35), pt(c, r, -0.55, 0.0), pt(c, r, -0.20, 0.35)], st));
         }
-        Icon::CheckCircle => {
-            painter.circle_stroke(c, r * 0.72, st);
-            line(pt(c, r, -0.30, 0.02), pt(c, r, -0.06, 0.26));
-            line(pt(c, r, -0.06, 0.26), pt(c, r, 0.34, -0.20));
-        }
     }
 }
 
@@ -351,6 +336,26 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: impl IconSize, tooltip: &str, 
     };
     paint_icon(ui.painter(), rect.shrink(6.0), icon, color);
     resp.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Plain text button with a leading icon: no box, the text colour changes on hover.
+pub fn icon_link_button(ui: &mut Ui, icon: Icon, text: &str) -> Response {
+    let font = FontId::proportional(14.0);
+    let text_w = ui
+        .ctx()
+        .fonts_mut(|f| f.layout_no_wrap(text.to_string(), font.clone(), pal().on).size().x);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(16.0 + 6.0 + text_w + 10.0, 28.0), Sense::click());
+    let col = if resp.hovered() { pal().on } else { pal().on_var };
+    let icon_rect = Rect::from_center_size(Pos2::new(rect.left() + 8.0, rect.center().y), Vec2::splat(16.0));
+    paint_icon(ui.painter(), icon_rect, icon, col);
+    ui.painter().text(
+        Pos2::new(rect.left() + 22.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        font,
+        col,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Pill/button with a painted icon and text (used instead of ad-hoc glyphs).
