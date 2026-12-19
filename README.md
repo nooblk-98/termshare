@@ -12,6 +12,23 @@ Download `termshare-setup-<version>.exe` from the Releases page and run it. It i
 adds a Start Menu entry (optional desktop shortcut) and an uninstaller. A portable `.zip` is also published.
 The installer is not code-signed yet, so Windows SmartScreen may warn on first run.
 
+## What's new in 0.4.0
+- New full-page **Settings** screen with a category sidebar, on/off switches, terminal theme preview cards, and a keyboard
+  shortcut reference. Click the gear or run **Settings** in the command palette; **Esc** or **Back to terminal** returns.
+- Safer MCP server: the token is compared in constant time, the Origin check accepts only exact loopback hosts, and
+  `tools/call` requires a valid `Mcp-Session-Id` (so per-agent Pause and Disconnect cannot be bypassed).
+- `close_session` always asks for approval.
+- Better dangerous-command check: chained commands are split and checked part by part, more flag variants are caught
+  (`rm --recursive --force /`, `rm -rf "$HOME"`, `sudo -i`, `chmod -R 000 /`, ...), and display-only commands such as
+  `echo "rm -rf /"` no longer trigger a false alarm.
+- Settings and token files are written atomically. Read/write errors go to `error.log` instead of being dropped.
+- Activity is capped at 5000 entries, `read_output` returns at most 64 KiB per call, quoted ssh arguments work, and the
+  real bound MCP port is saved to `%APPDATA%\termshare\port`.
+- Footer shows the MCP server state. **Settings → About & diagnostics → Copy diagnostics** copies a bug-report summary
+  without the token.
+- CI runs on Windows and Linux, and Clippy warnings now fail the build.
+- The token file gets owner-only permissions on Unix.
+
 ## Using it
 - **Layout.** Collapsible **Hosts** sidebar on the left (quick connect, saved hosts with search and groups, import from `~/.ssh/config`),
   the terminal in the middle, and a **resizable** right panel remembered across restarts with tabs **Agents | Approvals | Activity**.
@@ -131,7 +148,7 @@ Dev options: `--no-approval` launch flag; `TERMSHARE_SHELL` / `TERMSHARE_SHELL_A
 - `.github/workflows/release.yml` runs on tags `v*` (the tag must match the version in `Cargo.toml`): it builds the release exe,
   the installer and a portable zip, writes SHA256 checksums and publishes a GitHub Release.
 
-      git tag v0.1.0 && git push origin v0.1.0
+      git tag v0.4.0 && git push origin v0.4.0
 
 ## Known limits
 `run_command` assumes a POSIX shell on the remote and leaves a visible marker line in the terminal.
