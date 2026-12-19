@@ -1316,6 +1316,7 @@ fn ssh_field(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32) -> e
                     ui.add(
                         egui::TextEdit::singleline(value)
                             .frame(Frame::NONE)
+                            .align(egui::Align2::LEFT_CENTER)
                             .font(font.clone())
                             .prefix(RichText::new("ssh ").font(font.clone()).color(p.on_var))
                             .hint_text(RichText::new(hint.to_owned()).font(font.clone()).color(p.outline))
@@ -1967,23 +1968,30 @@ impl App {
                 }
                 ui.add_space(10.0);
                 ui.label(small("Saved hosts", pal().on_var));
+                let field_w = ui.available_width();
                 Frame::new()
                     .fill(pal().lowest)
                     .stroke(Stroke::new(1.0, pal().outline_var))
                     .corner_radius(CornerRadius::same(R_CTRL))
-                    .inner_margin(Margin::symmetric(8, 4))
+                    .inner_margin(Margin::symmetric(10, 0))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                            icons::paint_icon(ui.painter(), r, Icon::Search, pal().on_var);
-                            let w = ui.available_width();
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.host_search)
-                                    .frame(Frame::NONE)
-                                    .hint_text("Search hosts")
-                                    .desired_width(w),
-                            );
-                        });
+                        // Fixed-height row with both the icon and the text centred in it.
+                        ui.allocate_ui_with_layout(
+                            Vec2::new((field_w - 20.0).max(40.0), 30.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                icons::paint_icon(ui.painter(), r, Icon::Search, pal().on_var);
+                                let w = ui.available_width();
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.host_search)
+                                        .frame(Frame::NONE)
+                                        .align(egui::Align2::LEFT_CENTER)
+                                        .hint_text("Search hosts")
+                                        .desired_width(w),
+                                );
+                            },
+                        );
                     });
                 ui.add_space(2.0);
 
@@ -2833,11 +2841,11 @@ impl App {
                     .frame(window_frame())
                     .show(ctx, |ui| {
                         ui.label(small("Name", pal().on_var));
-                        ui.add(egui::TextEdit::singleline(name).desired_width(280.0));
+                        ui.add(egui::TextEdit::singleline(name).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
                         ui.label(small("ssh arguments (e.g. user@host -p 2222)", pal().on_var));
-                        ui.add(egui::TextEdit::singleline(args).desired_width(280.0));
+                        ui.add(egui::TextEdit::singleline(args).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
                         ui.label(small("Group (optional)", pal().on_var));
-                        ui.add(egui::TextEdit::singleline(group).desired_width(280.0));
+                        ui.add(egui::TextEdit::singleline(group).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if primary_btn(ui, "Save", false).clicked() {
@@ -2858,7 +2866,7 @@ impl App {
                     .frame(window_frame())
                     .show(ctx, |ui| {
                         ui.label(small("Host name", pal().on_var));
-                        ui.add(egui::TextEdit::singleline(name).desired_width(280.0));
+                        ui.add(egui::TextEdit::singleline(name).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if primary_btn(ui, "Save", false).clicked() {
@@ -2880,7 +2888,7 @@ impl App {
                     .show(ctx, |ui| {
                         let _ = idx;
                         ui.label(small("Group name (empty = Ungrouped)", pal().on_var));
-                        ui.add(egui::TextEdit::singleline(group).desired_width(280.0));
+                        ui.add(egui::TextEdit::singleline(group).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if primary_btn(ui, "Save", false).clicked() {
@@ -2961,6 +2969,7 @@ impl App {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.palette_query)
                             .frame(Frame::NONE)
+                            .align(egui::Align2::LEFT_CENTER)
                             .hint_text("Type a command, or an ssh destination like user@host")
                             .desired_width(aw)
                             .font(FontId::proportional(14.0)),
@@ -3077,6 +3086,7 @@ impl App {
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.search_query)
                                 .frame(Frame::NONE)
+                                .align(egui::Align2::LEFT_CENTER)
                                 .hint_text("Search scrollback")
                                 .desired_width(w),
                         );
@@ -3626,6 +3636,7 @@ impl eframe::App for App {
                                                 let buf = &mut self.renaming.as_mut().unwrap().1;
                                                 let r = ui.add(
                                                     egui::TextEdit::singleline(buf)
+                                                        .align(egui::Align2::LEFT_CENTER)
                                                         .font(egui::TextStyle::Monospace)
                                                         .desired_width(120.0),
                                                 );
@@ -4318,6 +4329,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut token_edit)
+                            .align(egui::Align2::LEFT_CENTER)
                             .password(true)
                             .desired_width(300.0)
                             .hint_text("github_pat_…"),
