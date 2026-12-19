@@ -390,6 +390,60 @@ enum RightTab {
     Activity,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsSection {
+    Appearance,
+    AiAccess,
+    Mcp,
+    App,
+    Recordings,
+    About,
+}
+
+impl SettingsSection {
+    const ALL: [SettingsSection; 6] = [
+        SettingsSection::Appearance,
+        SettingsSection::AiAccess,
+        SettingsSection::Mcp,
+        SettingsSection::App,
+        SettingsSection::Recordings,
+        SettingsSection::About,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "Appearance",
+            SettingsSection::AiAccess => "AI & approvals",
+            SettingsSection::Mcp => "MCP & agents",
+            SettingsSection::App => "App & sessions",
+            SettingsSection::Recordings => "Recordings",
+            SettingsSection::About => "About & diagnostics",
+        }
+    }
+
+    fn subtitle(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "Choose the interface colour, terminal theme and font.",
+            SettingsSection::AiAccess => "Control what AI agents may do and when they need your approval.",
+            SettingsSection::Mcp => "Connection details for AI agents that use termshare over MCP.",
+            SettingsSection::App => "Window behaviour, startup and session restore.",
+            SettingsSection::Recordings => "Record session output and replay it later.",
+            SettingsSection::About => "Version, file locations, diagnostics and keyboard shortcuts.",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            SettingsSection::Appearance => Icon::Eye,
+            SettingsSection::AiAccess => Icon::Shield,
+            SettingsSection::Mcp => Icon::Plug,
+            SettingsSection::App => Icon::Terminal,
+            SettingsSection::Recordings => Icon::Play,
+            SettingsSection::About => Icon::Pulse,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum HostDialog {
     Add { name: String, args: String, group: String },
@@ -635,6 +689,7 @@ pub struct App {
     /// Rename-session dialog data (session id, proposed name).
     renaming: Option<(u32, String)>,
     show_settings: bool,
+    settings_section: SettingsSection,
     replay: Option<Replay>,
     recordings: Vec<std::path::PathBuf>,
     crashed: bool,
@@ -777,6 +832,7 @@ impl App {
             split_vertical: true,
             renaming: None,
             show_settings: false,
+            settings_section: SettingsSection::Appearance,
             replay: None,
             recordings: vec![],
             crashed,
@@ -1869,6 +1925,9 @@ impl App {
 
     fn footer(&mut self, ui: &mut egui::Ui, cur: Option<&Arc<Session>>, paused: bool, approvals_on: bool) {
         let no_approval_flag = self.hub.no_approval_flag.load(Ordering::SeqCst);
+        let status = self.hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let listening = status.starts_with("http");
+        let port = status.rsplit(':').next().and_then(|x| x.strip_suffix("/mcp")).unwrap_or("?").to_string();
         egui::Panel::bottom("footer")
             .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 4)))
             .show(ui, |ui| {
@@ -1890,6 +1949,13 @@ impl App {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(small(
+                            if listening { format!("MCP :{port}") } else { "MCP off".to_string() },
+                            if listening { pal().on_var } else { pal().error },
+                        ))
+                        .on_hover_text(if listening { format!("MCP server: {status}") } else { status.clone() });
+                        dot(ui, if listening { pal().success } else { pal().error });
+                        ui.add_space(8.0);
                         let approval_text = if approvals_on {
                             "Approvals required"
                         } else if no_approval_flag {
@@ -3793,6 +3859,13 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
 
+        // --- settings page: replaces the terminal view until the user goes back ---
+        if self.show_settings {
+            self.settings_page(ui, &ctx);
+            self.connect_wizard(&ctx, &status);
+            return;
+        }
+
         // --- top bar, footer, sidebars ---
         self.top_bar(ui);
         self.footer(ui, self.current().as_ref(), paused, require_approval);
@@ -4090,9 +4163,8 @@ impl eframe::App for App {
                 }
             });
 
-        // --- windows: connect wizard, settings, replay, host dialogs, palette ---
+        // --- windows: connect wizard, replay, host dialogs, palette ---
         self.connect_wizard(&ctx, &status);
-        self.settings_window(&ctx);
         self.replay_window(&ctx);
         self.host_dialogs(&ctx);
         self.palette_window(&ctx, &sessions, paused);
@@ -4130,11 +4202,18 @@ fn window_frame() -> Frame {
 }
 
 impl App {
-    fn settings_window(&mut self, ctx: &egui::Context) {
+    /// Full-window settings page with a category sidebar and a content pane.
+    fn settings_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if !self.show_settings {
             return;
         }
-        let mut open = true;
+        if !self.show_connect
+            && !ctx.egui_wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            self.show_settings = false;
+            return;
+        }
         let mut st = self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let before = (
             st.font_size,
@@ -4150,142 +4229,187 @@ impl App {
         );
         let mut replay_pick: Option<std::path::PathBuf> = None;
         let mut ui_theme_pick: Option<bool> = None;
-        egui::Window::new("Settings")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(460.0)
-            .vscroll(true)
-            .frame(window_frame())
-            .show(ctx, |ui| {
-                ui.label(RichText::new("Interface").strong());
+        let mut section = self.settings_section;
+
+        // ---- header bar ----
+        egui::Panel::top("settings_header")
+            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(16, 10)))
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(small("Colours", pal().on_var));
-                    let dark = pal().dark;
-                    if ui.selectable_label(!dark, "  Light  ").clicked() && dark {
-                        ui_theme_pick = Some(false);
-                    }
-                    if ui.selectable_label(dark, "  Dark  ").clicked() && !dark {
-                        ui_theme_pick = Some(true);
-                    }
-                });
-                ui.add_space(6.0);
-                ui.label(RichText::new("Terminal").strong());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(small("Theme", pal().on_var));
-                    egui::ComboBox::from_id_salt("theme_select")
-                        .selected_text(theme_preset(&st.theme).name)
-                        .width(180.0)
-                        .show_ui(ui, |ui| {
-                            for th in &THEMES {
-                                ui.selectable_value(&mut st.theme, th.id.to_string(), th.name);
-                            }
-                        });
-                    ui.label(small("Font", pal().on_var));
-                    egui::ComboBox::from_id_salt("font_select")
-                        .selected_text(font_preset(&st.font_family).label)
-                        .width(150.0)
-                        .show_ui(ui, |ui| {
-                            for fp in &FONT_PRESETS {
-                                ui.selectable_value(&mut st.font_family, fp.id.to_string(), fp.label);
-                            }
-                        });
-                });
-                ui.label(small(
-                    "Font choices fall back to your system monospace if the selected font is not installed.",
-                    pal().on_var,
-                ));
-                ui.horizontal(|ui| {
-                    ui.label(small("Font size", pal().on_var));
-                    ui.add(egui::Slider::new(&mut st.font_size, 10.0..=26.0).step_by(1.0));
-                });
-                ui.add_space(6.0);
-                ui.label(RichText::new("AI access").strong());
-                let mut manual = self.hub.manual_enter.load(Ordering::SeqCst);
-                ui.horizontal(|ui| {
-                    ui.label(small("New sessions: AI commands", pal().on_var));
-                    let a = ui.selectable_value(&mut manual, false, "Run automatically");
-                    let b = ui.selectable_value(&mut manual, true, "Type only: I press Enter");
-                    if a.clicked() || b.clicked() {
-                        self.hub.set_manual_enter(manual);
-                    }
-                });
-                ui.label(small("Each open session has its own mode (Private / Read-only / Type-only / Auto) in its toolbar and the Agents panel.", pal().on_var));
-                let mut req = self.hub.require_approval.load(Ordering::SeqCst);
-                if ui.checkbox(&mut req, "Require my approval for AI actions").changed() {
-                    self.hub.set_require_approval(req);
-                }
-                ui.checkbox(&mut st.auto_allow_readonly, "Skip approval for clearly read-only commands (ls, df, cat…)");
-                ui.label(small("Dangerous commands (rm -rf, dd, shutdown…) always ask, even when approval is off.", pal().on_var));
-                ui.horizontal(|ui| {
-                    ui.label(small("MCP port (restart to apply)", pal().on_var));
-                    ui.add(egui::DragValue::new(&mut st.port).range(1024..=65000));
-                });
-                ui.add_space(6.0);
-                ui.label(RichText::new("MCP connection").strong());
-                let status = self.hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let token = self.hub.token.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                snippet(ui, "set_url", "Endpoint", &status, &status, &mut self.copied);
-                ui.add_space(4.0);
-                snippet(
-                    ui,
-                    "set_tok",
-                    "Authorization header",
-                    &format!("Authorization: Bearer {}…", &token[..token.len().min(6)]),
-                    &format!("Authorization: Bearer {token}"),
-                    &mut self.copied,
-                );
-                if secondary_btn(ui, "More connection options…", true).clicked() {
-                    self.show_connect = true;
-                }
-                ui.label(small("Each tab also has a join code: paste it into an AI that is already connected so it attaches to exactly that session.", pal().on_var));
-                ui.add_space(6.0);
-                ui.label(RichText::new("App").strong());
-                ui.checkbox(&mut st.close_to_tray, "Closing the window keeps termshare running in the tray");
-                ui.checkbox(&mut st.restore_sessions, "Reopen my sessions when termshare starts");
-                ui.checkbox(&mut st.auto_reconnect, "Reconnect dropped ssh sessions automatically");
-                ui.checkbox(&mut st.notifications, "Show a notification when an approval is waiting");
-                ui.checkbox(&mut st.record_sessions, "Record new sessions (output only) for replay");
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if secondary_btn(ui, "Open data folder", false).clicked() {
-                        open_folder(&crate::settings::data_dir());
-                    }
-                    if secondary_btn(ui, "Crash log", false).clicked() {
-                        reveal(&crate::settings::crash_log_path());
-                    }
-                    if secondary_btn(ui, "Copy diagnostics", false).clicked() {
-                        ui.ctx().copy_text(diagnostics_text(&self.hub));
-                        self.toast("Diagnostics copied");
-                    }
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Recordings").strong());
-                    if ui.small_button("Refresh").clicked() {
-                        self.recordings = list_recordings();
-                    }
-                    if ui.small_button("Open folder").clicked() {
-                        open_folder(&crate::hub::recordings_dir());
-                    }
-                });
-                if self.recordings.is_empty() {
-                    ui.label(small("No recordings yet. Turn on recording above, then open a session.", pal().on_var));
-                }
-                egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-                    for p in self.recordings.iter().take(40) {
-                        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                        if ui.button(mono(name)).clicked() {
-                            replay_pick = Some(p.clone());
+                    ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(22.0)));
+                    ui.label(RichText::new("termshare").strong().size(15.0));
+                    ui.label(small("/", pal().outline));
+                    ui.label(RichText::new(section.label()).strong().size(15.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_btn(ui, "Back to terminal", false).on_hover_text("Esc").clicked() {
+                            self.show_settings = false;
                         }
-                    }
+                        ui.label(small("Changes save automatically", pal().outline));
+                    });
                 });
             });
+
+        // ---- category sidebar ----
+        egui::Panel::left("settings_nav")
+            .exact_size(216.0)
+            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 14)))
+            .show(ui, |ui| {
+                ui.label(small("SETTINGS", pal().outline));
+                ui.add_space(4.0);
+                for s in SettingsSection::ALL {
+                    if settings_nav_item(ui, s.icon(), s.label(), section == s) {
+                        section = s;
+                    }
+                    ui.add_space(2.0);
+                }
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    ui.label(small(format!("termshare {}", env!("CARGO_PKG_VERSION")), pal().outline));
+                });
+            });
+
+        // ---- content pane ----
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(pal().bg).inner_margin(Margin::same(0)))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(28, 22))
+                        .show(ui, |ui| {
+                            let max_w = 840.0_f32.min(ui.available_width());
+                            ui.set_max_width(max_w);
+                            ui.label(RichText::new(section.label()).strong().size(20.0));
+                            ui.label(small(section.subtitle(), pal().on_var));
+
+                            match section {
+                                SettingsSection::Appearance => {
+                                    self.settings_appearance(ui, &mut st, &mut ui_theme_pick);
+                                }
+                                SettingsSection::AiAccess => {
+                                    self.settings_ai_access(ui, &mut st);
+                                }
+                                SettingsSection::Mcp => {
+                                    self.settings_mcp(ui, &mut st);
+                                }
+                                SettingsSection::App => {
+                                    settings_group(ui, "Window and startup", "How termshare behaves when you close it or start it again.", |ui| {
+                                        settings_row(ui, "Close to tray", "Closing the window keeps termshare running in the notification area.", |ui| {
+                                            switch(ui, &mut st.close_to_tray);
+                                        });
+                                        ui.separator();
+                                        settings_row(ui, "Restore sessions", "Reopen my sessions when termshare starts.", |ui| {
+                                            switch(ui, &mut st.restore_sessions);
+                                        });
+                                        ui.separator();
+                                        settings_row(ui, "Auto-reconnect", "Reconnect dropped ssh sessions automatically (up to 3 tries).", |ui| {
+                                            switch(ui, &mut st.auto_reconnect);
+                                        });
+                                        ui.separator();
+                                        settings_row(ui, "Notifications", "Show a Windows notification when an approval is waiting and the window is not focused.", |ui| {
+                                            switch(ui, &mut st.notifications);
+                                        });
+                                    });
+                                    settings_group(ui, "Sessions", "Each open session keeps its own AI mode in its toolbar and in the Agents panel.", |ui| {
+                                        ui.label(small("Private: agents cannot see the session. Read-only: agents may look and run read-only commands. Type-only: agents type commands and you press Enter. Auto: agents may run commands, with approvals as set above.", pal().on_var));
+                                    });
+                                }
+                                SettingsSection::Recordings => {
+                                    settings_group(ui, "Recording", "Sessions record output only (your keystrokes are never recorded).", |ui| {
+                                        settings_row(ui, "Record new sessions", "Save output as asciicast (.cast) files so you can replay them.", |ui| {
+                                            switch(ui, &mut st.record_sessions);
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            if secondary_btn(ui, "Refresh", false).clicked() {
+                                                self.recordings = list_recordings();
+                                            }
+                                            if secondary_btn(ui, "Open folder", false).clicked() {
+                                                open_folder(&crate::hub::recordings_dir());
+                                            }
+                                        });
+                                    });
+                                    ui.add_space(14.0);
+                                    if self.recordings.is_empty() {
+                                        card(ui, pal().outline_var, |ui| {
+                                            ui.label(RichText::new("No recordings yet").strong().size(13.5));
+                                            ui.label(small("Turn on \"Record new sessions\" above, then open a session. Recordings appear here.", pal().on_var));
+                                        });
+                                    } else {
+                                        card(ui, pal().outline_var, |ui| {
+                                            for (i, p) in self.recordings.iter().take(60).enumerate() {
+                                                if i > 0 {
+                                                    ui.separator();
+                                                }
+                                                let name = p
+                                                    .file_name()
+                                                    .map(|n| n.to_string_lossy().to_string())
+                                                    .unwrap_or_default();
+                                                ui.horizontal(|ui| {
+                                                    ui.label(mono(name));
+                                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                        if secondary_btn(ui, "Replay", false).clicked() {
+                                                            replay_pick = Some(p.clone());
+                                                        }
+                                                    });
+                                                });
+                                            }
+                                        });
+                                    }
+                                }
+                                SettingsSection::About => {
+                                    let status = self.hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                    let port = std::fs::read_to_string(crate::settings::port_file()).unwrap_or_else(|_| "unknown".into());
+                                    settings_group(ui, "About", "", |ui| {
+                                        ui.label(RichText::new(format!("termshare {}", env!("CARGO_PKG_VERSION"))).strong().size(14.0));
+                                        ui.label(small("A shared terminal for you and AI agents.", pal().on_var));
+                                        ui.add_space(4.0);
+                                        info_row(ui, "Platform", &format!("{} {}", std::env::consts::OS, std::env::consts::ARCH));
+                                        info_row(ui, "MCP server", &status);
+                                        info_row(ui, "MCP port", port.trim());
+                                        info_row(ui, "Data folder", &crate::settings::data_dir().display().to_string());
+                                        info_row(ui, "Token file", &crate::mcp::token_path().display().to_string());
+                                    });
+                                    settings_group(ui, "Diagnostics", "Files that help when you report a problem. The diagnostics text never includes your token.", |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            if secondary_btn(ui, "Open data folder", false).clicked() {
+                                                open_folder(&crate::settings::data_dir());
+                                            }
+                                            if secondary_btn(ui, "Crash log", false).clicked() {
+                                                reveal(&crate::settings::crash_log_path());
+                                            }
+                                            if primary_btn(ui, "Copy diagnostics", false).clicked() {
+                                                ui.ctx().copy_text(diagnostics_text(&self.hub));
+                                                self.toast("Diagnostics copied");
+                                            }
+                                        });
+                                    });
+                                    settings_group(ui, "Keyboard shortcuts", "These shortcuts are handled by termshare. Other Ctrl+letter keys go to the terminal.", |ui| {
+                                        for (keys, what) in [
+                                            ("Ctrl+Shift+P", "Open the command palette"),
+                                            ("Ctrl+Shift+F", "Search the terminal scrollback"),
+                                            ("Ctrl+C", "Copy selected text, or send Ctrl-C to the shell"),
+                                            ("Ctrl+Shift+C", "Copy selected text"),
+                                            ("Ctrl+V", "Paste into the terminal"),
+                                            ("Ctrl+click", "Open an http/https link in your browser"),
+                                            ("Right-click", "Terminal menu: copy, paste, search, clear"),
+                                        ] {
+                                            settings_row(ui, what, "", |ui| {
+                                                ui.label(mono(keys).color(pal().on_var));
+                                            });
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                });
+            });
+        self.settings_section = section;
+
         if let Some(p) = replay_pick {
             self.replay = Replay::load(&p);
             if self.replay.is_none() {
                 self.toast("Could not read that recording");
+            } else {
+                self.show_settings = false;
             }
         }
         if let Some(dark) = ui_theme_pick {
@@ -4325,9 +4449,235 @@ impl App {
                 ctx.request_repaint();
             }
         }
-        if !open {
-            self.show_settings = false;
-        }
+    }
+
+    fn settings_appearance(&mut self, ui: &mut egui::Ui, st: &mut crate::settings::Settings, ui_theme_pick: &mut Option<bool>) {
+        let dark = pal().dark;
+        settings_group(
+            ui,
+            "Interface colour",
+            "Choose the colour of panels, buttons and text.",
+            |ui| {
+                ui.horizontal(|ui| {
+                    if choice_chip(ui, "Light", !dark) && dark {
+                        *ui_theme_pick = Some(false);
+                    }
+                    if choice_chip(ui, "Dark", dark) && !dark {
+                        *ui_theme_pick = Some(true);
+                    }
+                });
+            },
+        );
+        settings_group(
+            ui,
+            "Terminal theme",
+            "Click a preview to apply the theme to all terminal sessions.",
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for th in &THEMES {
+                        if theme_card(ui, th, st.theme == th.id).clicked() {
+                            st.theme = th.id.to_string();
+                        }
+                    }
+                });
+            },
+        );
+        settings_group(
+            ui,
+            "Terminal font",
+            "Font choices fall back to your system monospace if the selected font is not installed.",
+            |ui| {
+                settings_row(ui, "Font", "", |ui| {
+                    egui::ComboBox::from_id_salt("settings_font")
+                        .selected_text(font_preset(&st.font_family).label)
+                        .width(230.0)
+                        .show_ui(ui, |ui| {
+                            for fp in &FONT_PRESETS {
+                                ui.selectable_value(&mut st.font_family, fp.id.to_string(), fp.label);
+                            }
+                        });
+                });
+                ui.add_space(4.0);
+                settings_row(ui, "Font size", "", |ui| {
+                    ui.add(egui::Slider::new(&mut st.font_size, 10.0..=26.0).step_by(1.0));
+                });
+                ui.add_space(6.0);
+                Frame::new()
+                    .fill(pal().lowest)
+                    .stroke(Stroke::new(1.0, pal().outline_var))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("user@host:~$ echo \"Hello, termshare\"")
+                                    .font(FontId::monospace(st.font_size))
+                                    .color(pal().on),
+                            )
+                            .wrap(),
+                        );
+                    });
+            },
+        );
+    }
+
+    fn settings_ai_access(&mut self, ui: &mut egui::Ui, st: &mut crate::settings::Settings) {
+        let mut manual = self.hub.manual_enter.load(Ordering::SeqCst);
+        settings_group(
+            ui,
+            "New sessions",
+            "Default AI mode for sessions you open yourself. Each session can still be changed from its toolbar.",
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let mut changed = false;
+                    if choice_chip(ui, "Run automatically", !manual) && manual {
+                        manual = false;
+                        changed = true;
+                    }
+                    if choice_chip(ui, "Type only: I press Enter", manual) && !manual {
+                        manual = true;
+                        changed = true;
+                    }
+                    if changed {
+                        self.hub.set_manual_enter(manual);
+                    }
+                });
+            },
+        );
+        let mut req = self.hub.require_approval.load(Ordering::SeqCst);
+        settings_group(
+            ui,
+            "Approvals",
+            "You stay in control. Dangerous commands always ask, even when approvals are off.",
+            |ui| {
+                settings_row(
+                    ui,
+                    "Require my approval",
+                    "Every AI command, input and connection waits for Allow or Deny.",
+                    |ui| {
+                        if switch(ui, &mut req).changed() {
+                            self.hub.set_require_approval(req);
+                        }
+                    },
+                );
+                ui.separator();
+                settings_row(
+                    ui,
+                    "Skip approval for read-only commands",
+                    "Allow clearly read-only commands (ls, df, cat…) without asking.",
+                    |ui| {
+                        switch(ui, &mut st.auto_allow_readonly);
+                    },
+                );
+                ui.add_space(2.0);
+                ui.label(small(
+                    "Dangerous commands (rm -rf, dd, shutdown…) always ask. Closing a session also always asks.",
+                    pal().on_var,
+                ));
+                if self.hub.no_approval_flag.load(Ordering::SeqCst) {
+                    ui.add_space(2.0);
+                    ui.label(small(
+                        "Started with --no-approval: approvals are off for this run.",
+                        pal().tertiary,
+                    ));
+                }
+            },
+        );
+        settings_group(
+            ui,
+            "Session modes",
+            "Each session has its own AI mode in its toolbar and in the Agents panel.",
+            |ui| {
+                for (mode, desc) in [
+                    (SessionMode::Private, "Agents cannot see the session."),
+                    (SessionMode::ReadOnly, "Agents can look and run read-only commands."),
+                    (SessionMode::TypeOnly, "Agents type commands; you press Enter."),
+                    (SessionMode::Auto, "Agents may run commands; approvals still apply."),
+                ] {
+                    ui.horizontal(|ui| {
+                        Frame::new()
+                            .fill(pal().lowest)
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(Margin::symmetric(5, 1))
+                            .show(ui, |ui| {
+                                ui.label(small(mode.label(), pal().primary));
+                            });
+                        ui.label(small(desc, pal().on_var));
+                    });
+                }
+            },
+        );
+    }
+
+    fn settings_mcp(&mut self, ui: &mut egui::Ui, st: &mut crate::settings::Settings) {
+        let status = self.hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let listening = status.starts_with("http");
+        let token = self.hub.token.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        settings_group(
+            ui,
+            "Server",
+            "Agents connect on the loopback address only. The token is required for every call.",
+            |ui| {
+                ui.horizontal(|ui| {
+                    if listening {
+                        pill(ui, pal().success, "Listening", pal().success);
+                    } else {
+                        pill(ui, pal().error, "Not listening", pal().error);
+                    }
+                    ui.label(mono(status.clone()));
+                });
+                ui.add_space(6.0);
+                snippet(ui, "settings_url", "Endpoint", &status, &status, &mut self.copied);
+                ui.add_space(4.0);
+                snippet(
+                    ui,
+                    "settings_tok",
+                    "Authorization header",
+                    &format!("Authorization: Bearer {}…", &token[..token.len().min(6)]),
+                    &format!("Authorization: Bearer {token}"),
+                    &mut self.copied,
+                );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if primary_btn(ui, "Connect an agent…", false).clicked() {
+                        self.show_connect = true;
+                        self.confirm_regen = false;
+                        self.conn_test_started = None;
+                    }
+                    if secondary_btn(ui, "Copy endpoint", false).clicked() {
+                        ui.ctx().copy_text(status.clone());
+                        self.toast("Endpoint copied");
+                    }
+                });
+            },
+        );
+        settings_group(
+            ui,
+            "Port",
+            "The MCP server uses this port. Restart termshare to apply a change.",
+            |ui| {
+                settings_row(
+                    ui,
+                    "Preferred port",
+                    "If the port is busy, termshare tries the next 20 ports and shows the real URL above.",
+                    |ui| {
+                        ui.add(egui::DragValue::new(&mut st.port).range(1024..=65000));
+                    },
+                );
+            },
+        );
+        settings_group(
+            ui,
+            "Join codes",
+            "Attach an agent to one exact session.",
+            |ui| {
+                ui.label(small(
+                    "Every session tab has a six-character join code. Paste it into a connected agent and it calls join_session to attach to that session.",
+                    pal().on_var,
+                ));
+            },
+        );
     }
 
     fn replay_window(&mut self, ctx: &egui::Context) {
@@ -4785,6 +5135,151 @@ fn key_bytes(key: Key, m: egui::Modifiers, app_cursor: bool) -> Option<String> {
         }
         _ => None,
     }
+}
+
+// ---------- settings page widgets ----------
+
+/// A sidebar entry in the settings page. Returns true when clicked.
+fn settings_nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let body = rect.shrink2(Vec2::new(0.0, 2.0));
+        if selected {
+            p.rect_filled(body, CornerRadius::same(6), pal().high);
+            let bar = Rect::from_min_size(Pos2::new(body.left() + 2.0, body.top() + 8.0), Vec2::new(3.0, body.height() - 16.0));
+            p.rect_filled(bar, CornerRadius::same(2), pal().primary);
+        } else if resp.hovered() {
+            p.rect_filled(body, CornerRadius::same(6), pal().high);
+        }
+        let icon_rect = Rect::from_center_size(Pos2::new(body.left() + 26.0, body.center().y), Vec2::splat(16.0));
+        icons::paint_icon(p, icon_rect, icon, if selected { pal().primary } else { pal().on_var });
+        p.text(
+            Pos2::new(body.left() + 44.0, body.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(13.5),
+            if selected { pal().on } else { pal().on_var },
+        );
+    }
+    resp.clicked()
+}
+
+/// A titled settings group inside a rounded card.
+fn settings_group(ui: &mut egui::Ui, title: &str, desc: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(16.0);
+    if !title.is_empty() {
+        ui.label(RichText::new(title).strong().size(14.0).color(pal().on));
+    }
+    if !desc.is_empty() {
+        ui.label(small(desc, pal().on_var));
+    }
+    ui.add_space(4.0);
+    card(ui, pal().outline_var, |ui| {
+        ui.add_space(2.0);
+        add(ui);
+        ui.add_space(2.0);
+    });
+}
+
+/// One row: label and description on the left, a control on the right.
+fn settings_row(ui: &mut egui::Ui, title: &str, desc: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let min_h = if desc.is_empty() { 26.0 } else { 40.0 };
+    ui.horizontal(|ui| {
+        ui.set_min_height(min_h);
+        ui.vertical(|ui| {
+            ui.label(RichText::new(title).size(13.5).color(pal().on));
+            if !desc.is_empty() {
+                ui.label(small(desc, pal().on_var));
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), add);
+    });
+}
+
+/// Key-value line for the About section.
+fn info_row(ui: &mut egui::Ui, key: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.add_sized([120.0, 18.0], egui::Label::new(small(key, pal().on_var)));
+        ui.add(egui::Label::new(mono(value).color(pal().on)).wrap());
+    });
+}
+
+/// On/off switch. Returns the response; `.changed()` is true when clicked.
+fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
+    resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
+        let bg = if *on { pal().primary } else { pal().outline }; // muted when off
+        ui.painter().rect_filled(rect, CornerRadius::same(11), bg);
+        let r = rect.height() / 2.0 - 3.0;
+        let x0 = rect.left() + 3.0 + r;
+        let x1 = rect.right() - 3.0 - r;
+        let cx = x0 + (x1 - x0) * t;
+        ui.painter().circle_filled(Pos2::new(cx, rect.center().y), r, Color32::WHITE);
+    }
+    resp
+}
+
+/// A pill-shaped option button used for small choices.
+fn choice_chip(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
+    let b = egui::Button::new(
+        RichText::new(label)
+            .color(if selected { pal().on_primary } else { pal().on })
+            .strong(),
+    )
+    .fill(if selected { pal().primary } else { pal().high })
+    .stroke(Stroke::new(1.0, if selected { pal().primary } else { pal().outline_var }))
+    .corner_radius(CornerRadius::same(6));
+    ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// Preview card for a terminal colour theme.
+fn theme_card(ui: &mut egui::Ui, th: &TerminalTheme, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(168.0, 78.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(8), th.bg);
+        let stroke = if selected { Stroke::new(2.0, pal().primary) } else { Stroke::new(1.0, pal().outline_var) };
+        p.rect_stroke(rect, CornerRadius::same(8), stroke, egui::StrokeKind::Inside);
+        p.text(
+            Pos2::new(rect.left() + 10.0, rect.top() + 9.0),
+            Align2::LEFT_TOP,
+            "user@host:~$ ls",
+            FontId::monospace(11.5),
+            th.fg,
+        );
+        for (i, col) in [th.palette[1], th.palette[2], th.palette[3], th.palette[4], th.palette[5], th.palette[6]]
+            .iter()
+            .enumerate()
+        {
+            p.circle_filled(Pos2::new(rect.left() + 14.0 + i as f32 * 14.0, rect.top() + 40.0), 4.5, *col);
+        }
+        p.text(
+            Pos2::new(rect.left() + 10.0, rect.bottom() - 8.0),
+            Align2::LEFT_BOTTOM,
+            th.name,
+            FontId::proportional(11.5),
+            th.fg,
+        );
+        if selected {
+            let c = Pos2::new(rect.right() - 14.0, rect.top() + 14.0);
+            p.circle_filled(c, 7.0, pal().primary);
+            // Painted tick, so it never depends on font glyphs.
+            let tick = Stroke::new(1.6, pal().on_primary);
+            p.line_segment([Pos2::new(c.x - 3.2, c.y + 0.2), Pos2::new(c.x - 0.8, c.y + 2.6)], tick);
+            p.line_segment([Pos2::new(c.x - 0.8, c.y + 2.6), Pos2::new(c.x + 3.4, c.y - 2.4)], tick);
+        }
+    }
+    resp
 }
 
 #[cfg(test)]

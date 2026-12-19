@@ -66,11 +66,15 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
 - **Links and paste safety:** Ctrl+click a `http://` or `https://` URL in the terminal to open it in the default browser
   (logged as "opened link …" in Activity). Pasting text that contains newlines asks for confirmation with a preview;
   single-line paste is immediate.
-- **Terminal appearance (Settings → Terminal):** twelve colour theme presets — Harbor (teal navy, default), Material Dark,
-  Solarized Dark, Dracula, Gruvbox Dark, Paper Light and more — switch live and persist as `theme`. The interface has a
-  separate Light (default) / Dark switch saved as `ui_theme`. Font choice (Red Hat Mono default, Cascadia Mono, Consolas,
-  JetBrains Mono, DejaVu Sans Mono, or System monospace) persists as `font_family` and falls back through its candidate list
-  to the system monospace font if the selected font is not installed.
+- **Settings page.** Click the gear (or run **Settings** in the command palette) to open a full-window settings page with
+  a category sidebar: **Appearance**, **AI & approvals**, **MCP & agents**, **App & sessions**, **Recordings**, and
+  **About & diagnostics**. Changes save at once. **Back to terminal** or **Esc** returns to the terminal.
+- **Appearance:** interface Light (default) / Dark switch saved as `ui_theme`; twelve terminal colour theme cards with a
+  live preview — Harbor (teal navy, default), Material Dark, Solarized Dark, Dracula, Gruvbox Dark, Paper Light and more —
+  persist as `theme`; font choice (Red Hat Mono default, Cascadia Mono, Consolas, JetBrains Mono, DejaVu Sans Mono, or
+  System monospace) persists as `font_family` and falls back through its candidate list to the system monospace font if
+  the selected font is not installed; font size slider with a live sample line.
+- **Status footer** also shows the MCP server state with a green or red dot (`MCP :47821` or `MCP off`).
 
 ## MCP tools
 `list_sessions`, `join_session`, `connect`, `run_command`, `send_input`, `read_screen`, `read_output`, `wait_for`, `close_session`
@@ -83,6 +87,8 @@ Endpoints (HTTP, bearer token in `Authorization`):
 so per-agent Pause and Disconnect cannot be bypassed. `close_session` always asks for approval.
 
 The token lives in `%APPDATA%\termshare\token` (owner-only permissions on Unix).
+Settings → **MCP & agents** shows the live server state, the endpoint, the masked token and the buttons **Connect an
+agent…** and **Copy endpoint**.
 The port in use is written to `%APPDATA%\termshare\port`. If the default port is busy, the server tries the next 20
 ports and shows the real URL in Settings → MCP connection.
 
@@ -113,7 +119,7 @@ Build from PowerShell/cmd (Git Bash's `link` shadows the MSVC linker).
 
 - CI runs on Windows and Linux (build, test, Clippy with warnings as errors).
 - Settings and the token file are written to a temp file first and then renamed, so a crash cannot corrupt them.
-  Write errors go to `%APPDATA%\termshare\error.log`. **Settings → Copy diagnostics** copies a bug-report summary
+  Write errors go to `%APPDATA%\termshare\error.log`. **Settings → About & diagnostics → Copy diagnostics** copies a bug-report summary
   (version, OS, MCP URL, port, approval state, file paths); it never copies the token.
 
 Dev options: `--no-approval` launch flag; `TERMSHARE_SHELL` / `TERMSHARE_SHELL_ARGS` choose the "Local shell" program
