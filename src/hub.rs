@@ -275,8 +275,6 @@ pub struct Session {
     pub alive: AtomicBool,
     pub scroll: Mutex<usize>,
     pub marks: Mutex<Vec<Mark>>,
-    /// Absolute rows where the person pressed Enter (their command lines).
-    pub human_rows: Mutex<Vec<usize>>,
     events: Mutex<Vec<PromptEvent>>,
     io: Mutex<Option<Io>>,
     size: Mutex<(u16, u16)>,
@@ -302,16 +300,6 @@ impl Session {
     /// Keystrokes typed by the human: also marks "the human is typing".
     pub fn write_human(&self, data: &[u8]) {
         *self.last_human.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
-        if data.iter().any(|b| *b == b'\r' || *b == b'\n') {
-            let row = self.abs_cursor();
-            let mut rows = self.human_rows.lock().unwrap_or_else(|e| e.into_inner());
-            if rows.last() != Some(&row) {
-                rows.push(row);
-                if rows.len() > 500 {
-                    rows.remove(0);
-                }
-            }
-        }
         self.write(data);
     }
 
@@ -751,7 +739,6 @@ impl Hub {
             alive: AtomicBool::new(false),
             scroll: Mutex::new(0),
             marks: Mutex::new(vec![]),
-            human_rows: Mutex::new(vec![]),
             events: Mutex::new(vec![]),
             io: Mutex::new(None),
             size: Mutex::new((cols, rows)),

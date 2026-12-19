@@ -72,11 +72,11 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
   **global Pause AI and Regenerate token are the hard stops** (the Agents panel tooltips also say this).
 - **Approvals** show the agent, target session, command and a plain-language risk label (Read-only / Normal / Dangerous
   with the reason). Click an approval card's header to focus it: **Enter** = Allow once, **Esc** = Deny (keys are never
-  taken from the terminal otherwise). Pending counts appear on the Approvals tab badge, the collapsed rail badge and the
-  session tab; pending cards sit at the top of the Approvals tab, and other tabs show a one-click jump when they are waiting.
+  taken from the terminal otherwise). The two buttons show the Enter and Esc hints and never wrap. Pending cards appear in
+  the terminal where the command would run, and at the top of the Overview and Approvals tabs.
   The Windows toast keeps the risk headline for dangerous commands (for example `DANGEROUS (...): rm -rf …`).
 - While an agent command runs, its tab shows `<agent> running: <command> 00:12` with a **Stop** button (sends Ctrl-C
-  and logs it). Shared sessions get a coloured border and gutter marks in each agent's colour, plus an "AI is typing…" indicator.
+  and logs it). Shared sessions get a coloured border in each agent's colour, plus an "AI is typing…" indicator.
 - **Activity** can be filtered by agent, session and status; long entries collapse; export JSONL or a Markdown runbook
   (timeline of who ran what and the exit status).
 - **Select text** with the mouse; copy with Ctrl+C (when text is selected, otherwise Ctrl-C goes to the shell) or Ctrl+Shift+C.
@@ -91,12 +91,13 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
 - **Settings page.** Click the gear (or run **Settings** in the command palette) to open a full-window settings page with
   a category sidebar: **Appearance**, **AI & approvals**, **MCP & agents**, **App & sessions**, **Recordings**, and
   **About & diagnostics**. Changes save at once. **Back to terminal** or **Esc** returns to the terminal.
-- **Appearance:** interface Light (default) / Dark switch saved as `ui_theme`; twelve terminal colour theme cards with a
-  live preview — Harbor (teal navy, default), Material Dark, Solarized Dark, Dracula, Gruvbox Dark, Paper Light and more —
+- **Appearance:** interface Light (default) / Dark switch saved as `ui_theme`; four terminal colour theme cards with a
+  live preview — Harbor (default), Material Dark, Paper Light and High Contrast —
   persist as `theme`; font choice (Red Hat Mono default, Cascadia Mono, Consolas, JetBrains Mono, DejaVu Sans Mono, or
   System monospace) persists as `font_family` and falls back through its candidate list to the system monospace font if
   the selected font is not installed; font size slider with a live sample line.
-- **Status footer** also shows the MCP server state with a green or red dot (`MCP :47821` or `MCP off`).
+- **MCP state** is in **Settings → MCP & agents** and **About & diagnostics**; the main window has no status footer and no
+  MCP chip.
 
 ## MCP tools
 `list_sessions`, `join_session`, `connect`, `run_command`, `send_input`, `read_screen`, `read_output`, `wait_for`, `close_session`

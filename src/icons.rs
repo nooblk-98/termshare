@@ -32,6 +32,15 @@ pub enum Icon {
     Eye,
     Keyboard,
     Bolt,
+    Palette,
+    Computer,
+    VideoCamera,
+    Link,
+    InfoCircle,
+    SunLight,
+    HalfMoon,
+    ArrowLeft,
+    CheckCircle,
 }
 
 fn pt(c: Pos2, r: f32, x: f32, y: f32) -> Pos2 {
@@ -219,6 +228,79 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
                 pt(c, r, 0.02, -0.12),
             ];
             painter.add(egui::Shape::closed_line(pts, thin));
+        }
+        Icon::Palette => {
+            let outline: Vec<Pos2> = (0..=24)
+                .map(|i| {
+                    let a = i as f32 * std::f32::consts::TAU / 24.0;
+                    pt(c, r, a.cos() * 0.72, a.sin() * 0.62)
+                })
+                .collect();
+            painter.add(egui::Shape::closed_line(outline, st));
+            for (x, y) in [(-0.36, -0.24), (-0.06, -0.38), (0.28, -0.28), (-0.40, 0.10), (-0.10, 0.32)] {
+                painter.circle_filled(pt(c, r, x, y), r * 0.10, color);
+            }
+        }
+        Icon::Computer => {
+            let q = Rect::from_min_max(pt(c, r, -0.72, -0.55), pt(c, r, 0.72, 0.30));
+            painter.rect_stroke(q, CornerRadius::same(2), st, StrokeKind::Inside);
+            line(pt(c, r, 0.0, 0.30), pt(c, r, 0.0, 0.58));
+            line(pt(c, r, -0.34, 0.58), pt(c, r, 0.34, 0.58));
+        }
+        Icon::VideoCamera => {
+            let q = Rect::from_min_max(pt(c, r, -0.72, -0.38), pt(c, r, 0.18, 0.38));
+            painter.rect_stroke(q, CornerRadius::same(2), st, StrokeKind::Inside);
+            painter.add(egui::Shape::closed_line(
+                vec![pt(c, r, 0.18, -0.10), pt(c, r, 0.72, -0.40), pt(c, r, 0.72, 0.40), pt(c, r, 0.18, 0.10)],
+                st,
+            ));
+        }
+        Icon::Link => {
+            painter.add(egui::Shape::line(
+                vec![pt(c, r, -0.62, -0.08), pt(c, r, -0.36, -0.38), pt(c, r, 0.02, -0.38), pt(c, r, 0.28, -0.12)],
+                st,
+            ));
+            painter.add(egui::Shape::line(
+                vec![pt(c, r, 0.62, 0.08), pt(c, r, 0.36, 0.38), pt(c, r, -0.02, 0.38), pt(c, r, -0.28, 0.12)],
+                st,
+            ));
+            line(pt(c, r, -0.26, 0.26), pt(c, r, 0.26, -0.26));
+        }
+        Icon::InfoCircle => {
+            painter.circle_stroke(c, r * 0.72, st);
+            painter.circle_filled(pt(c, r, 0.0, -0.32), r * 0.10, color);
+            line(pt(c, r, 0.0, -0.10), pt(c, r, 0.0, 0.38));
+        }
+        Icon::SunLight => {
+            painter.circle_stroke(c, r * 0.34, st);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::TAU / 8.0;
+                let d = Vec2::new(a.cos(), a.sin());
+                painter.line_segment([c + d * (r * 0.52), c + d * (r * 0.76)], st);
+            }
+        }
+        Icon::HalfMoon => {
+            let mut pts = Vec::with_capacity(28);
+            // Outer arc: top tip, around the right side, to the bottom tip.
+            for i in 0..=12 {
+                let a = -2.06 + i as f32 * (4.12 / 12.0);
+                pts.push(pt(c, r, a.cos() * 0.72, a.sin() * 0.72));
+            }
+            // Inner arc: bottom tip back to the top tip, bulging to the right.
+            for i in 1..=12 {
+                let a = 1.649 - i as f32 * (3.298 / 12.0);
+                pts.push(pt(c, r, -0.28 + a.cos() * 0.64, a.sin() * 0.64));
+            }
+            painter.add(egui::Shape::closed_line(pts, st));
+        }
+        Icon::ArrowLeft => {
+            line(pt(c, r, 0.55, 0.0), pt(c, r, -0.55, 0.0));
+            painter.add(egui::Shape::line(vec![pt(c, r, -0.20, -0.35), pt(c, r, -0.55, 0.0), pt(c, r, -0.20, 0.35)], st));
+        }
+        Icon::CheckCircle => {
+            painter.circle_stroke(c, r * 0.72, st);
+            line(pt(c, r, -0.30, 0.02), pt(c, r, -0.06, 0.26));
+            line(pt(c, r, -0.06, 0.26), pt(c, r, 0.34, -0.20));
         }
     }
 }

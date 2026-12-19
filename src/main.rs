@@ -2,7 +2,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod approval_routing;
-mod gutter;
 mod hub;
 mod icons;
 mod mcp;
