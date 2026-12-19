@@ -34,11 +34,13 @@ fn main() -> eframe::Result {
     let hub = hub::Hub::new(cfg, token);
     if std::env::args().any(|a| a == "--no-approval") {
         hub.require_approval.store(false, Ordering::SeqCst);
+        hub.no_approval_flag.store(true, Ordering::SeqCst);
+        hub.log(hub::Source::System, "system", 0, "approvals are OFF (--no-approval launch flag)");
     }
     if let Some(l) = show_listener {
         let hub = hub.clone();
         settings::serve_instance(l, move || {
-            let ctx = hub.repaint.lock().unwrap().clone();
+            let ctx = hub.repaint.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some(ctx) = ctx {
                 tray::show_window(&ctx, &hub);
             }

@@ -32,7 +32,13 @@ pub fn save_token_to(path: &std::path::Path, token: &str) -> std::io::Result<()>
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    std::fs::write(path, token)
+    crate::settings::write_atomic(path, token.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 pub fn save_token(token: &str) -> std::io::Result<()> {
@@ -55,6 +61,43 @@ pub fn load_or_create_token() -> String {
     load_or_create_token_from(&token_path())
 }
 
+/// Compare two byte strings without leaking where the first difference is.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Check `Authorization: Bearer <token>` in constant time.
+pub fn auth_ok(header: &str, token: &str) -> bool {
+    let expected = format!("Bearer {token}");
+    constant_time_eq(header.as_bytes(), expected.as_bytes())
+}
+
+/// Only allow browser origins from loopback. The host must match exactly, so
+/// `http://127.0.0.1.evil.com` is rejected.
+pub fn origin_allowed(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host != "127.0.0.1" && host != "localhost" {
+        return false;
+    }
+    match port {
+        None => true,
+        Some(p) => !p.is_empty() && p.len() <= 5 && p.chars().all(|c| c.is_ascii_digit()),
+    }
+}
+
 /// Bind `port`, or the next free one (up to 20 higher) when it is taken.
 pub async fn serve(hub: Arc<Hub>, port: u16) {
     let state = AppState { hub: hub.clone() };
@@ -66,7 +109,10 @@ pub async fn serve(hub: Arc<Hub>, port: u16) {
     for p in port..=port.saturating_add(20) {
         match tokio::net::TcpListener::bind(("127.0.0.1", p)).await {
             Ok(listener) => {
-                *hub.mcp_status.lock().unwrap() = format!("http://127.0.0.1:{p}/mcp");
+                *hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()) = format!("http://127.0.0.1:{p}/mcp");
+                if let Err(e) = std::fs::write(crate::settings::port_file(), p.to_string()) {
+                    crate::settings::log_error(format!("could not write port file: {e}"));
+                }
                 hub.wake();
                 let _ = axum::serve(listener, app).await;
                 return;
@@ -74,7 +120,8 @@ pub async fn serve(hub: Arc<Hub>, port: u16) {
             Err(e) => last_err = e.to_string(),
         }
     }
-    *hub.mcp_status.lock().unwrap() = format!("FAILED to bind ports {port}-{}: {last_err}", port.saturating_add(20));
+    *hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()) = format!("FAILED to bind ports {port}-{}: {last_err}", port.saturating_add(20));
+    crate::settings::log_error(format!("MCP server could not bind ports {port}-{}: {last_err}", port.saturating_add(20)));
     hub.wake();
 }
 
@@ -105,18 +152,22 @@ async fn handle(st: AppState, headers: HeaderMap, body: String, bound: Option<u3
     // Reject browsers (DNS-rebinding / CSRF): MCP clients send no Origin header.
     if let Some(o) = headers.get("origin") {
         let o = o.to_str().unwrap_or("");
-        if !(o.starts_with("http://127.0.0.1") || o.starts_with("http://localhost")) {
+        if !origin_allowed(o) {
             return StatusCode::FORBIDDEN.into_response();
         }
     }
+    handle_inner(st, headers, body, bound).await
+}
+
+async fn handle_inner(st: AppState, headers: HeaderMap, body: String, bound: Option<u32>) -> Response {
     let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let expected = format!("Bearer {}", st.hub.token.lock().unwrap());
-    if auth != expected {
+    let token = st.hub.token.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if !auth_ok(auth, &token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let sid_header = headers.get("mcp-session-id").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     // A revoked Mcp-Session-Id stays refused until the client sends a fresh initialize.
-    if !sid_header.is_empty() && st.hub.revoked_clients.lock().unwrap().contains(&sid_header) {
+    if !sid_header.is_empty() && st.hub.revoked_clients.lock().unwrap_or_else(|e| e.into_inner()).contains(&sid_header) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let Ok(req) = serde_json::from_str::<Value>(&body) else {
@@ -137,6 +188,11 @@ async fn handle(st: AppState, headers: HeaderMap, body: String, bound: Option<u3
         st.hub.client_connected(&sid, &label.chars().take(40).collect::<String>());
         new_sid = Some(sid);
     } else {
+        // tools/call needs a known Mcp-Session-Id, so per-agent Pause and
+        // Disconnect cannot be bypassed by leaving the header out.
+        if method == "tools/call" && sid_header.is_empty() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
         let touched = touched_session(&st.hub, bound, &req);
         match st.hub.client_request(&sid_header, touched) {
             ClientAccess::Revoked => return StatusCode::NOT_FOUND.into_response(),
@@ -144,7 +200,11 @@ async fn handle(st: AppState, headers: HeaderMap, body: String, bound: Option<u3
                 agent = name;
                 client_paused = paused;
             }
-            ClientAccess::Unknown => {}
+            ClientAccess::Unknown => {
+                if method == "tools/call" {
+                    return StatusCode::NOT_FOUND.into_response();
+                }
+            }
         }
     }
     let result = if client_paused && method == "tools/call" {
@@ -168,10 +228,10 @@ async fn handle(st: AppState, headers: HeaderMap, body: String, bound: Option<u3
         Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": e }),
     };
     let mut resp = ([("content-type", "application/json")], body.to_string()).into_response();
-    if let Some(sid) = new_sid {
-        if let Ok(v) = sid.parse() {
-            resp.headers_mut().insert("mcp-session-id", v);
-        }
+    if let Some(sid) = new_sid
+        && let Ok(v) = sid.parse()
+    {
+        resp.headers_mut().insert("mcp-session-id", v);
     }
     resp
 }
@@ -326,7 +386,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                         return text("This session is read-only for AI: typing is disabled.", true);
                     }
                     // raw keystrokes can't be vetted: never auto-allowed as "read-only"
-                    let class = match safety::classify(&t.replace('\r', " ").replace('\n', " ")) {
+                    let class = match safety::classify(&t.replace(['\r', '\n'], " ")) {
                         Class::Dangerous(w) => Class::Dangerous(w),
                         _ => Class::Normal,
                     };
@@ -341,7 +401,8 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                 "read_screen" => text(s.screen_text(), false),
                 "read_output" => {
                     let since = args["since"].as_u64().unwrap_or(0);
-                    let (bytes, next) = s.raw.lock().unwrap().since(since);
+                    // Cap one reply so a large buffer is not cloned in full.
+                    let (bytes, next) = s.raw.lock().unwrap_or_else(|e| e.into_inner()).since_capped(since, 64 * 1024);
                     text(format!("{}\n[next cursor: {next}]", clean(&bytes)), false)
                 }
                 "wait_for" => {
@@ -351,6 +412,12 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                     text(format!("{out}\n[{}]", if found { "pattern found" } else { "timed out" }), !found)
                 }
                 "close_session" => {
+                    // Closing is destructive: always ask the user, even when approvals are off.
+                    let what = format!("close session {} ({})", s.id, s.name());
+                    let class = Class::Dangerous("closes the terminal session".to_string());
+                    if !hub.approve(Some(s.id), agent, what, class).await {
+                        return denied();
+                    }
                     hub.log(Source::Ai, agent, s.id, "closed session");
                     hub.remove(s.id);
                     text("closed", false)
@@ -381,5 +448,32 @@ mod tests {
         std::fs::write(&p, "short").unwrap();
         assert_eq!(load_or_create_token_from(&p).len(), 64);
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn token_auth_requires_exact_bearer_and_origin_check_is_strict() {
+        assert!(auth_ok("Bearer abc", "abc"));
+        assert!(!auth_ok("Bearer abd", "abc"));
+        assert!(!auth_ok("Bearer abc ", "abc"));
+        assert!(!auth_ok("abc", "abc"));
+        assert!(constant_time_eq(b"same", b"same"));
+        assert!(!constant_time_eq(b"same", b"same "));
+
+        for ok in ["http://127.0.0.1", "http://127.0.0.1:47821", "http://localhost", "http://localhost:3000"] {
+            assert!(origin_allowed(ok), "{ok}");
+        }
+        for bad in [
+            "http://127.0.0.1.evil.com",
+            "http://localhost.evil.com",
+            "https://127.0.0.1",
+            "http://evil.com",
+            "http://127.0.0.1/evil",
+            "http://127.0.0.1:",
+            "http://127.0.0.1:abc",
+            "null",
+            "",
+        ] {
+            assert!(!origin_allowed(bad), "{bad}");
+        }
     }
 }

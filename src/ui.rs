@@ -390,6 +390,60 @@ enum RightTab {
     Activity,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsSection {
+    Appearance,
+    AiAccess,
+    Mcp,
+    App,
+    Recordings,
+    About,
+}
+
+impl SettingsSection {
+    const ALL: [SettingsSection; 6] = [
+        SettingsSection::Appearance,
+        SettingsSection::AiAccess,
+        SettingsSection::Mcp,
+        SettingsSection::App,
+        SettingsSection::Recordings,
+        SettingsSection::About,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "Appearance",
+            SettingsSection::AiAccess => "AI & approvals",
+            SettingsSection::Mcp => "MCP & agents",
+            SettingsSection::App => "App & sessions",
+            SettingsSection::Recordings => "Recordings",
+            SettingsSection::About => "About & diagnostics",
+        }
+    }
+
+    fn subtitle(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "Choose the interface colour, terminal theme and font.",
+            SettingsSection::AiAccess => "Control what AI agents may do and when they need your approval.",
+            SettingsSection::Mcp => "Connection details for AI agents that use termshare over MCP.",
+            SettingsSection::App => "Window behaviour, startup and session restore.",
+            SettingsSection::Recordings => "Record session output and replay it later.",
+            SettingsSection::About => "Version, file locations, diagnostics and keyboard shortcuts.",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            SettingsSection::Appearance => Icon::Eye,
+            SettingsSection::AiAccess => Icon::Shield,
+            SettingsSection::Mcp => Icon::Plug,
+            SettingsSection::App => Icon::Terminal,
+            SettingsSection::Recordings => Icon::Play,
+            SettingsSection::About => Icon::Pulse,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum HostDialog {
     Add { name: String, args: String, group: String },
@@ -535,12 +589,12 @@ fn search_parser(parser: &mut vt100::Parser, query: &str) -> Vec<SearchHit> {
 
 /// Center the viewport on a match row (clamped to the live viewport).
 fn scroll_to_hit(s: &Arc<Session>, hit: &SearchHit) {
-    let p = s.parser.lock().unwrap();
+    let p = s.parser.lock().unwrap_or_else(|e| e.into_inner());
     let rows = p.screen().size().0.get() as usize;
     let sb_len = p.screen().scrollback_len();
     let desired_base = hit.row.saturating_sub(rows / 2);
     let sc = sb_len.saturating_sub(desired_base).min(sb_len);
-    *s.scroll.lock().unwrap() = sc;
+    *s.scroll.lock().unwrap_or_else(|e| e.into_inner()) = sc;
 }
 
 fn find_urls_in_line(line: &str) -> Vec<(usize, usize, String)> {
@@ -635,6 +689,7 @@ pub struct App {
     /// Rename-session dialog data (session id, proposed name).
     renaming: Option<(u32, String)>,
     show_settings: bool,
+    settings_section: SettingsSection,
     replay: Option<Replay>,
     recordings: Vec<std::path::PathBuf>,
     crashed: bool,
@@ -694,10 +749,10 @@ impl Replay {
         let mut events = vec![];
         for l in lines {
             let Ok(v) = serde_json::from_str::<serde_json::Value>(l) else { continue };
-            if v[1] == "o" {
-                if let (Some(t), Some(d)) = (v[0].as_f64(), v[2].as_str()) {
-                    events.push((t, d.to_string()));
-                }
+            if v[1] == "o"
+                && let (Some(t), Some(d)) = (v[0].as_f64(), v[2].as_str())
+            {
+                events.push((t, d.to_string()));
             }
         }
         let total = events.last().map(|e| e.0).unwrap_or(0.0);
@@ -744,9 +799,9 @@ impl Replay {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, hub: Arc<Hub>, crashed: bool) -> Self {
-        *hub.repaint.lock().unwrap() = Some(cc.egui_ctx.clone());
-        set_pal(hub.settings.lock().unwrap().ui_theme != "light");
-        let font_family = hub.settings.lock().unwrap().font_family.clone();
+        *hub.repaint.lock().unwrap_or_else(|e| e.into_inner()) = Some(cc.egui_ctx.clone());
+        set_pal(hub.settings.lock().unwrap_or_else(|e| e.into_inner()).ui_theme != "light");
+        let font_family = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).font_family.clone();
         install_fonts(&cc.egui_ctx, &font_family);
         apply_style(&cc.egui_ctx);
         let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("valid icon");
@@ -756,7 +811,7 @@ impl App {
             egui::TextureOptions::LINEAR,
         );
         let (font_size, restore, panel_width, panel_collapsed, hosts_collapsed) = {
-            let st = hub.settings.lock().unwrap();
+            let st = hub.settings.lock().unwrap_or_else(|e| e.into_inner());
             (
                 st.font_size,
                 st.restore_sessions && std::env::var("TERMSHARE_NO_RESTORE").is_err(),
@@ -777,6 +832,7 @@ impl App {
             split_vertical: true,
             renaming: None,
             show_settings: false,
+            settings_section: SettingsSection::Appearance,
             replay: None,
             recordings: vec![],
             crashed,
@@ -859,7 +915,7 @@ impl App {
     }
 
     fn export_runbook(&mut self) {
-        let entries = self.hub.activity.lock().unwrap().clone();
+        let entries = self.hub.activity.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if entries.is_empty() {
             self.toast("Nothing to export yet");
             return;
@@ -1482,6 +1538,27 @@ fn secondary_btn(ui: &mut egui::Ui, text: &str, full: bool) -> egui::Response {
 }
 
 /// Titled code box with a Copy button; `shown` may mask secrets, `full` is what gets copied.
+/// Plain-text report for bug reports. It never contains the MCP token.
+fn diagnostics_text(hub: &Hub) -> String {
+    let status = hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let port = std::fs::read_to_string(crate::settings::port_file()).unwrap_or_else(|_| "unknown".into());
+    let token = hub.token.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    format!(
+        "termshare {}\nOS: {} {}\nMCP: {}\nMCP port: {}\nApprovals required: {}\nAI paused: {}\nAI clients connected: {}\nToken file: {} (token length {})\nData folder: {}\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        status,
+        port.trim(),
+        hub.require_approval.load(Ordering::SeqCst),
+        hub.paused.load(Ordering::SeqCst),
+        hub.client_snapshot().len(),
+        crate::mcp::token_path().display(),
+        token.len(),
+        crate::settings::data_dir().display(),
+    )
+}
+
 fn snippet(
     ui: &mut egui::Ui,
     id: &'static str,
@@ -1847,6 +1924,10 @@ impl App {
     }
 
     fn footer(&mut self, ui: &mut egui::Ui, cur: Option<&Arc<Session>>, paused: bool, approvals_on: bool) {
+        let no_approval_flag = self.hub.no_approval_flag.load(Ordering::SeqCst);
+        let status = self.hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let listening = status.starts_with("http");
+        let port = status.rsplit(':').next().and_then(|x| x.strip_suffix("/mcp")).unwrap_or("?").to_string();
         egui::Panel::bottom("footer")
             .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 4)))
             .show(ui, |ui| {
@@ -1869,9 +1950,20 @@ impl App {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(small(
-                            if approvals_on { "Approvals required" } else { "Approvals off" },
-                            if approvals_on { pal().on_var } else { pal().tertiary },
-                        ));
+                            if listening { format!("MCP :{port}") } else { "MCP off".to_string() },
+                            if listening { pal().on_var } else { pal().error },
+                        ))
+                        .on_hover_text(if listening { format!("MCP server: {status}") } else { status.clone() });
+                        dot(ui, if listening { pal().success } else { pal().error });
+                        ui.add_space(8.0);
+                        let approval_text = if approvals_on {
+                            "Approvals required"
+                        } else if no_approval_flag {
+                            "Approvals off (--no-approval)"
+                        } else {
+                            "Approvals off"
+                        };
+                        ui.label(small(approval_text, if approvals_on { pal().on_var } else { pal().tertiary }));
                         if let Some(s) = cur {
                             ui.label(small(format!("Mode: {}", s.mode().label()), pal().on_var));
                         }
@@ -1912,7 +2004,7 @@ impl App {
         }
 
         let sessions = hub.sessions();
-        let hosts = hub.settings.lock().unwrap().hosts.clone();
+        let hosts = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).hosts.clone();
         let mut open_args: Option<String> = None;
         let mut forget_idx: Option<usize> = None;
         let mut import_clicked = false;
@@ -2136,7 +2228,7 @@ impl App {
         }
         if import_clicked {
             let found = crate::settings::import_ssh_config();
-            let n = hub.settings.lock().unwrap().hosts.len();
+            let n = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).hosts.len();
             hub.update_settings(|st| {
                 for h in found {
                     if !st.hosts.iter().any(|x| x.args == h.args) {
@@ -2144,7 +2236,7 @@ impl App {
                     }
                 }
             });
-            let added = hub.settings.lock().unwrap().hosts.len() - n;
+            let added = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).hosts.len() - n;
             self.toast(format!("Imported {added} host(s) from ~/.ssh/config"));
         }
         if let Some(d) = new_dialog {
@@ -2298,7 +2390,7 @@ impl App {
                         ("Not listening".to_string(), pal().error)
                     }
                 } else {
-                    match clients.iter().filter_map(|(_, c)| c.sessions.last().copied()).last() {
+                    match clients.iter().filter_map(|(_, c)| c.sessions.last().copied()).next_back() {
                         Some(n) => (format!("Connected to session {n}"), pal().success),
                         None => ("Connected".to_string(), pal().success),
                     }
@@ -2867,7 +2959,7 @@ impl App {
             let addr = cur.ssh_args.clone().unwrap_or_else(|| "local shell".to_string());
             ui.label(small(shorten(&addr, 32), pal().on_var));
             ui.label(small(format!("Up {}", fmt_elapsed(cur.uptime())), pal().on_var));
-            let (r, c) = cur.parser.lock().unwrap().screen().size();
+            let (r, c) = cur.parser.lock().unwrap_or_else(|e| e.into_inner()).screen().size();
             ui.label(small(format!("{} × {}", c.get(), r.get()), pal().on_var));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 Frame::new()
@@ -2963,7 +3055,7 @@ impl App {
             pill(ui, pal().tertiary, "AI waiting for you to stop typing", pal().tertiary);
         }
         if cur.ai_typing.load(Ordering::SeqCst) {
-            let who = cur.typing_agent.lock().unwrap().clone();
+            let who = cur.typing_agent.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let col = agent_color(if who.is_empty() { "AI" } else { &who });
             pill(ui, col, "AI is typing…", col);
         }
@@ -3136,7 +3228,7 @@ impl App {
         if !self.show_palette {
             return;
         }
-        let hosts = self.hub.settings.lock().unwrap().hosts.clone();
+        let hosts = self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).hosts.clone();
         let items = build_palette_items(sessions, &hosts, paused, self.selected);
         let filtered = filter_palette(&items, &self.palette_query);
         if self.palette_sel >= filtered.len() {
@@ -3212,9 +3304,9 @@ impl App {
     }
 
     fn search_bar(&mut self, ui: &mut egui::Ui, s: &Arc<Session>, ctx: &egui::Context) {
-        let raw_total = s.raw.lock().unwrap().total();
+        let raw_total = s.raw.lock().unwrap_or_else(|e| e.into_inner()).total();
         let (rows, cols) = {
-            let p = s.parser.lock().unwrap();
+            let p = s.parser.lock().unwrap_or_else(|e| e.into_inner());
             let (r, c) = p.screen().size();
             (r.get(), c.get())
         };
@@ -3223,7 +3315,7 @@ impl App {
             let hits = if self.search_query.is_empty() {
                 vec![]
             } else {
-                let mut p = s.parser.lock().unwrap();
+                let mut p = s.parser.lock().unwrap_or_else(|e| e.into_inner());
                 search_parser(&mut p, &self.search_query)
             };
             self.search_hits = hits;
@@ -3365,7 +3457,7 @@ impl App {
                 && let Some(s) = self.hub.get(c.session)
             {
                 self.sel = None;
-                *s.scroll.lock().unwrap() = 0;
+                *s.scroll.lock().unwrap_or_else(|e| e.into_inner()) = 0;
                 s.write_human(c.text.as_bytes());
             }
         } else if cancel || !open {
@@ -3392,7 +3484,7 @@ impl App {
             Some(sc) => format!("termshare-session-{}", sc.id),
             None => "termshare".to_string(),
         };
-        let token = hub.token.lock().unwrap().clone();
+        let token = hub.token.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let masked = mask_token(&token);
         let clients = hub.client_snapshot();
         let has_cur = self.current().is_some();
@@ -3619,7 +3711,7 @@ impl eframe::App for App {
         self.hub.window_focused.store(ctx.input(|i| i.focused), Ordering::SeqCst);
         if ctx.input(|i| i.viewport().close_requested())
             && self._tray.is_some()
-            && self.hub.settings.lock().unwrap().close_to_tray
+            && self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).close_to_tray
             && !self.hub.quit_requested.load(Ordering::SeqCst)
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -3643,10 +3735,10 @@ impl eframe::App for App {
             self.other = None;
             self.active_second = false;
         }
-        let status = self.hub.mcp_status.lock().unwrap().clone();
+        let status = self.hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let listening = status.starts_with("http");
         let port = status.rsplit(':').next().and_then(|x| x.strip_suffix("/mcp")).unwrap_or("?").to_string();
-        let activity: Vec<LogEntry> = self.hub.activity.lock().unwrap().clone();
+        let activity: Vec<LogEntry> = self.hub.activity.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let pending_all: Vec<(u32, Option<u32>, String, String, Class)> = self
             .hub
             .pending
@@ -3680,7 +3772,7 @@ impl eframe::App for App {
         let palette_modal = palette_shortcut || palette_was_open;
         let mut palette_key_action: Option<PaletteAction> = None;
         if self.show_palette {
-            let hosts = self.hub.settings.lock().unwrap().hosts.clone();
+            let hosts = self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).hosts.clone();
             let items = build_palette_items(&sessions, &hosts, paused, self.selected);
             let filtered = filter_palette(&items, &self.palette_query);
             if self.palette_sel >= filtered.len() {
@@ -3765,6 +3857,13 @@ impl eframe::App for App {
                     ui.label(small(msg.clone(), pal().on));
                 });
             ctx.request_repaint_after(Duration::from_secs(1));
+        }
+
+        // --- settings page: replaces the terminal view until the user goes back ---
+        if self.show_settings {
+            self.settings_page(ui, &ctx);
+            self.connect_wizard(&ctx, &status);
+            return;
         }
 
         // --- top bar, footer, sidebars ---
@@ -3974,7 +4073,7 @@ impl eframe::App for App {
                             },
                         );
                         ui.add_space(4.0);
-                        let recent = self.hub.settings.lock().unwrap().recent_hosts.clone();
+                        let recent = self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).recent_hosts.clone();
                         if !recent.is_empty() {
                             ui.allocate_ui_with_layout(
                                 Vec2::new(card_w, 0.0),
@@ -4064,9 +4163,8 @@ impl eframe::App for App {
                 }
             });
 
-        // --- windows: connect wizard, settings, replay, host dialogs, palette ---
+        // --- windows: connect wizard, replay, host dialogs, palette ---
         self.connect_wizard(&ctx, &status);
-        self.settings_window(&ctx);
         self.replay_window(&ctx);
         self.host_dialogs(&ctx);
         self.palette_window(&ctx, &sessions, paused);
@@ -4074,12 +4172,12 @@ impl eframe::App for App {
 
         let need_tick = self.show_connect
             || self.show_palette
-            || !self.hub.clients.lock().unwrap().is_empty()
+            || !self.hub.clients.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
             || self
                 .hub
                 .sessions()
                 .iter()
-                .any(|s| s.running.lock().unwrap().is_some() || s.ai_typing.load(Ordering::SeqCst));
+                .any(|s| s.running.lock().unwrap_or_else(|e| e.into_inner()).is_some() || s.ai_typing.load(Ordering::SeqCst));
         if need_tick {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
@@ -4104,12 +4202,19 @@ fn window_frame() -> Frame {
 }
 
 impl App {
-    fn settings_window(&mut self, ctx: &egui::Context) {
+    /// Full-window settings page with a category sidebar and a content pane.
+    fn settings_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if !self.show_settings {
             return;
         }
-        let mut open = true;
-        let mut st = self.hub.settings.lock().unwrap().clone();
+        if !self.show_connect
+            && !ctx.egui_wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            self.show_settings = false;
+            return;
+        }
+        let mut st = self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let before = (
             st.font_size,
             st.port,
@@ -4124,138 +4229,187 @@ impl App {
         );
         let mut replay_pick: Option<std::path::PathBuf> = None;
         let mut ui_theme_pick: Option<bool> = None;
-        egui::Window::new("Settings")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(460.0)
-            .vscroll(true)
-            .frame(window_frame())
-            .show(ctx, |ui| {
-                ui.label(RichText::new("Interface").strong());
+        let mut section = self.settings_section;
+
+        // ---- header bar ----
+        egui::Panel::top("settings_header")
+            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(16, 10)))
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(small("Colours", pal().on_var));
-                    let dark = pal().dark;
-                    if ui.selectable_label(!dark, "  Light  ").clicked() && dark {
-                        ui_theme_pick = Some(false);
-                    }
-                    if ui.selectable_label(dark, "  Dark  ").clicked() && !dark {
-                        ui_theme_pick = Some(true);
-                    }
-                });
-                ui.add_space(6.0);
-                ui.label(RichText::new("Terminal").strong());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(small("Theme", pal().on_var));
-                    egui::ComboBox::from_id_salt("theme_select")
-                        .selected_text(theme_preset(&st.theme).name)
-                        .width(180.0)
-                        .show_ui(ui, |ui| {
-                            for th in &THEMES {
-                                ui.selectable_value(&mut st.theme, th.id.to_string(), th.name);
-                            }
-                        });
-                    ui.label(small("Font", pal().on_var));
-                    egui::ComboBox::from_id_salt("font_select")
-                        .selected_text(font_preset(&st.font_family).label)
-                        .width(150.0)
-                        .show_ui(ui, |ui| {
-                            for fp in &FONT_PRESETS {
-                                ui.selectable_value(&mut st.font_family, fp.id.to_string(), fp.label);
-                            }
-                        });
-                });
-                ui.label(small(
-                    "Font choices fall back to your system monospace if the selected font is not installed.",
-                    pal().on_var,
-                ));
-                ui.horizontal(|ui| {
-                    ui.label(small("Font size", pal().on_var));
-                    ui.add(egui::Slider::new(&mut st.font_size, 10.0..=26.0).step_by(1.0));
-                });
-                ui.add_space(6.0);
-                ui.label(RichText::new("AI access").strong());
-                let mut manual = self.hub.manual_enter.load(Ordering::SeqCst);
-                ui.horizontal(|ui| {
-                    ui.label(small("New sessions: AI commands", pal().on_var));
-                    let a = ui.selectable_value(&mut manual, false, "Run automatically");
-                    let b = ui.selectable_value(&mut manual, true, "Type only: I press Enter");
-                    if a.clicked() || b.clicked() {
-                        self.hub.set_manual_enter(manual);
-                    }
-                });
-                ui.label(small("Each open session has its own mode (Private / Read-only / Type-only / Auto) in its toolbar and the Agents panel.", pal().on_var));
-                let mut req = self.hub.require_approval.load(Ordering::SeqCst);
-                if ui.checkbox(&mut req, "Require my approval for AI actions").changed() {
-                    self.hub.set_require_approval(req);
-                }
-                ui.checkbox(&mut st.auto_allow_readonly, "Skip approval for clearly read-only commands (ls, df, cat…)");
-                ui.label(small("Dangerous commands (rm -rf, dd, shutdown…) always ask, even when approval is off.", pal().on_var));
-                ui.horizontal(|ui| {
-                    ui.label(small("MCP port (restart to apply)", pal().on_var));
-                    ui.add(egui::DragValue::new(&mut st.port).range(1024..=65000));
-                });
-                ui.add_space(6.0);
-                ui.label(RichText::new("MCP connection").strong());
-                let status = self.hub.mcp_status.lock().unwrap().clone();
-                let token = self.hub.token.lock().unwrap().clone();
-                snippet(ui, "set_url", "Endpoint", &status, &status, &mut self.copied);
-                ui.add_space(4.0);
-                snippet(
-                    ui,
-                    "set_tok",
-                    "Authorization header",
-                    &format!("Authorization: Bearer {}…", &token[..token.len().min(6)]),
-                    &format!("Authorization: Bearer {token}"),
-                    &mut self.copied,
-                );
-                if secondary_btn(ui, "More connection options…", true).clicked() {
-                    self.show_connect = true;
-                }
-                ui.label(small("Each tab also has a join code: paste it into an AI that is already connected so it attaches to exactly that session.", pal().on_var));
-                ui.add_space(6.0);
-                ui.label(RichText::new("App").strong());
-                ui.checkbox(&mut st.close_to_tray, "Closing the window keeps termshare running in the tray");
-                ui.checkbox(&mut st.restore_sessions, "Reopen my sessions when termshare starts");
-                ui.checkbox(&mut st.auto_reconnect, "Reconnect dropped ssh sessions automatically");
-                ui.checkbox(&mut st.notifications, "Show a notification when an approval is waiting");
-                ui.checkbox(&mut st.record_sessions, "Record new sessions (output only) for replay");
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if secondary_btn(ui, "Open data folder", false).clicked() {
-                        open_folder(&crate::settings::data_dir());
-                    }
-                    if secondary_btn(ui, "Crash log", false).clicked() {
-                        reveal(&crate::settings::crash_log_path());
-                    }
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Recordings").strong());
-                    if ui.small_button("Refresh").clicked() {
-                        self.recordings = list_recordings();
-                    }
-                    if ui.small_button("Open folder").clicked() {
-                        open_folder(&crate::hub::recordings_dir());
-                    }
-                });
-                if self.recordings.is_empty() {
-                    ui.label(small("No recordings yet. Turn on recording above, then open a session.", pal().on_var));
-                }
-                egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-                    for p in self.recordings.iter().take(40) {
-                        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                        if ui.button(mono(name)).clicked() {
-                            replay_pick = Some(p.clone());
+                    ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(22.0)));
+                    ui.label(RichText::new("termshare").strong().size(15.0));
+                    ui.label(small("/", pal().outline));
+                    ui.label(RichText::new(section.label()).strong().size(15.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_btn(ui, "Back to terminal", false).on_hover_text("Esc").clicked() {
+                            self.show_settings = false;
                         }
-                    }
+                        ui.label(small("Changes save automatically", pal().outline));
+                    });
                 });
             });
+
+        // ---- category sidebar ----
+        egui::Panel::left("settings_nav")
+            .exact_size(216.0)
+            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 14)))
+            .show(ui, |ui| {
+                ui.label(small("SETTINGS", pal().outline));
+                ui.add_space(4.0);
+                for s in SettingsSection::ALL {
+                    if settings_nav_item(ui, s.icon(), s.label(), section == s) {
+                        section = s;
+                    }
+                    ui.add_space(2.0);
+                }
+                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                    ui.label(small(format!("termshare {}", env!("CARGO_PKG_VERSION")), pal().outline));
+                });
+            });
+
+        // ---- content pane ----
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(pal().bg).inner_margin(Margin::same(0)))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Frame::new()
+                        .inner_margin(Margin::symmetric(28, 22))
+                        .show(ui, |ui| {
+                            let max_w = 840.0_f32.min(ui.available_width());
+                            ui.set_max_width(max_w);
+                            ui.label(RichText::new(section.label()).strong().size(20.0));
+                            ui.label(small(section.subtitle(), pal().on_var));
+
+                            match section {
+                                SettingsSection::Appearance => {
+                                    self.settings_appearance(ui, &mut st, &mut ui_theme_pick);
+                                }
+                                SettingsSection::AiAccess => {
+                                    self.settings_ai_access(ui, &mut st);
+                                }
+                                SettingsSection::Mcp => {
+                                    self.settings_mcp(ui, &mut st);
+                                }
+                                SettingsSection::App => {
+                                    settings_group(ui, "Window and startup", "How termshare behaves when you close it or start it again.", |ui| {
+                                        settings_row(ui, "Close to tray", "Closing the window keeps termshare running in the notification area.", |ui| {
+                                            switch(ui, &mut st.close_to_tray);
+                                        });
+                                        ui.separator();
+                                        settings_row(ui, "Restore sessions", "Reopen my sessions when termshare starts.", |ui| {
+                                            switch(ui, &mut st.restore_sessions);
+                                        });
+                                        ui.separator();
+                                        settings_row(ui, "Auto-reconnect", "Reconnect dropped ssh sessions automatically (up to 3 tries).", |ui| {
+                                            switch(ui, &mut st.auto_reconnect);
+                                        });
+                                        ui.separator();
+                                        settings_row(ui, "Notifications", "Show a Windows notification when an approval is waiting and the window is not focused.", |ui| {
+                                            switch(ui, &mut st.notifications);
+                                        });
+                                    });
+                                    settings_group(ui, "Sessions", "Each open session keeps its own AI mode in its toolbar and in the Agents panel.", |ui| {
+                                        ui.label(small("Private: agents cannot see the session. Read-only: agents may look and run read-only commands. Type-only: agents type commands and you press Enter. Auto: agents may run commands, with approvals as set above.", pal().on_var));
+                                    });
+                                }
+                                SettingsSection::Recordings => {
+                                    settings_group(ui, "Recording", "Sessions record output only (your keystrokes are never recorded).", |ui| {
+                                        settings_row(ui, "Record new sessions", "Save output as asciicast (.cast) files so you can replay them.", |ui| {
+                                            switch(ui, &mut st.record_sessions);
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            if secondary_btn(ui, "Refresh", false).clicked() {
+                                                self.recordings = list_recordings();
+                                            }
+                                            if secondary_btn(ui, "Open folder", false).clicked() {
+                                                open_folder(&crate::hub::recordings_dir());
+                                            }
+                                        });
+                                    });
+                                    ui.add_space(14.0);
+                                    if self.recordings.is_empty() {
+                                        card(ui, pal().outline_var, |ui| {
+                                            ui.label(RichText::new("No recordings yet").strong().size(13.5));
+                                            ui.label(small("Turn on \"Record new sessions\" above, then open a session. Recordings appear here.", pal().on_var));
+                                        });
+                                    } else {
+                                        card(ui, pal().outline_var, |ui| {
+                                            for (i, p) in self.recordings.iter().take(60).enumerate() {
+                                                if i > 0 {
+                                                    ui.separator();
+                                                }
+                                                let name = p
+                                                    .file_name()
+                                                    .map(|n| n.to_string_lossy().to_string())
+                                                    .unwrap_or_default();
+                                                ui.horizontal(|ui| {
+                                                    ui.label(mono(name));
+                                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                        if secondary_btn(ui, "Replay", false).clicked() {
+                                                            replay_pick = Some(p.clone());
+                                                        }
+                                                    });
+                                                });
+                                            }
+                                        });
+                                    }
+                                }
+                                SettingsSection::About => {
+                                    let status = self.hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                    let port = std::fs::read_to_string(crate::settings::port_file()).unwrap_or_else(|_| "unknown".into());
+                                    settings_group(ui, "About", "", |ui| {
+                                        ui.label(RichText::new(format!("termshare {}", env!("CARGO_PKG_VERSION"))).strong().size(14.0));
+                                        ui.label(small("A shared terminal for you and AI agents.", pal().on_var));
+                                        ui.add_space(4.0);
+                                        info_row(ui, "Platform", &format!("{} {}", std::env::consts::OS, std::env::consts::ARCH));
+                                        info_row(ui, "MCP server", &status);
+                                        info_row(ui, "MCP port", port.trim());
+                                        info_row(ui, "Data folder", &crate::settings::data_dir().display().to_string());
+                                        info_row(ui, "Token file", &crate::mcp::token_path().display().to_string());
+                                    });
+                                    settings_group(ui, "Diagnostics", "Files that help when you report a problem. The diagnostics text never includes your token.", |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            if secondary_btn(ui, "Open data folder", false).clicked() {
+                                                open_folder(&crate::settings::data_dir());
+                                            }
+                                            if secondary_btn(ui, "Crash log", false).clicked() {
+                                                reveal(&crate::settings::crash_log_path());
+                                            }
+                                            if primary_btn(ui, "Copy diagnostics", false).clicked() {
+                                                ui.ctx().copy_text(diagnostics_text(&self.hub));
+                                                self.toast("Diagnostics copied");
+                                            }
+                                        });
+                                    });
+                                    settings_group(ui, "Keyboard shortcuts", "These shortcuts are handled by termshare. Other Ctrl+letter keys go to the terminal.", |ui| {
+                                        for (keys, what) in [
+                                            ("Ctrl+Shift+P", "Open the command palette"),
+                                            ("Ctrl+Shift+F", "Search the terminal scrollback"),
+                                            ("Ctrl+C", "Copy selected text, or send Ctrl-C to the shell"),
+                                            ("Ctrl+Shift+C", "Copy selected text"),
+                                            ("Ctrl+V", "Paste into the terminal"),
+                                            ("Ctrl+click", "Open an http/https link in your browser"),
+                                            ("Right-click", "Terminal menu: copy, paste, search, clear"),
+                                        ] {
+                                            settings_row(ui, what, "", |ui| {
+                                                ui.label(mono(keys).color(pal().on_var));
+                                            });
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                });
+            });
+        self.settings_section = section;
+
         if let Some(p) = replay_pick {
             self.replay = Replay::load(&p);
             if self.replay.is_none() {
                 self.toast("Could not read that recording");
+            } else {
+                self.show_settings = false;
             }
         }
         if let Some(dark) = ui_theme_pick {
@@ -4295,15 +4449,241 @@ impl App {
                 ctx.request_repaint();
             }
         }
-        if !open {
-            self.show_settings = false;
-        }
+    }
+
+    fn settings_appearance(&mut self, ui: &mut egui::Ui, st: &mut crate::settings::Settings, ui_theme_pick: &mut Option<bool>) {
+        let dark = pal().dark;
+        settings_group(
+            ui,
+            "Interface colour",
+            "Choose the colour of panels, buttons and text.",
+            |ui| {
+                ui.horizontal(|ui| {
+                    if choice_chip(ui, "Light", !dark) && dark {
+                        *ui_theme_pick = Some(false);
+                    }
+                    if choice_chip(ui, "Dark", dark) && !dark {
+                        *ui_theme_pick = Some(true);
+                    }
+                });
+            },
+        );
+        settings_group(
+            ui,
+            "Terminal theme",
+            "Click a preview to apply the theme to all terminal sessions.",
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for th in &THEMES {
+                        if theme_card(ui, th, st.theme == th.id).clicked() {
+                            st.theme = th.id.to_string();
+                        }
+                    }
+                });
+            },
+        );
+        settings_group(
+            ui,
+            "Terminal font",
+            "Font choices fall back to your system monospace if the selected font is not installed.",
+            |ui| {
+                settings_row(ui, "Font", "", |ui| {
+                    egui::ComboBox::from_id_salt("settings_font")
+                        .selected_text(font_preset(&st.font_family).label)
+                        .width(230.0)
+                        .show_ui(ui, |ui| {
+                            for fp in &FONT_PRESETS {
+                                ui.selectable_value(&mut st.font_family, fp.id.to_string(), fp.label);
+                            }
+                        });
+                });
+                ui.add_space(4.0);
+                settings_row(ui, "Font size", "", |ui| {
+                    ui.add(egui::Slider::new(&mut st.font_size, 10.0..=26.0).step_by(1.0));
+                });
+                ui.add_space(6.0);
+                Frame::new()
+                    .fill(pal().lowest)
+                    .stroke(Stroke::new(1.0, pal().outline_var))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new("user@host:~$ echo \"Hello, termshare\"")
+                                    .font(FontId::monospace(st.font_size))
+                                    .color(pal().on),
+                            )
+                            .wrap(),
+                        );
+                    });
+            },
+        );
+    }
+
+    fn settings_ai_access(&mut self, ui: &mut egui::Ui, st: &mut crate::settings::Settings) {
+        let mut manual = self.hub.manual_enter.load(Ordering::SeqCst);
+        settings_group(
+            ui,
+            "New sessions",
+            "Default AI mode for sessions you open yourself. Each session can still be changed from its toolbar.",
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let mut changed = false;
+                    if choice_chip(ui, "Run automatically", !manual) && manual {
+                        manual = false;
+                        changed = true;
+                    }
+                    if choice_chip(ui, "Type only: I press Enter", manual) && !manual {
+                        manual = true;
+                        changed = true;
+                    }
+                    if changed {
+                        self.hub.set_manual_enter(manual);
+                    }
+                });
+            },
+        );
+        let mut req = self.hub.require_approval.load(Ordering::SeqCst);
+        settings_group(
+            ui,
+            "Approvals",
+            "You stay in control. Dangerous commands always ask, even when approvals are off.",
+            |ui| {
+                settings_row(
+                    ui,
+                    "Require my approval",
+                    "Every AI command, input and connection waits for Allow or Deny.",
+                    |ui| {
+                        if switch(ui, &mut req).changed() {
+                            self.hub.set_require_approval(req);
+                        }
+                    },
+                );
+                ui.separator();
+                settings_row(
+                    ui,
+                    "Skip approval for read-only commands",
+                    "Allow clearly read-only commands (ls, df, cat…) without asking.",
+                    |ui| {
+                        switch(ui, &mut st.auto_allow_readonly);
+                    },
+                );
+                ui.add_space(2.0);
+                ui.label(small(
+                    "Dangerous commands (rm -rf, dd, shutdown…) always ask. Closing a session also always asks.",
+                    pal().on_var,
+                ));
+                if self.hub.no_approval_flag.load(Ordering::SeqCst) {
+                    ui.add_space(2.0);
+                    ui.label(small(
+                        "Started with --no-approval: approvals are off for this run.",
+                        pal().tertiary,
+                    ));
+                }
+            },
+        );
+        settings_group(
+            ui,
+            "Session modes",
+            "Each session has its own AI mode in its toolbar and in the Agents panel.",
+            |ui| {
+                for (mode, desc) in [
+                    (SessionMode::Private, "Agents cannot see the session."),
+                    (SessionMode::ReadOnly, "Agents can look and run read-only commands."),
+                    (SessionMode::TypeOnly, "Agents type commands; you press Enter."),
+                    (SessionMode::Auto, "Agents may run commands; approvals still apply."),
+                ] {
+                    ui.horizontal(|ui| {
+                        Frame::new()
+                            .fill(pal().lowest)
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(Margin::symmetric(5, 1))
+                            .show(ui, |ui| {
+                                ui.label(small(mode.label(), pal().primary));
+                            });
+                        ui.label(small(desc, pal().on_var));
+                    });
+                }
+            },
+        );
+    }
+
+    fn settings_mcp(&mut self, ui: &mut egui::Ui, st: &mut crate::settings::Settings) {
+        let status = self.hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let listening = status.starts_with("http");
+        let token = self.hub.token.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        settings_group(
+            ui,
+            "Server",
+            "Agents connect on the loopback address only. The token is required for every call.",
+            |ui| {
+                ui.horizontal(|ui| {
+                    if listening {
+                        pill(ui, pal().success, "Listening", pal().success);
+                    } else {
+                        pill(ui, pal().error, "Not listening", pal().error);
+                    }
+                    ui.label(mono(status.clone()));
+                });
+                ui.add_space(6.0);
+                snippet(ui, "settings_url", "Endpoint", &status, &status, &mut self.copied);
+                ui.add_space(4.0);
+                snippet(
+                    ui,
+                    "settings_tok",
+                    "Authorization header",
+                    &format!("Authorization: Bearer {}…", &token[..token.len().min(6)]),
+                    &format!("Authorization: Bearer {token}"),
+                    &mut self.copied,
+                );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if primary_btn(ui, "Connect an agent…", false).clicked() {
+                        self.show_connect = true;
+                        self.confirm_regen = false;
+                        self.conn_test_started = None;
+                    }
+                    if secondary_btn(ui, "Copy endpoint", false).clicked() {
+                        ui.ctx().copy_text(status.clone());
+                        self.toast("Endpoint copied");
+                    }
+                });
+            },
+        );
+        settings_group(
+            ui,
+            "Port",
+            "The MCP server uses this port. Restart termshare to apply a change.",
+            |ui| {
+                settings_row(
+                    ui,
+                    "Preferred port",
+                    "If the port is busy, termshare tries the next 20 ports and shows the real URL above.",
+                    |ui| {
+                        ui.add(egui::DragValue::new(&mut st.port).range(1024..=65000));
+                    },
+                );
+            },
+        );
+        settings_group(
+            ui,
+            "Join codes",
+            "Attach an agent to one exact session.",
+            |ui| {
+                ui.label(small(
+                    "Every session tab has a six-character join code. Paste it into a connected agent and it calls join_session to attach to that session.",
+                    pal().on_var,
+                ));
+            },
+        );
     }
 
     fn replay_window(&mut self, ctx: &egui::Context) {
         let Some(r) = self.replay.as_mut() else { return };
         let (cw, ch) = ctx.fonts_mut(|f| (f.glyph_width(&self.font, 'M'), f.row_height(&self.font)));
-        let theme = *theme_preset(&self.hub.settings.lock().unwrap().theme);
+        let theme = *theme_preset(&self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).theme);
         let mut open = true;
         egui::Window::new(format!("Replay · {}", r.name))
             .open(&mut open)
@@ -4355,7 +4735,7 @@ impl App {
 
     /// Returns true when the pane was clicked (so the caller can give it focus).
     fn terminal(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, s: &Arc<Session>, active: bool, block_input: bool) -> bool {
-        let theme = *theme_preset(&self.hub.settings.lock().unwrap().theme);
+        let theme = *theme_preset(&self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).theme);
         let (cw, ch) = ctx.fonts_mut(|f| (f.glyph_width(&self.font, 'M'), f.row_height(&self.font)));
         let avail = ui.available_size();
         let cols = (((avail.x - GUTTER_W) / cw).floor() as u16).max(2);
@@ -4395,7 +4775,7 @@ impl App {
             let r = (((p.y - rect.min.y) / ch).floor().max(0.0) as u16).min(rows - 1);
             (r, c)
         };
-        let cur_scroll = *s.scroll.lock().unwrap();
+        let cur_scroll = *s.scroll.lock().unwrap_or_else(|e| e.into_inner());
         if resp.drag_started_by(egui::PointerButton::Primary) {
             if let Some(p) = resp.interact_pointer_pos() {
                 let c = cell_at(p);
@@ -4408,10 +4788,10 @@ impl App {
         } else if resp.clicked() {
             self.sel = None;
         }
-        if let Some(sel) = &self.sel {
-            if sel.session != s.id || sel.scroll != cur_scroll {
-                self.sel = None;
-            }
+        if let Some(sel) = &self.sel
+            && (sel.session != s.id || sel.scroll != cur_scroll)
+        {
+            self.sel = None;
         }
         let has_sel = self.sel.as_ref().is_some_and(|x| x.a != x.b);
         let mut copy_now = false;
@@ -4456,8 +4836,8 @@ impl App {
             self.search_cache_key = None;
         }
         if menu_clear {
-            s.parser.lock().unwrap().screen_mut().clear_scrollback();
-            *s.scroll.lock().unwrap() = 0;
+            s.parser.lock().unwrap_or_else(|e| e.into_inner()).screen_mut().clear_scrollback();
+            *s.scroll.lock().unwrap_or_else(|e| e.into_inner()) = 0;
             if self.sel.as_ref().is_some_and(|x| x.session == s.id) {
                 self.sel = None;
             }
@@ -4469,7 +4849,7 @@ impl App {
         // ---- input ----
         let paste_event_expected = self.paste_requested.is_some();
         if (resp.has_focus() || paste_event_expected) && !block_input {
-            let app_cursor = s.parser.lock().unwrap().screen().application_cursor();
+            let app_cursor = s.parser.lock().unwrap_or_else(|e| e.into_inner()).screen().application_cursor();
             let events = ui.input(|i| i.events.clone());
             for ev in events {
                 let out: Option<String> = match ev {
@@ -4507,7 +4887,7 @@ impl App {
                 };
                 if let Some(o) = out {
                     self.sel = None;
-                    *s.scroll.lock().unwrap() = 0;
+                    *s.scroll.lock().unwrap_or_else(|e| e.into_inner()) = 0;
                     s.write_human(o.as_bytes());
                 }
             }
@@ -4516,7 +4896,7 @@ impl App {
         if resp.hovered() {
             let dy = ui.input(|i| i.smooth_scroll_delta.y);
             if dy != 0.0 {
-                let mut sc = s.scroll.lock().unwrap();
+                let mut sc = s.scroll.lock().unwrap_or_else(|e| e.into_inner());
                 let lines = (dy / ch).round() as i64;
                 *sc = (*sc as i64 + lines).clamp(0, crate::hub::SCROLLBACK as i64) as usize;
             }
@@ -4534,8 +4914,8 @@ impl App {
         // ---- paint ----
         let painter = ui.painter_at(rect);
         painter.rect_filled(full, 0.0, theme.bg);
-        let mut parser = s.parser.lock().unwrap();
-        let scroll = *s.scroll.lock().unwrap();
+        let mut parser = s.parser.lock().unwrap_or_else(|e| e.into_inner());
+        let scroll = *s.scroll.lock().unwrap_or_else(|e| e.into_inner());
         parser.screen_mut().set_scrollback(usize::MAX);
         let sb_len = parser.screen().scrollback();
         parser.screen_mut().set_scrollback(scroll);
@@ -4618,7 +4998,7 @@ impl App {
         let shared = s.shared.load(Ordering::SeqCst);
         {
             use crate::gutter::Who;
-            let runs = crate::gutter::runs(&s.marks.lock().unwrap(), &s.human_rows.lock().unwrap(), base_abs, srows);
+            let runs = crate::gutter::runs(&s.marks.lock().unwrap_or_else(|e| e.into_inner()), &s.human_rows.lock().unwrap_or_else(|e| e.into_inner()), base_abs, srows);
             let gp = ui.painter();
             let label_font = FontId::proportional(12.0);
             let bar_x = rect.min.x - 10.0;
@@ -4639,14 +5019,14 @@ impl App {
             // Coloured border per agent: running agent, else typing agent, else the
             // agent that last touched this session.
             let typing = {
-                let who = s.typing_agent.lock().unwrap().clone();
+                let who = s.typing_agent.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if s.ai_typing.load(Ordering::SeqCst) && !who.is_empty() { Some(who) } else { None }
             };
             let agent = s
                 .running()
                 .map(|r| r.agent)
                 .or(typing)
-                .or_else(|| s.marks.lock().unwrap().last().map(|m| m.agent.clone()))
+                .or_else(|| s.marks.lock().unwrap_or_else(|e| e.into_inner()).last().map(|m| m.agent.clone()))
                 .unwrap_or_else(|| "AI".to_string());
             painter.rect_stroke(
                 full.expand(1.5),
@@ -4672,7 +5052,7 @@ impl App {
                     for c in c0..=c1.min(scols - 1) {
                         match screen.cell(r, c) {
                             Some(cell) if cell.is_wide_continuation() => {}
-                            Some(cell) if !cell.contents().is_empty() => line.push_str(&cell.contents()),
+                            Some(cell) if !cell.contents().is_empty() => line.push_str(cell.contents()),
                             _ => line.push(' '),
                         }
                     }
@@ -4755,6 +5135,151 @@ fn key_bytes(key: Key, m: egui::Modifiers, app_cursor: bool) -> Option<String> {
         }
         _ => None,
     }
+}
+
+// ---------- settings page widgets ----------
+
+/// A sidebar entry in the settings page. Returns true when clicked.
+fn settings_nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let body = rect.shrink2(Vec2::new(0.0, 2.0));
+        if selected {
+            p.rect_filled(body, CornerRadius::same(6), pal().high);
+            let bar = Rect::from_min_size(Pos2::new(body.left() + 2.0, body.top() + 8.0), Vec2::new(3.0, body.height() - 16.0));
+            p.rect_filled(bar, CornerRadius::same(2), pal().primary);
+        } else if resp.hovered() {
+            p.rect_filled(body, CornerRadius::same(6), pal().high);
+        }
+        let icon_rect = Rect::from_center_size(Pos2::new(body.left() + 26.0, body.center().y), Vec2::splat(16.0));
+        icons::paint_icon(p, icon_rect, icon, if selected { pal().primary } else { pal().on_var });
+        p.text(
+            Pos2::new(body.left() + 44.0, body.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(13.5),
+            if selected { pal().on } else { pal().on_var },
+        );
+    }
+    resp.clicked()
+}
+
+/// A titled settings group inside a rounded card.
+fn settings_group(ui: &mut egui::Ui, title: &str, desc: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(16.0);
+    if !title.is_empty() {
+        ui.label(RichText::new(title).strong().size(14.0).color(pal().on));
+    }
+    if !desc.is_empty() {
+        ui.label(small(desc, pal().on_var));
+    }
+    ui.add_space(4.0);
+    card(ui, pal().outline_var, |ui| {
+        ui.add_space(2.0);
+        add(ui);
+        ui.add_space(2.0);
+    });
+}
+
+/// One row: label and description on the left, a control on the right.
+fn settings_row(ui: &mut egui::Ui, title: &str, desc: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let min_h = if desc.is_empty() { 26.0 } else { 40.0 };
+    ui.horizontal(|ui| {
+        ui.set_min_height(min_h);
+        ui.vertical(|ui| {
+            ui.label(RichText::new(title).size(13.5).color(pal().on));
+            if !desc.is_empty() {
+                ui.label(small(desc, pal().on_var));
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), add);
+    });
+}
+
+/// Key-value line for the About section.
+fn info_row(ui: &mut egui::Ui, key: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.add_sized([120.0, 18.0], egui::Label::new(small(key, pal().on_var)));
+        ui.add(egui::Label::new(mono(value).color(pal().on)).wrap());
+    });
+}
+
+/// On/off switch. Returns the response; `.changed()` is true when clicked.
+fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
+    resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
+        let bg = if *on { pal().primary } else { pal().outline }; // muted when off
+        ui.painter().rect_filled(rect, CornerRadius::same(11), bg);
+        let r = rect.height() / 2.0 - 3.0;
+        let x0 = rect.left() + 3.0 + r;
+        let x1 = rect.right() - 3.0 - r;
+        let cx = x0 + (x1 - x0) * t;
+        ui.painter().circle_filled(Pos2::new(cx, rect.center().y), r, Color32::WHITE);
+    }
+    resp
+}
+
+/// A pill-shaped option button used for small choices.
+fn choice_chip(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
+    let b = egui::Button::new(
+        RichText::new(label)
+            .color(if selected { pal().on_primary } else { pal().on })
+            .strong(),
+    )
+    .fill(if selected { pal().primary } else { pal().high })
+    .stroke(Stroke::new(1.0, if selected { pal().primary } else { pal().outline_var }))
+    .corner_radius(CornerRadius::same(6));
+    ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// Preview card for a terminal colour theme.
+fn theme_card(ui: &mut egui::Ui, th: &TerminalTheme, selected: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(168.0, 78.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(8), th.bg);
+        let stroke = if selected { Stroke::new(2.0, pal().primary) } else { Stroke::new(1.0, pal().outline_var) };
+        p.rect_stroke(rect, CornerRadius::same(8), stroke, egui::StrokeKind::Inside);
+        p.text(
+            Pos2::new(rect.left() + 10.0, rect.top() + 9.0),
+            Align2::LEFT_TOP,
+            "user@host:~$ ls",
+            FontId::monospace(11.5),
+            th.fg,
+        );
+        for (i, col) in [th.palette[1], th.palette[2], th.palette[3], th.palette[4], th.palette[5], th.palette[6]]
+            .iter()
+            .enumerate()
+        {
+            p.circle_filled(Pos2::new(rect.left() + 14.0 + i as f32 * 14.0, rect.top() + 40.0), 4.5, *col);
+        }
+        p.text(
+            Pos2::new(rect.left() + 10.0, rect.bottom() - 8.0),
+            Align2::LEFT_BOTTOM,
+            th.name,
+            FontId::proportional(11.5),
+            th.fg,
+        );
+        if selected {
+            let c = Pos2::new(rect.right() - 14.0, rect.top() + 14.0);
+            p.circle_filled(c, 7.0, pal().primary);
+            // Painted tick, so it never depends on font glyphs.
+            let tick = Stroke::new(1.6, pal().on_primary);
+            p.line_segment([Pos2::new(c.x - 3.2, c.y + 0.2), Pos2::new(c.x - 0.8, c.y + 2.6)], tick);
+            p.line_segment([Pos2::new(c.x - 0.8, c.y + 2.6), Pos2::new(c.x + 3.4, c.y - 2.4)], tick);
+        }
+    }
+    resp
 }
 
 #[cfg(test)]
@@ -4911,7 +5436,7 @@ mod tests {
         assert_eq!(font_preset("cascadia-mono").candidates.last(), Some(&"consola.ttf"));
         assert_eq!(font_preset("nope").id, "cascadia-mono");
         assert!(font_preset("system").candidates.is_empty());
-        assert!(font_search_dirs().len() >= 1);
+        assert!(!font_search_dirs().is_empty());
     }
 
     #[test]

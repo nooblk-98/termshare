@@ -7,13 +7,15 @@ use crate::settings::{self, SavedSession, Settings};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 pub const SCROLLBACK: usize = 5000;
 const RAW_CAP: usize = 4 * 1024 * 1024;
+/// Oldest activity entries are dropped when the list grows past this.
+const MAX_ACTIVITY: usize = 5000;
 
 fn nz(v: u16) -> std::num::NonZeroU16 {
     std::num::NonZeroU16::new(v.max(1)).unwrap()
@@ -27,6 +29,8 @@ pub enum Source {
 
 #[derive(Clone)]
 pub struct LogEntry {
+    /// Stable id, so status updates still find the entry after old ones are dropped.
+    pub id: u64,
     pub source: Source,
     pub agent: String,
     pub session: u32,
@@ -163,10 +167,17 @@ impl RawLog {
     pub fn total(&self) -> u64 {
         self.start + self.buf.len() as u64
     }
-    pub fn since(&self, offset: u64) -> (Vec<u8>, u64) {
+    pub     fn since(&self, offset: u64) -> (Vec<u8>, u64) {
         let from = offset.saturating_sub(self.start) as usize;
         let from = from.min(self.buf.len());
         (self.buf[from..].to_vec(), self.total())
+    }
+    /// Same as `since`, but return at most `max` bytes. The next cursor only
+    /// moves past the bytes that were returned.
+    pub fn since_capped(&self, offset: u64, max: usize) -> (Vec<u8>, u64) {
+        let from = (offset.saturating_sub(self.start) as usize).min(self.buf.len());
+        let end = from.saturating_add(max).min(self.buf.len());
+        (self.buf[from..end].to_vec(), self.start + end as u64)
     }
 }
 
@@ -277,12 +288,12 @@ pub struct Session {
 
 impl Session {
     pub fn name(&self) -> String {
-        self.title.lock().unwrap().clone()
+        self.title.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Raw write (AI side and internal use).
     pub fn write(&self, data: &[u8]) {
-        if let Some(io) = self.io.lock().unwrap().as_mut() {
+        if let Some(io) = self.io.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let _ = io.writer.write_all(data);
             let _ = io.writer.flush();
         }
@@ -290,10 +301,10 @@ impl Session {
 
     /// Keystrokes typed by the human: also marks "the human is typing".
     pub fn write_human(&self, data: &[u8]) {
-        *self.last_human.lock().unwrap() = Instant::now();
+        *self.last_human.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         if data.iter().any(|b| *b == b'\r' || *b == b'\n') {
             let row = self.abs_cursor();
-            let mut rows = self.human_rows.lock().unwrap();
+            let mut rows = self.human_rows.lock().unwrap_or_else(|e| e.into_inner());
             if rows.last() != Some(&row) {
                 rows.push(row);
                 if rows.len() > 500 {
@@ -305,19 +316,19 @@ impl Session {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
-        let mut size = self.size.lock().unwrap();
+        let mut size = self.size.lock().unwrap_or_else(|e| e.into_inner());
         if *size == (cols, rows) || cols < 2 || rows < 2 {
             return;
         }
         *size = (cols, rows);
-        if let Some(io) = self.io.lock().unwrap().as_ref() {
+        if let Some(io) = self.io.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             let _ = io.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
         }
-        self.parser.lock().unwrap().screen_mut().set_size(nz(rows), nz(cols));
+        self.parser.lock().unwrap_or_else(|e| e.into_inner()).screen_mut().set_size(nz(rows), nz(cols));
     }
 
     pub fn kill(&self) {
-        if let Some(io) = self.io.lock().unwrap().as_mut() {
+        if let Some(io) = self.io.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let _ = io.child.kill();
         }
         self.alive.store(false, Ordering::SeqCst);
@@ -325,7 +336,7 @@ impl Session {
 
     /// Visible screen as plain text (trailing blanks trimmed).
     pub fn screen_text(&self) -> String {
-        let p = self.parser.lock().unwrap();
+        let p = self.parser.lock().unwrap_or_else(|e| e.into_inner());
         let s = p.screen();
         let text = s.contents();
         let (row, col) = s.cursor_position();
@@ -340,7 +351,7 @@ impl Session {
 
     /// Absolute row of the cursor (scrollback length + visible row).
     pub fn abs_cursor(&self) -> usize {
-        let mut p = self.parser.lock().unwrap();
+        let mut p = self.parser.lock().unwrap_or_else(|e| e.into_inner());
         p.screen_mut().set_scrollback(usize::MAX);
         let len = p.screen().scrollback();
         p.screen_mut().set_scrollback(0);
@@ -348,12 +359,12 @@ impl Session {
     }
 
     fn feed_local(&self, text: &str) {
-        self.raw.lock().unwrap().push(text.as_bytes());
-        self.parser.lock().unwrap().process(text.as_bytes());
+        self.raw.lock().unwrap_or_else(|e| e.into_inner()).push(text.as_bytes());
+        self.parser.lock().unwrap_or_else(|e| e.into_inner()).process(text.as_bytes());
     }
 
     pub fn is_typing(&self) -> bool {
-        self.last_human.lock().unwrap().elapsed() < Duration::from_millis(700)
+        self.last_human.lock().unwrap_or_else(|e| e.into_inner()).elapsed() < Duration::from_millis(700)
     }
 
     pub fn mode(&self) -> SessionMode {
@@ -372,11 +383,11 @@ impl Session {
     }
 
     pub fn running(&self) -> Option<RunningCmd> {
-        self.running.lock().unwrap().clone()
+        self.running.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn uptime(&self) -> Duration {
-        self.born.lock().unwrap().elapsed()
+        self.born.lock().unwrap_or_else(|e| e.into_inner()).elapsed()
     }
 }
 
@@ -437,6 +448,9 @@ pub struct Hub {
     pub show_requested: AtomicBool,
     pub quit_requested: AtomicBool,
     pub window_focused: AtomicBool,
+    /// True when the app was started with `--no-approval`.
+    pub no_approval_flag: AtomicBool,
+    next_log_id: AtomicU64,
     restoring: AtomicBool,
 }
 
@@ -459,6 +473,8 @@ impl Hub {
             show_requested: AtomicBool::new(false),
             quit_requested: AtomicBool::new(false),
             window_focused: AtomicBool::new(true),
+            no_approval_flag: AtomicBool::new(false),
+            next_log_id: AtomicU64::new(1),
             restoring: AtomicBool::new(false),
         })
     }
@@ -466,7 +482,7 @@ impl Hub {
     // ---------- connected MCP clients ----------
 
     pub fn client_connected(&self, sid: &str, name: &str) {
-        let mut clients = self.clients.lock().unwrap();
+        let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         if clients.len() >= 200
             && let Some(oldest) = clients.iter().min_by_key(|(_, c)| c.first_seen).map(|(k, _)| k.clone())
         {
@@ -474,7 +490,7 @@ impl Hub {
         }
         clients.insert(sid.to_string(), ClientInfo::new(name));
         drop(clients);
-        self.revoked_clients.lock().unwrap().remove(sid);
+        self.revoked_clients.lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
         self.wake();
     }
 
@@ -483,11 +499,11 @@ impl Hub {
         if sid.is_empty() {
             return ClientAccess::Unknown;
         }
-        if self.revoked_clients.lock().unwrap().contains(sid) {
+        if self.revoked_clients.lock().unwrap_or_else(|e| e.into_inner()).contains(sid) {
             return ClientAccess::Revoked;
         }
         let access = {
-            let mut clients = self.clients.lock().unwrap();
+            let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
             match clients.get_mut(sid) {
                 Some(info) => {
                     info.record_call(session);
@@ -504,7 +520,7 @@ impl Hub {
 
     pub fn set_client_paused(&self, sid: &str, paused: bool) -> bool {
         let changed = {
-            let mut clients = self.clients.lock().unwrap();
+            let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
             match clients.get_mut(sid) {
                 Some(info) => {
                     info.paused = paused;
@@ -522,14 +538,14 @@ impl Hub {
     /// Disconnect/revoke a client session id. The id is refused (404) until the
     /// client re-initializes and gets a fresh Mcp-Session-Id.
     pub fn revoke_client(&self, sid: &str) -> bool {
-        let removed = self.clients.lock().unwrap().remove(sid).is_some();
-        self.revoked_clients.lock().unwrap().insert(sid.to_string());
+        let removed = self.clients.lock().unwrap_or_else(|e| e.into_inner()).remove(sid).is_some();
+        self.revoked_clients.lock().unwrap_or_else(|e| e.into_inner()).insert(sid.to_string());
         self.wake();
         removed
     }
 
     pub fn client_snapshot(&self) -> Vec<(String, ClientInfo)> {
-        let mut v: Vec<_> = self.clients.lock().unwrap().iter().map(|(k, c)| (k.clone(), c.clone())).collect();
+        let mut v: Vec<_> = self.clients.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, c)| (k.clone(), c.clone())).collect();
         v.sort_by_key(|(_, c)| c.first_seen);
         v
     }
@@ -539,9 +555,9 @@ impl Hub {
     pub fn rotate_token(&self) -> String {
         let t = crate::mcp::new_token();
         let _ = crate::mcp::save_token(&t);
-        *self.token.lock().unwrap() = t.clone();
-        self.clients.lock().unwrap().clear();
-        self.revoked_clients.lock().unwrap().clear();
+        *self.token.lock().unwrap_or_else(|e| e.into_inner()) = t.clone();
+        self.clients.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.revoked_clients.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.wake();
         t
     }
@@ -549,7 +565,7 @@ impl Hub {
     /// Stop the agent command running on a session: send Ctrl-C and log it.
     pub fn stop_agent(&self, s: &Arc<Session>) -> bool {
         let Some(run) = s.running() else { return false };
-        if let Some(r) = s.running.lock().unwrap().as_mut()
+        if let Some(r) = s.running.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
             && r.stopped_at.is_none()
         {
             r.stopped_at = Some(Instant::now());
@@ -561,7 +577,7 @@ impl Hub {
     }
 
     pub fn wake(&self) {
-        if let Some(c) = self.repaint.lock().unwrap().as_ref() {
+        if let Some(c) = self.repaint.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             c.request_repaint();
         }
     }
@@ -569,7 +585,7 @@ impl Hub {
     // ---------- settings ----------
 
     pub fn update_settings(&self, f: impl FnOnce(&mut Settings)) {
-        let mut s = self.settings.lock().unwrap();
+        let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut s);
         s.save();
     }
@@ -586,13 +602,18 @@ impl Hub {
 
     // ---------- activity + audit ----------
 
-    pub fn log(&self, source: Source, agent: &str, session: u32, text: impl Into<String>) -> usize {
+    pub fn log(&self, source: Source, agent: &str, session: u32, text: impl Into<String>) -> u64 {
         let text = text.into();
         let time = chrono::Local::now().format("%H:%M:%S").to_string();
         let idx = {
-            let mut a = self.activity.lock().unwrap();
-            a.push(LogEntry { source, agent: agent.to_string(), session, text: text.clone(), time, status: None });
-            a.len() - 1
+            let mut a = self.activity.lock().unwrap_or_else(|e| e.into_inner());
+            let id = self.next_log_id.fetch_add(1, Ordering::SeqCst);
+            if a.len() >= MAX_ACTIVITY {
+                let drop_n = a.len() - MAX_ACTIVITY / 2;
+                a.drain(..drop_n);
+            }
+            a.push(LogEntry { id, source, agent: agent.to_string(), session, text: text.clone(), time, status: None });
+            id
         };
         audit(serde_json::json!({
             "ts": chrono::Local::now().to_rfc3339(), "id": idx, "who": agent, "session": session, "event": text
@@ -601,22 +622,22 @@ impl Hub {
         idx
     }
 
-    pub fn set_status(&self, idx: usize, status: String) {
-        if let Some(e) = self.activity.lock().unwrap().get_mut(idx) {
+    pub fn set_status(&self, id: u64, status: String) {
+        if let Some(e) = self.activity.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().find(|e| e.id == id) {
             e.status = Some(status.clone());
         }
-        audit(serde_json::json!({ "ts": chrono::Local::now().to_rfc3339(), "id": idx, "result": status }));
+        audit(serde_json::json!({ "ts": chrono::Local::now().to_rfc3339(), "id": id, "result": status }));
         self.wake();
     }
 
     // ---------- sessions ----------
 
     pub fn sessions(&self) -> Vec<Arc<Session>> {
-        self.sessions.lock().unwrap().clone()
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn get(&self, id: u32) -> Option<Arc<Session>> {
-        self.sessions.lock().unwrap().iter().find(|s| s.id == id).cloned()
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|s| s.id == id).cloned()
     }
 
     /// Find a session by its join code (case-insensitive, dashes/spaces ignored).
@@ -625,7 +646,7 @@ impl Hub {
         if want.len() < 4 {
             return None;
         }
-        self.sessions.lock().unwrap().iter().find(|s| s.code == want).cloned()
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|s| s.code == want).cloned()
     }
 
     /// Session lookup for AI agents: only sessions the user has shared.
@@ -639,7 +660,7 @@ impl Hub {
             s.closed.store(true, Ordering::SeqCst);
             s.kill();
         }
-        self.sessions.lock().unwrap().retain(|s| s.id != id);
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|s| s.id != id);
         self.persist();
     }
 
@@ -647,7 +668,7 @@ impl Hub {
         if let Some(s) = self.get(id) {
             let t = title.trim();
             if !t.is_empty() {
-                *s.title.lock().unwrap() = t.chars().take(60).collect();
+                *s.title.lock().unwrap_or_else(|e| e.into_inner()) = t.chars().take(60).collect();
             }
         }
         self.persist();
@@ -669,7 +690,7 @@ impl Hub {
 
     /// Re-open the sessions of the previous run (always private until shared again).
     pub fn restore(self: &Arc<Self>) {
-        let list = self.settings.lock().unwrap().last_sessions.clone();
+        let list = self.settings.lock().unwrap_or_else(|e| e.into_inner()).last_sessions.clone();
         self.restoring.store(true, Ordering::SeqCst);
         for s in list {
             let _ = self.spawn_titled(s.args.as_deref(), s.title, false);
@@ -740,22 +761,22 @@ impl Hub {
             recorder: Mutex::new(None),
         });
         self.attach(&session)?;
-        self.sessions.lock().unwrap().push(session.clone());
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).push(session.clone());
         self.persist();
         Ok(session)
     }
 
     /// Manual "Reconnect" for a session whose process ended.
     pub fn reconnect(self: &Arc<Self>, id: u32) {
-        if let Some(s) = self.get(id) {
-            if !s.alive.load(Ordering::SeqCst) {
-                s.attempts.store(0, Ordering::SeqCst);
-                s.feed_local("\r\n\x1b[2m[termshare] reconnecting…\x1b[0m\r\n");
-                if let Err(e) = self.attach(&s) {
-                    s.feed_local(&format!("\x1b[31m[termshare] reconnect failed: {e}\x1b[0m\r\n"));
-                }
-                self.wake();
+        if let Some(s) = self.get(id)
+            && !s.alive.load(Ordering::SeqCst)
+        {
+            s.attempts.store(0, Ordering::SeqCst);
+            s.feed_local("\r\n\x1b[2m[termshare] reconnecting…\x1b[0m\r\n");
+            if let Err(e) = self.attach(&s) {
+                s.feed_local(&format!("\x1b[31m[termshare] reconnect failed: {e}\x1b[0m\r\n"));
             }
+            self.wake();
         }
     }
 
@@ -763,7 +784,7 @@ impl Hub {
         let mut cmd = match ssh_args {
             Some(args) => {
                 let mut c = CommandBuilder::new("ssh");
-                for a in args.split_whitespace() {
+                for a in split_args(args) {
                     c.arg(a);
                 }
                 c
@@ -773,7 +794,7 @@ impl Hub {
                     // TERMSHARE_SHELL = program path; TERMSHARE_SHELL_ARGS = space-separated args
                     let mut c = CommandBuilder::new(&sh);
                     if let Ok(args) = std::env::var("TERMSHARE_SHELL_ARGS") {
-                        for a in args.split_whitespace() {
+                        for a in split_args(&args) {
                             c.arg(a);
                         }
                     }
@@ -793,19 +814,19 @@ impl Hub {
 
     /// Start (or restart) the process behind a session and its reader thread.
     fn attach(self: &Arc<Self>, s: &Arc<Session>) -> anyhow::Result<()> {
-        let (cols, rows) = *s.size.lock().unwrap();
+        let (cols, rows) = *s.size.lock().unwrap_or_else(|e| e.into_inner());
         let pair = native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
         let child = pair.slave.spawn_command(Self::build_cmd(&s.ssh_args))?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
-        *s.io.lock().unwrap() = Some(Io { writer, master: pair.master, child });
+        *s.io.lock().unwrap_or_else(|e| e.into_inner()) = Some(Io { writer, master: pair.master, child });
         s.alive.store(true, Ordering::SeqCst);
-        *s.born.lock().unwrap() = Instant::now();
+        *s.born.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         s.hook.store(HOOK_NONE, Ordering::SeqCst);
-        s.events.lock().unwrap().clear();
-        let record = self.settings.lock().unwrap().record_sessions;
-        *s.recorder.lock().unwrap() = if record { Recorder::open(s.id, &s.name(), cols, rows) } else { None };
+        s.events.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let record = self.settings.lock().unwrap_or_else(|e| e.into_inner()).record_sessions;
+        *s.recorder.lock().unwrap_or_else(|e| e.into_inner()) = if record { Recorder::open(s.id, &s.name(), cols, rows) } else { None };
 
         let hub = self.clone();
         let s = s.clone();
@@ -818,12 +839,12 @@ impl Hub {
                     Ok(n) => {
                         let data = &buf[..n];
                         let before = {
-                            let mut raw = s.raw.lock().unwrap();
+                            let mut raw = s.raw.lock().unwrap_or_else(|e| e.into_inner());
                             let t = raw.total();
                             raw.push(data);
                             t
                         };
-                        if let Some(r) = s.recorder.lock().unwrap().as_mut() {
+                        if let Some(r) = s.recorder.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                             r.output(data);
                         }
                         // prompt-completion markers (OSC 133;D) may straddle reads
@@ -832,7 +853,7 @@ impl Hub {
                         let base = before.saturating_sub(carry.len() as u64);
                         for (start, end, code) in scan_prompt_events(&joined) {
                             if end > carry.len() {
-                                let mut ev = s.events.lock().unwrap();
+                                let mut ev = s.events.lock().unwrap_or_else(|e| e.into_inner());
                                 ev.push(PromptEvent { at: base + start as u64, code });
                                 if ev.len() > 64 {
                                     ev.remove(0);
@@ -842,7 +863,7 @@ impl Hub {
                         let keep = joined.len().min(24);
                         carry = joined[joined.len() - keep..].to_vec();
 
-                        let mut p = s.parser.lock().unwrap();
+                        let mut p = s.parser.lock().unwrap_or_else(|e| e.into_inner());
                         p.process(data);
                         // ConPTY asks for the cursor position and waits for an answer.
                         if data.windows(4).any(|w| w == b"\x1b[6n") {
@@ -865,11 +886,11 @@ impl Hub {
         if s.closed.load(Ordering::SeqCst) {
             return;
         }
-        let lived = s.born.lock().unwrap().elapsed();
+        let lived = s.born.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
         if lived > Duration::from_secs(60) {
             s.attempts.store(0, Ordering::SeqCst);
         }
-        let auto = self.settings.lock().unwrap().auto_reconnect
+        let auto = self.settings.lock().unwrap_or_else(|e| e.into_inner()).auto_reconnect
             && s.ssh_args.is_some()
             && lived > Duration::from_secs(10)
             && s.attempts.load(Ordering::SeqCst) < 3;
@@ -909,27 +930,27 @@ impl Hub {
             if session.and_then(|id| self.get(id)).is_some_and(|s| s.auto_allow.load(Ordering::SeqCst)) {
                 return true;
             }
-            if class == Class::ReadOnly && self.settings.lock().unwrap().auto_allow_readonly {
+            if class == Class::ReadOnly && self.settings.lock().unwrap_or_else(|e| e.into_inner()).auto_allow_readonly {
                 return true;
             }
         }
         let (tx, rx) = oneshot::channel();
         let toast_text = approval_toast_text(&class, &what);
         let id = {
-            let mut p = self.pending.lock().unwrap();
+            let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             let id = p.iter().map(|x| x.id).max().unwrap_or(0) + 1;
             p.push(Pending { id, session, agent: agent.to_string(), what: what.clone(), class, tx: Some(tx) });
             id
         };
         self.wake();
-        if self.settings.lock().unwrap().notifications && !self.window_focused.load(Ordering::SeqCst) {
+        if self.settings.lock().unwrap_or_else(|e| e.into_inner()).notifications && !self.window_focused.load(Ordering::SeqCst) {
             crate::notify::approval_needed(agent, &toast_text);
         }
         let decision = match tokio::time::timeout(Duration::from_secs(180), rx).await {
             Ok(Ok(d)) => d,
             _ => Decision::Deny,
         };
-        self.pending.lock().unwrap().retain(|p| p.id != id);
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p.id != id);
         match decision {
             Decision::Session if !dangerous => {
                 if let Some(s) = session.and_then(|i| self.get(i)) {
@@ -945,7 +966,7 @@ impl Hub {
 
     pub fn resolve(&self, id: u32, d: Decision) {
         let taken = {
-            let mut pending = self.pending.lock().unwrap();
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             match pending.iter().position(|p| p.id == id) {
                 Some(i) if pending[i].tx.is_some() => {
                     let p = pending.remove(i);
@@ -992,7 +1013,7 @@ impl Hub {
             }
         }
         s.ai_typing.store(true, Ordering::SeqCst);
-        *s.typing_agent.lock().unwrap() = agent.to_string();
+        *s.typing_agent.lock().unwrap_or_else(|e| e.into_inner()) = agent.to_string();
         let _guard = TypingGuard(&s.ai_typing);
         let n = text.chars().count().max(1) as u64;
         let delay = (2500 / n).clamp(2, 28);
@@ -1037,12 +1058,12 @@ impl Hub {
             }
         }
         self.wait_idle(s).await;
-        let start = s.raw.lock().unwrap().total();
+        let start = s.raw.lock().unwrap_or_else(|e| e.into_inner()).total();
         s.write(format!("{}\r", init_line(s.shell)).as_bytes());
         let deadline = Instant::now() + Duration::from_secs(4);
         let mut ok = false;
         while Instant::now() < deadline {
-            if s.events.lock().unwrap().iter().any(|e| e.at >= start) {
+            if s.events.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|e| e.at >= start) {
                 ok = true;
                 break;
             }
@@ -1050,7 +1071,7 @@ impl Hub {
         }
         if ok {
             tokio::time::sleep(Duration::from_millis(200)).await;
-            hide_init(&mut s.parser.lock().unwrap());
+            hide_init(&mut s.parser.lock().unwrap_or_else(|e| e.into_inner()));
             s.hook.store(HOOK_READY, Ordering::SeqCst);
         } else {
             s.hook.store(HOOK_LEGACY, Ordering::SeqCst);
@@ -1065,7 +1086,7 @@ impl Hub {
         self.wait_idle(s).await;
         let hooked = self.ensure_hook(s).await;
         let mark_start = s.abs_cursor();
-        let start = s.raw.lock().unwrap().total();
+        let start = s.raw.lock().unwrap_or_else(|e| e.into_inner()).total();
         let manual = s.manual_enter.load(Ordering::SeqCst);
         let timeout = if manual { timeout.max(Duration::from_secs(180)) } else { timeout };
         let deadline = Instant::now() + timeout;
@@ -1076,7 +1097,7 @@ impl Hub {
                 .as_ref()
                 .is_some_and(|r| r.stopped_at.is_some_and(|t| t.elapsed() > Duration::from_secs(1)))
         };
-        *s.running.lock().unwrap() = Some(RunningCmd {
+        *s.running.lock().unwrap_or_else(|e| e.into_inner()) = Some(RunningCmd {
             agent: agent.to_string(),
             cmd: cmd.to_string(),
             started: Instant::now(),
@@ -1100,15 +1121,15 @@ impl Hub {
                 self.type_live(s, agent, &format!("{cmd}\r")).await;
             }
             loop {
-                let ev = s.events.lock().unwrap().iter().find(|e| e.at >= start).copied();
+                let ev = s.events.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| e.at >= start).copied();
                 if let Some(ev) = ev {
-                    let (bytes, _) = s.raw.lock().unwrap().since(start);
+                    let (bytes, _) = s.raw.lock().unwrap_or_else(|e| e.into_inner()).since(start);
                     let upto = (ev.at - start) as usize;
                     let text = clean(&bytes[..upto.min(bytes.len())]);
                     break RunResult { output: trim_echo(&text, "", cmd), code: Some(ev.code), done: true, stopped: false };
                 }
                 if Instant::now() > deadline || !s.alive.load(Ordering::SeqCst) || stop_grace_over() {
-                    let (bytes, _) = s.raw.lock().unwrap().since(start);
+                    let (bytes, _) = s.raw.lock().unwrap_or_else(|e| e.into_inner()).since(start);
                     break RunResult { output: trim_echo(&clean(&bytes), "", cmd), code: None, done: false, stopped: false };
                 }
                 tokio::time::sleep(Duration::from_millis(60)).await;
@@ -1120,7 +1141,7 @@ impl Hub {
             s.write(format!(" printf '\\n__TS_END_%s_%d__\\n' {tag} $?\r").as_bytes());
             let needle = format!("__TS_END_{tag}_");
             loop {
-                let (bytes, _) = s.raw.lock().unwrap().since(start);
+                let (bytes, _) = s.raw.lock().unwrap_or_else(|e| e.into_inner()).since(start);
                 let text = clean(&bytes);
                 if let Some((before, code)) = find_marker(&text, &needle) {
                     break RunResult { output: trim_echo(&before, &tag, cmd), code, done: true, stopped: false };
@@ -1131,8 +1152,8 @@ impl Hub {
                 tokio::time::sleep(Duration::from_millis(80)).await;
             }
         };
-        let was_stopped = s.running.lock().unwrap().as_ref().is_some_and(|r| r.stopped_at.is_some());
-        *s.running.lock().unwrap() = None;
+        let was_stopped = s.running.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|r| r.stopped_at.is_some());
+        *s.running.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let mut result = result;
         if was_stopped {
             result.stopped = true;
@@ -1140,7 +1161,7 @@ impl Hub {
 
         let mark_end = s.abs_cursor();
         {
-            let mut marks = s.marks.lock().unwrap();
+            let mut marks = s.marks.lock().unwrap_or_else(|e| e.into_inner());
             marks.push(Mark { start: mark_start, end: mark_end.max(mark_start), agent: agent.to_string() });
             if marks.len() > 200 {
                 marks.remove(0);
@@ -1161,10 +1182,10 @@ impl Hub {
 
     /// Poll until `pattern` shows up in output produced after now.
     pub async fn wait_for(&self, s: &Arc<Session>, pattern: &str, timeout: Duration) -> (bool, String) {
-        let start = s.raw.lock().unwrap().total();
+        let start = s.raw.lock().unwrap_or_else(|e| e.into_inner()).total();
         let deadline = Instant::now() + timeout;
         loop {
-            let (bytes, _) = s.raw.lock().unwrap().since(start);
+            let (bytes, _) = s.raw.lock().unwrap_or_else(|e| e.into_inner()).since(start);
             let text = clean(&bytes);
             if text.contains(pattern) {
                 return (true, text);
@@ -1178,6 +1199,39 @@ impl Hub {
 }
 
 // ---------- helpers ----------
+
+/// Split an argument string like a shell does: spaces separate words, and
+/// single or double quotes keep spaces inside one word.
+fn split_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut has_word = false;
+    for ch in s.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => cur.push(ch),
+            None if ch == '\'' || ch == '"' => {
+                quote = Some(ch);
+                has_word = true;
+            }
+            None if ch.is_whitespace() => {
+                if has_word {
+                    out.push(std::mem::take(&mut cur));
+                    has_word = false;
+                }
+            }
+            None => {
+                cur.push(ch);
+                has_word = true;
+            }
+        }
+    }
+    if has_word {
+        out.push(cur);
+    }
+    out
+}
 
 /// 6 characters from an alphabet without look-alikes (no 0/O/1/I).
 fn new_code() -> String {
@@ -1406,7 +1460,7 @@ mod tests {
         assert_eq!(hub.client_request("sid-1", Some(2)), ClientAccess::Active { name: "Claude Code".into(), paused: false });
         assert_eq!(hub.client_request("sid-1", Some(4)), ClientAccess::Active { name: "Claude Code".into(), paused: false });
         {
-            let clients = hub.clients.lock().unwrap();
+            let clients = hub.clients.lock().unwrap_or_else(|e| e.into_inner());
             let c = clients.get("sid-1").unwrap();
             assert_eq!(c.calls, 3);
             assert_eq!(c.sessions, vec![2, 4]);
@@ -1436,6 +1490,7 @@ mod tests {
     #[test]
     fn activity_filter_and_markdown_runbook() {
         let mk = |agent: &str, session: u32, text: &str, status: Option<&str>| LogEntry {
+            id: 0,
             source: if agent == "you" { Source::System } else { Source::Ai },
             agent: agent.into(),
             session,
@@ -1492,6 +1547,32 @@ mod tests {
         let (d, next) = r.since(6);
         assert_eq!(d, b"world");
         assert_eq!(next, 11);
+    }
+
+    #[test]
+    fn raw_log_capped_reads_advance_in_parts() {
+        let mut r = RawLog::default();
+        r.push(b"0123456789");
+        let (d, next) = r.since_capped(0, 4);
+        assert_eq!(d, b"0123");
+        assert_eq!(next, 4);
+        let (d, next) = r.since_capped(next, 4);
+        assert_eq!(d, b"4567");
+        assert_eq!(next, 8);
+        let (d, next) = r.since_capped(next, 1024);
+        assert_eq!(d, b"89");
+        assert_eq!(next, 10);
+        let (d, next) = r.since_capped(next, 1024);
+        assert!(d.is_empty());
+        assert_eq!(next, 10);
+    }
+
+    #[test]
+    fn args_split_keeps_quoted_spaces_together() {
+        assert_eq!(split_args("user@host -p 22"), ["user@host", "-p", "22"]);
+        assert_eq!(split_args("\"my host\" -i 'C:\\Program Files\\key'"), ["my host", "-i", "C:\\Program Files\\key"]);
+        assert!(split_args("   ").is_empty());
+        assert_eq!(split_args("a\"b c\"d"), ["ab cd"]);
     }
 
     #[test]

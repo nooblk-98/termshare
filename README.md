@@ -12,6 +12,23 @@ Download `termshare-setup-<version>.exe` from the Releases page and run it. It i
 adds a Start Menu entry (optional desktop shortcut) and an uninstaller. A portable `.zip` is also published.
 The installer is not code-signed yet, so Windows SmartScreen may warn on first run.
 
+## What's new in 0.4.0
+- New full-page **Settings** screen with a category sidebar, on/off switches, terminal theme preview cards, and a keyboard
+  shortcut reference. Click the gear or run **Settings** in the command palette; **Esc** or **Back to terminal** returns.
+- Safer MCP server: the token is compared in constant time, the Origin check accepts only exact loopback hosts, and
+  `tools/call` requires a valid `Mcp-Session-Id` (so per-agent Pause and Disconnect cannot be bypassed).
+- `close_session` always asks for approval.
+- Better dangerous-command check: chained commands are split and checked part by part, more flag variants are caught
+  (`rm --recursive --force /`, `rm -rf "$HOME"`, `sudo -i`, `chmod -R 000 /`, ...), and display-only commands such as
+  `echo "rm -rf /"` no longer trigger a false alarm.
+- Settings and token files are written atomically. Read/write errors go to `error.log` instead of being dropped.
+- Activity is capped at 5000 entries, `read_output` returns at most 64 KiB per call, quoted ssh arguments work, and the
+  real bound MCP port is saved to `%APPDATA%\termshare\port`.
+- Footer shows the MCP server state. **Settings → About & diagnostics → Copy diagnostics** copies a bug-report summary
+  without the token.
+- CI runs on Windows and Linux, and Clippy warnings now fail the build.
+- The token file gets owner-only permissions on Unix.
+
 ## Using it
 - **Layout.** Collapsible **Hosts** sidebar on the left (quick connect, saved hosts with search and groups, import from `~/.ssh/config`),
   the terminal in the middle, and a **resizable** right panel remembered across restarts with tabs **Agents | Approvals | Activity**.
@@ -66,19 +83,33 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
 - **Links and paste safety:** Ctrl+click a `http://` or `https://` URL in the terminal to open it in the default browser
   (logged as "opened link …" in Activity). Pasting text that contains newlines asks for confirmation with a preview;
   single-line paste is immediate.
-- **Terminal appearance (Settings → Terminal):** five colour theme presets — Material Dark (default/current), Solarized Dark,
-  Dracula, Gruvbox Dark and Paper Light — switch live and persist as `theme`; font choice (Cascadia Mono, Consolas,
-  JetBrains Mono, DejaVu Sans Mono, or System monospace) persists as `font_family` and falls back through its candidate list
-  to the system monospace font if the selected font is not installed.
+- **Settings page.** Click the gear (or run **Settings** in the command palette) to open a full-window settings page with
+  a category sidebar: **Appearance**, **AI & approvals**, **MCP & agents**, **App & sessions**, **Recordings**, and
+  **About & diagnostics**. Changes save at once. **Back to terminal** or **Esc** returns to the terminal.
+- **Appearance:** interface Light (default) / Dark switch saved as `ui_theme`; twelve terminal colour theme cards with a
+  live preview — Harbor (teal navy, default), Material Dark, Solarized Dark, Dracula, Gruvbox Dark, Paper Light and more —
+  persist as `theme`; font choice (Red Hat Mono default, Cascadia Mono, Consolas, JetBrains Mono, DejaVu Sans Mono, or
+  System monospace) persists as `font_family` and falls back through its candidate list to the system monospace font if
+  the selected font is not installed; font size slider with a live sample line.
+- **Status footer** also shows the MCP server state with a green or red dot (`MCP :47821` or `MCP off`).
 
 ## MCP tools
-`list_sessions`, `connect`, `run_command`, `send_input`, `read_screen`, `read_output`, `wait_for`, `close_session`
+`list_sessions`, `join_session`, `connect`, `run_command`, `send_input`, `read_screen`, `read_output`, `wait_for`, `close_session`
 
 Endpoints (HTTP, bearer token in `Authorization`):
 - `http://127.0.0.1:47821/mcp` – all shared sessions
 - `http://127.0.0.1:47821/mcp/session/<id>` – bound to one session
 
-The token lives in `%APPDATA%\termshare\token`.
+`tools/call` needs the `Mcp-Session-Id` header that `initialize` returns. A missing or unknown id gets HTTP 404,
+so per-agent Pause and Disconnect cannot be bypassed. `close_session` always asks for approval.
+
+The token lives in `%APPDATA%\termshare\token` (owner-only permissions on Unix).
+Settings → **MCP & agents** shows the live server state, the endpoint, the masked token and the buttons **Connect an
+agent…** and **Copy endpoint**.
+The port in use is written to `%APPDATA%\termshare\port`. If the default port is busy, the server tries the next 20
+ports and shows the real URL in Settings → MCP connection.
+
+Pasted ssh arguments keep quoted spaces together (`ssh_args` like `"my host" -p 22`).
 
 ## Agent skill
 
@@ -86,7 +117,9 @@ The token lives in `%APPDATA%\termshare\token`.
 
 ## Safety
 - Listens on 127.0.0.1 only; bearer token required; browser-origin requests rejected.
-- "Require my approval" (on by default): every AI command/input/connect waits for Allow/Deny in the UI.
+- "Require my approval" (on by default): every AI command/input/connect waits for Allow/Deny in the UI. Closing a session
+always asks, even when approvals are off. The `--no-approval` launch flag turns approvals off for development; the footer
+then shows "Approvals off (--no-approval)" and the Activity panel logs a warning at startup.
 - AI only reaches sessions whose mode is Read-only, Type-only or Auto. Credentials are never exposed to the AI; the
   Activity panel logs AI actions and your control changes, your own terminal keystrokes are never logged.
 - The MCP token is stored in `%APPDATA%\termshare\token`; use **Regenerate token** or per-agent **Disconnect** to revoke access.
@@ -101,6 +134,11 @@ Without Visual Studio Build Tools, use the GNU toolchain instead (MinGW via
 `rustup toolchain install stable-x86_64-pc-windows-gnu` and `rustup override set stable-x86_64-pc-windows-gnu`).
 Build from PowerShell/cmd (Git Bash's `link` shadows the MSVC linker).
 
+- CI runs on Windows and Linux (build, test, Clippy with warnings as errors).
+- Settings and the token file are written to a temp file first and then renamed, so a crash cannot corrupt them.
+  Write errors go to `%APPDATA%\termshare\error.log`. **Settings → About & diagnostics → Copy diagnostics** copies a bug-report summary
+  (version, OS, MCP URL, port, approval state, file paths); it never copies the token.
+
 Dev options: `--no-approval` launch flag; `TERMSHARE_SHELL` / `TERMSHARE_SHELL_ARGS` choose the "Local shell" program
 (e.g. Git Bash or `wsl.exe`; `run_command` needs a POSIX shell); `TERMSHARE_PORT` changes the MCP port.
 
@@ -110,7 +148,7 @@ Dev options: `--no-approval` launch flag; `TERMSHARE_SHELL` / `TERMSHARE_SHELL_A
 - `.github/workflows/release.yml` runs on tags `v*` (the tag must match the version in `Cargo.toml`): it builds the release exe,
   the installer and a portable zip, writes SHA256 checksums and publishes a GitHub Release.
 
-      git tag v0.1.0 && git push origin v0.1.0
+      git tag v0.4.0 && git push origin v0.4.0
 
 ## Known limits
 `run_command` assumes a POSIX shell on the remote and leaves a visible marker line in the terminal.

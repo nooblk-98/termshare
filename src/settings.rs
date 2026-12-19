@@ -103,23 +103,67 @@ fn settings_path() -> PathBuf {
     data_dir().join("settings.json")
 }
 
+/// Path of the file that holds the port the MCP server actually bound.
+pub fn port_file() -> PathBuf {
+    data_dir().join("port")
+}
+
+/// Append one error line to `error.log`. Errors are never silently dropped.
+pub fn log_error(msg: impl AsRef<str>) {
+    let line = format!("[{}] {}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), msg.as_ref());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(data_dir().join("error.log")) {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+/// Write to a temp file first, then rename over the target. A crash mid-write
+/// cannot leave a half-written file behind.
+pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Parse settings text and clamp values to safe ranges. Bad text gives defaults.
+fn parse_settings(text: &str) -> Settings {
+    let mut s: Settings = serde_json::from_str(text).unwrap_or_default();
+    s.font_size = s.font_size.clamp(9.0, 32.0);
+    if !s.panel_width.is_finite() {
+        s.panel_width = 340.0;
+    }
+    s.panel_width = s.panel_width.clamp(280.0, 560.0);
+    s
+}
+
 impl Settings {
     pub fn load() -> Settings {
-        let mut s: Settings = std::fs::read_to_string(settings_path())
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
-        s.font_size = s.font_size.clamp(9.0, 32.0);
-        if !s.panel_width.is_finite() {
-            s.panel_width = 340.0;
+        let path = settings_path();
+        match std::fs::read_to_string(&path) {
+            Ok(t) => {
+                let s = parse_settings(&t);
+                if serde_json::from_str::<Settings>(&t).is_err() {
+                    log_error(format!("settings file {} is not valid JSON; using defaults", path.display()));
+                }
+                s
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+            Err(e) => {
+                log_error(format!("could not read {}: {e}; using defaults", path.display()));
+                Settings::default()
+            }
         }
-        s.panel_width = s.panel_width.clamp(280.0, 560.0);
-        s
     }
 
     pub fn save(&self) {
-        if let Ok(t) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(settings_path(), t);
+        match serde_json::to_string_pretty(self) {
+            Ok(t) => {
+                if let Err(e) = write_atomic(&settings_path(), t.as_bytes()) {
+                    log_error(format!("could not save {}: {e}", settings_path().display()));
+                }
+            }
+            Err(e) => log_error(format!("could not encode settings: {e}")),
         }
     }
 }
@@ -266,13 +310,11 @@ pub fn acquire_instance(port: u16) -> Instance {
 /// Run on a thread: calls `on_show` whenever a second launch pings us.
 pub fn serve_instance(listener: TcpListener, on_show: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
-        for conn in listener.incoming() {
-            if let Ok(mut c) = conn {
-                let _ = c.set_read_timeout(Some(Duration::from_millis(500)));
-                let mut buf = [0u8; 16];
-                if c.read(&mut buf).unwrap_or(0) > 0 {
-                    on_show();
-                }
+        for mut c in listener.incoming().flatten() {
+            let _ = c.set_read_timeout(Some(Duration::from_millis(500)));
+            let mut buf = [0u8; 16];
+            if c.read(&mut buf).unwrap_or(0) > 0 {
+                on_show();
             }
         }
     });
@@ -343,6 +385,28 @@ mod tests {
         assert_eq!(search_args.len(), 1);
         assert_eq!(search_args[0].1, vec![3]);
         assert!(grouped_hosts(&hosts, "missing").is_empty());
+    }
+
+    #[test]
+    fn broken_or_empty_settings_fall_back_to_defaults() {
+        for bad in ["", "{ not json", "[]", "{\"font_size\": 9999, \"panel_width\": -5}"] {
+            let s = parse_settings(bad);
+            assert!((9.0..=32.0).contains(&s.font_size), "{bad}");
+            assert!((280.0..=560.0).contains(&s.panel_width), "{bad}");
+        }
+        assert_eq!(parse_settings("").port, DEFAULT_PORT);
+        assert!(parse_settings("").require_approval);
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_file() {
+        let dir = std::env::temp_dir().join(format!("termshare-atomic-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("x.json");
+        write_atomic(&p, b"one").unwrap();
+        write_atomic(&p, b"two").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "two");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
