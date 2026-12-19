@@ -3568,6 +3568,8 @@ impl eframe::App for App {
 
         // --- top bar, sidebars ---
         self.top_bar(ui);
+        // Like the mock empty state, hide the panels and tabs when no session is open.
+        if self.current().is_some() {
         self.show_hosts_sidebar(ui);
         let visible: Vec<u32> = [self.selected, self.other].into_iter().flatten().collect();
         let inline_ids = crate::approval_routing::inline_ids(
@@ -3694,6 +3696,7 @@ impl eframe::App for App {
                     }
                 }
             });
+        }
 
         // --- terminal or empty state ---
         let cur = self.current();
@@ -3705,81 +3708,254 @@ impl eframe::App for App {
                     let mut start_local = false;
                     let mut open_agent = false;
                     let mut open_recent: Option<String> = None;
-                    let avail_w = ui.available_width();
-                    let card_w = (avail_w - 24.0).clamp(180.0, 440.0).min((avail_w - 8.0).max(120.0));
-                    ui.vertical_centered(|ui| {
+                    let p = pal();
+                    let recent = self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).recent_hosts.clone();
+                    let avail = ui.available_size();
+                    let content_h = if recent.is_empty() { 398.0 } else { 440.0 };
+                    let top_pad = ((avail.y - content_h) * 0.5).max(16.0);
+                    ui.allocate_ui_with_layout(avail, Layout::top_down(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.add_space(top_pad);
+                        ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(52.0)));
+                        ui.add_space(14.0);
+                        ui.label(RichText::new("Start a session").strong().size(23.0));
                         ui.add_space(6.0);
-                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
-                        icons::paint_icon(ui.painter(), ir, Icon::Terminal, pal().primary);
-                        ui.label(RichText::new("No session open").strong().size(18.0));
-                        ui.label(small("Connect to a host, open a local shell, or connect an AI agent.", pal().on_var));
-                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Connect to a server, open a local shell, or connect an AI agent.")
+                                .size(13.0)
+                                .color(p.on_var),
+                        );
+                        ui.add_space(16.0);
+                        let gap = 12.0;
+                        let card_w = ((ui.available_width() - gap * 2.0 - 4.0) / 3.0).clamp(180.0, 220.0);
+                        let inner_w = card_w - 28.0;
+                        let inner_h = 185.0;
+                        let cards_w = card_w * 3.0 + gap * 2.0;
+                        let wide_btn = |ui: &mut egui::Ui, text: &str, primary: bool| -> egui::Response {
+                            let p = pal();
+                            let (fill, stroke, col) = if primary {
+                                (p.primary, Stroke::NONE, p.on_primary)
+                            } else {
+                                (p.high, Stroke::new(1.0, p.outline_var), p.on)
+                            };
+                            let b = egui::Button::new(RichText::new(text).size(13.0).strong().color(col))
+                                .fill(fill)
+                                .stroke(stroke)
+                                .corner_radius(CornerRadius::same(8));
+                            ui.add_sized([ui.available_width(), 32.0], b)
+                        };
                         ui.allocate_ui_with_layout(
-                            Vec2::new(card_w, 0.0),
-                            Layout::top_down(Align::LEFT),
+                            Vec2::new(cards_w, inner_h + 28.0),
+                            Layout::left_to_right(Align::Min),
                             |ui| {
-                                card(ui, pal().outline_var, |ui| {
-                                    ui.label(RichText::new("Quick connect").strong().size(13.0));
-                                    let mut enter = false;
-                                    Frame::new()
-                                        .fill(pal().lowest)
-                                        .stroke(Stroke::new(1.0, pal().outline_var))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(Margin::symmetric(10, 6))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label(mono("ssh").color(pal().primary));
-                                                let w = ui.available_width();
-                                                let r = ui.add(
-                                                    egui::TextEdit::singleline(&mut self.empty_ssh_input)
-                                                        .frame(Frame::NONE)
-                                                        .font(egui::TextStyle::Monospace)
-                                                        .hint_text("user@host (extra ssh args allowed)")
-                                                        .desired_width(w),
-                                                );
-                                                enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                                            });
+                                ui.spacing_mut().item_spacing.x = gap;
+                                // Card 1: connect to a host
+                                Frame::new()
+                                    .fill(p.cont)
+                                    .stroke(Stroke::new(1.0, p.outline_var))
+                                    .corner_radius(CornerRadius::same(12))
+                                    .inner_margin(Margin::same(14))
+                                    .show(ui, |ui| {
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(inner_w, inner_h),
+                                            Layout::top_down(Align::LEFT),
+                                            |ui| {
+                                        ui.spacing_mut().item_spacing.y = 6.0;
+                                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                                        ui.painter().rect_filled(ir, CornerRadius::same(9), p.high);
+                                        icons::paint_icon(ui.painter(), ir.shrink(7.0), Icon::Server, p.primary);
+                                        ui.label(RichText::new("Connect to a host").strong().size(13.5));
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
+                                            ui.spacing_mut().item_spacing.y = 1.0;
+                                            ui.label(RichText::new("Type").size(11.5).color(p.on_var));
+                                            ui.label(mono("user@host").size(11.5).color(p.primary));
+                                            ui.label(
+                                                RichText::new("and press Connect. You type the password.")
+                                                    .size(11.5)
+                                                    .color(p.on_var),
+                                            );
                                         });
-                                    ui.horizontal_wrapped(|ui| {
-                                        if primary_btn(ui, "Connect", false).clicked() {
+                                        let mut enter = false;
+                                        Frame::new()
+                                            .fill(p.lowest)
+                                            .stroke(Stroke::new(1.0, p.outline_var))
+                                            .corner_radius(CornerRadius::same(8))
+                                            .inner_margin(Margin::symmetric(10, 6))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(mono("ssh").size(12.5).color(p.primary));
+                                                    let w = ui.available_width();
+                                                    let r = ui.add(
+                                                        egui::TextEdit::singleline(&mut self.empty_ssh_input)
+                                                            .frame(Frame::NONE)
+                                                            .font(egui::TextStyle::Monospace)
+                                                            .hint_text(RichText::new("user@host").size(12.5).color(p.outline))
+                                                            .desired_width(w),
+                                                    );
+                                                    enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                                                });
+                                            });
+                                        if enter && !self.empty_ssh_input.trim().is_empty() {
                                             quick_connect = Some(self.empty_ssh_input.trim().to_string());
                                         }
-                                        if secondary_btn(ui, "Local shell", false).clicked() {
-                                            start_local = true;
-                                        }
-                                        if icons::icon_text_button(ui, Icon::Plus, "Connect AI agent", false, false).clicked() {
-                                            open_agent = true;
-                                        }
+                                        ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                                            if wide_btn(ui, "Connect", true).clicked() {
+                                                quick_connect = Some(self.empty_ssh_input.trim().to_string());
+                                            }
+                                        });
+                                            },
+                                        );
                                     });
-                                    if enter && !self.empty_ssh_input.trim().is_empty() {
-                                        quick_connect = Some(self.empty_ssh_input.trim().to_string());
-                                    }
-                                });
+                                // Card 2: open a local shell
+                                Frame::new()
+                                    .fill(p.cont)
+                                    .stroke(Stroke::new(1.0, p.outline_var))
+                                    .corner_radius(CornerRadius::same(12))
+                                    .inner_margin(Margin::same(14))
+                                    .show(ui, |ui| {
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(inner_w, inner_h),
+                                            Layout::top_down(Align::LEFT),
+                                            |ui| {
+                                        ui.spacing_mut().item_spacing.y = 6.0;
+                                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                                        ui.painter().rect_filled(ir, CornerRadius::same(9), p.high);
+                                        icons::paint_icon(ui.painter(), ir.shrink(7.0), Icon::Terminal, p.primary);
+                                        ui.label(RichText::new("Open a local shell").strong().size(13.5));
+                                        ui.label(RichText::new("PowerShell on this PC.").size(11.5).color(p.on_var));
+                                        ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                                            if wide_btn(ui, "Open local shell", false).clicked() {
+                                                start_local = true;
+                                            }
+                                        });
+                                            },
+                                        );
+                                    });
+                                // Card 3: connect an AI agent
+                                Frame::new()
+                                    .fill(p.cont)
+                                    .stroke(Stroke::new(1.0, p.outline_var))
+                                    .corner_radius(CornerRadius::same(12))
+                                    .inner_margin(Margin::same(14))
+                                    .show(ui, |ui| {
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(inner_w, inner_h),
+                                            Layout::top_down(Align::LEFT),
+                                            |ui| {
+                                        ui.spacing_mut().item_spacing.y = 6.0;
+                                        let (ir, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                                        ui.painter().rect_filled(ir, CornerRadius::same(9), p.high);
+                                        icons::paint_icon(ui.painter(), ir.shrink(7.0), Icon::Bolt, p.primary);
+                                        ui.label(RichText::new("Connect an AI agent").strong().size(13.5));
+                                        ui.label(
+                                            RichText::new("Claude Code, Codex or OpenCode. You approve each command.")
+                                                .size(11.5)
+                                                .color(p.on_var),
+                                        );
+                                        ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+                                            if wide_btn(ui, "Set up an agent…", false).clicked() {
+                                                open_agent = true;
+                                            }
+                                        });
+                                            },
+                                        );
+                                    });
                             },
                         );
-                        ui.add_space(4.0);
-                        let recent = self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).recent_hosts.clone();
                         if !recent.is_empty() {
+                            ui.add_space(14.0);
+                            let chip_font = FontId::proportional(12.0);
+                            let lw = ui.ctx().fonts_mut(|f| {
+                                f.layout_no_wrap("Recent:".to_string(), FontId::proportional(11.5), p.on_var).size().x
+                            });
+                            let mut chips: Vec<(String, f32)> = Vec::new();
+                            for (i, h) in recent.iter().take(5).enumerate() {
+                                let txt = shorten(h, 24);
+                                let tw = ui.ctx().fonts_mut(|f| {
+                                    f.layout_no_wrap(txt.clone(), chip_font.clone(), p.on).size().x
+                                });
+                                chips.push((txt, tw + 20.0 + if i == 0 { 15.0 } else { 0.0 }));
+                            }
+                            let row_w = lw
+                                + chips.iter().map(|(_, w)| *w).sum::<f32>()
+                                + 8.0 * chips.len() as f32;
                             ui.allocate_ui_with_layout(
-                                Vec2::new(card_w, 0.0),
-                                Layout::top_down(Align::LEFT),
+                                Vec2::new(row_w, 28.0),
+                                Layout::left_to_right(Align::Center),
                                 |ui| {
-                                    ui.label(small("Recent hosts", pal().on_var));
-                                    ui.horizontal_wrapped(|ui| {
-                                        for h in recent.iter().take(5) {
-                                            if secondary_btn(ui, &shorten(h, 24), false)
-                                                .on_hover_text(format!("ssh {h}"))
-                                                .clicked()
-                                            {
-                                                open_recent = Some(h.clone());
-                                            }
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    ui.label(small("Recent:", p.on_var));
+                                    for (i, (txt, w)) in chips.iter().enumerate() {
+                                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(*w, 28.0), Sense::click());
+                                        let fill = if resp.hovered() { p.highest } else { p.high };
+                                        ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+                                        ui.painter().rect_stroke(
+                                            rect,
+                                            CornerRadius::same(8),
+                                            Stroke::new(1.0, p.outline_var),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        let mut tx = rect.left() + 10.0;
+                                        if i == 0 {
+                                            ui.painter().circle_filled(Pos2::new(tx + 4.0, rect.center().y), 4.0, p.success);
+                                            tx += 15.0;
                                         }
-                                    });
+                                        ui.painter().text(
+                                            Pos2::new(tx, rect.center().y),
+                                            Align2::LEFT_CENTER,
+                                            txt,
+                                            chip_font.clone(),
+                                            p.on,
+                                        );
+                                        if resp.on_hover_text(format!("ssh {}", recent[i])).clicked() {
+                                            open_recent = Some(recent[i].clone());
+                                        }
+                                    }
                                 },
                             );
                         }
-                        ui.add_space(4.0);
-                        ui.label(small("Tip: press Ctrl+Shift+P for commands", pal().outline));
+                        ui.add_space(10.0);
+                        let tip_font = FontId::proportional(11.5);
+                        let kbd_font = FontId::proportional(10.5);
+                        let w1 = ui.ctx().fonts_mut(|f| {
+                            f.layout_no_wrap("Tip: press".into(), tip_font.clone(), p.outline).size().x
+                        });
+                        let kw = ui.ctx().fonts_mut(|f| {
+                            f.layout_no_wrap("Ctrl Shift P".into(), kbd_font.clone(), p.on_var).size().x
+                        });
+                        let w3 = ui.ctx().fonts_mut(|f| {
+                            f.layout_no_wrap("for the command palette".into(), tip_font.clone(), p.outline).size().x
+                        });
+                        let kbox_w = kw + 10.0;
+                        let tg = 6.0;
+                        let total = w1 + tg + kbox_w + tg + w3;
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(total, 18.0), Sense::hover());
+                        let painter = ui.painter();
+                        let cy = rect.center().y;
+                        painter.text(
+                            Pos2::new(rect.left(), cy),
+                            Align2::LEFT_CENTER,
+                            "Tip: press",
+                            tip_font.clone(),
+                            p.outline,
+                        );
+                        let krect = Rect::from_min_size(Pos2::new(rect.left() + w1 + tg, cy - 9.0), Vec2::new(kbox_w, 18.0));
+                        painter.rect_filled(krect, CornerRadius::same(5), p.low);
+                        painter.rect_stroke(
+                            krect,
+                            CornerRadius::same(5),
+                            Stroke::new(1.0, p.outline_var),
+                            egui::StrokeKind::Inside,
+                        );
+                        painter.text(krect.center(), Align2::CENTER_CENTER, "Ctrl Shift P", kbd_font, p.on_var);
+                        painter.text(
+                            Pos2::new(krect.right() + tg, cy),
+                            Align2::LEFT_CENTER,
+                            "for the command palette",
+                            tip_font,
+                            p.outline,
+                        );
                     });
                     if let Some(args) = quick_connect.or(open_recent)
                         && !args.is_empty()

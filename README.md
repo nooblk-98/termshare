@@ -12,6 +12,13 @@ Download `termshare-setup-<version>.exe` from the Releases page and run it. It i
 adds a Start Menu entry (optional desktop shortcut) and an uninstaller. A portable `.zip` is also published.
 The installer is not code-signed yet, so Windows SmartScreen may warn on first run.
 
+## What's new in 0.5.1
+- The empty state now matches the mock: a full-width **Start a session** screen with the logo, a short subtitle and three
+  cards: **Connect to a host** (with `ssh` field and Connect button), **Open a local shell** and **Connect an AI agent**.
+- Recent host chips and the **Tip: press Ctrl Shift P for the command palette** line sit below the cards. The Recent row
+  shows only when there are recent hosts.
+- The hosts sidebar, right panel and session tab strip are hidden while no session is open.
+
 ## What's new in 0.5.0
 - Cleaner main window: no You / AI gutter column in the terminal, no status footer and no `MCP :47821` chip. Terminal text
   starts at the left edge and gets the full width.
@@ -168,7 +175,7 @@ Dev options: `--no-approval` launch flag; `TERMSHARE_SHELL` / `TERMSHARE_SHELL_A
 - `.github/workflows/release.yml` runs on tags `v*` (the tag must match the version in `Cargo.toml`): it builds the release exe,
   the installer and a portable zip, writes SHA256 checksums and publishes a GitHub Release.
 
-      git tag v0.5.0 && git push origin v0.5.0
+      git tag v0.5.1 && git push origin v0.5.1
 
 ## Known limits
 `run_command` assumes a POSIX shell on the remote and leaves a visible marker line in the terminal.

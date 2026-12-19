@@ -20,6 +20,7 @@ pub enum Icon {
     Shield,
     Pulse,
     Terminal,
+    Server,
     PanelLeft,
     PanelRight,
     Ellipsis,
@@ -144,6 +145,14 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             line(pt(c, r, -0.45, -0.24), pt(c, r, -0.15, 0.0));
             line(pt(c, r, -0.15, 0.0), pt(c, r, -0.45, 0.24));
             line(pt(c, r, 0.05, 0.26), pt(c, r, 0.45, 0.26));
+        }
+        Icon::Server => {
+            let top = Rect::from_min_max(pt(c, r, -0.72, -0.68), pt(c, r, 0.72, -0.08));
+            let bot = Rect::from_min_max(pt(c, r, -0.72, 0.12), pt(c, r, 0.72, 0.72));
+            painter.rect_stroke(top, CornerRadius::same(2), st, StrokeKind::Inside);
+            painter.rect_stroke(bot, CornerRadius::same(2), st, StrokeKind::Inside);
+            painter.circle_filled(pt(c, r, -0.46, -0.38), r * 0.10, color);
+            painter.circle_filled(pt(c, r, -0.46, 0.42), r * 0.10, color);
         }
         Icon::PanelLeft => {
             let q = Rect::from_center_size(c, Vec2::new(r * 1.55, r * 1.3));
