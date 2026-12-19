@@ -159,18 +159,18 @@ static THEMES: [TerminalTheme; 4] = [
     TerminalTheme {
         id: "paper-light",
         name: "Paper Light",
-        fg: rgb(0x2B, 0x2B, 0x2B),
-        bg: rgb(0xF7, 0xF3, 0xE8),
-        cursor: rgb(0x2B, 0x2B, 0x2B),
-        selection_bg: rgb(0xB3, 0xD4, 0xFC),
-        selection_fg: rgb(0x1A, 0x1A, 0x1A),
+        fg: rgb(0x1D, 0x1B, 0x18),
+        bg: rgb(0xFF, 0xFE, 0xFC),
+        cursor: rgb(0x1D, 0x1B, 0x18),
+        selection_bg: rgb(0xBF, 0xDD, 0xD9),
+        selection_fg: rgb(0x10, 0x1F, 0x1E),
         search_bg: rgb(0xFF, 0xE5, 0x8F),
         search_current_bg: rgb(0xFF, 0xB3, 0x00),
         palette: [
-            rgb(0x2B, 0x2B, 0x2B), rgb(0xC9, 0x1A, 0x1A), rgb(0x2E, 0x7D, 0x32), rgb(0xA6, 0x7C, 0x00),
-            rgb(0x1E, 0x5A, 0xA8), rgb(0x8E, 0x3A, 0x8E), rgb(0x0F, 0x7C, 0x82), rgb(0xB3, 0xB3, 0xB3),
-            rgb(0x66, 0x66, 0x66), rgb(0xE5, 0x39, 0x35), rgb(0x43, 0xA0, 0x47), rgb(0xC4, 0x90, 0x00),
-            rgb(0x3B, 0x78, 0xD8), rgb(0xAB, 0x47, 0xBC), rgb(0x26, 0xA6, 0xAD), rgb(0xF5, 0xF5, 0xF5),
+            rgb(0x1D, 0x1B, 0x18), rgb(0xB8, 0x40, 0x2F), rgb(0x2E, 0x7D, 0x4F), rgb(0x9A, 0x6B, 0x1C),
+            rgb(0x23, 0x65, 0x8F), rgb(0x8E, 0x3A, 0x8E), rgb(0x1F, 0x6F, 0x6B), rgb(0x6A, 0x65, 0x5D),
+            rgb(0x9C, 0x96, 0x8C), rgb(0xD0, 0x54, 0x42), rgb(0x3C, 0x99, 0x63), rgb(0xB5, 0x82, 0x26),
+            rgb(0x2F, 0x7C, 0xAE), rgb(0xA8, 0x4F, 0xA8), rgb(0x2A, 0x85, 0x80), rgb(0x4A, 0x45, 0x3E),
         ],
     },
     TerminalTheme {
@@ -3699,8 +3699,15 @@ impl eframe::App for App {
 
         // --- terminal or empty state ---
         let cur = self.current();
+        // An open session fills the pane with the terminal theme colour (no gutter or white border).
+        let central_frame = if cur.is_some() {
+            let theme = *theme_preset(&self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).theme);
+            Frame::new().fill(theme.bg).inner_margin(Margin::same(0))
+        } else {
+            Frame::new().fill(pal().lowest).inner_margin(Margin::same(8))
+        };
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(pal().lowest).inner_margin(Margin::same(8)))
+            .frame(central_frame)
             .show(ui, |ui| {
                 let Some(s) = cur else {
                     let mut quick_connect: Option<String> = None;
@@ -3920,10 +3927,10 @@ impl eframe::App for App {
                         let click_b = self.terminal(&mut ub, &ctx, &second, self.active_second, block_input);
                         let active_rect = if self.active_second { rb } else { ra };
                         ui.painter().rect_stroke(
-                            active_rect.expand(3.0),
+                            active_rect,
                             4.0,
                             Stroke::new(1.0, pal().accent.linear_multiply(0.6)),
-                            egui::StrokeKind::Outside,
+                            egui::StrokeKind::Inside,
                         );
                         if (click_a && self.active_second) || (click_b && !self.active_second) {
                             std::mem::swap(&mut self.selected, &mut self.other);
@@ -4911,10 +4918,10 @@ impl App {
                 .or_else(|| s.marks.lock().unwrap_or_else(|e| e.into_inner()).last().map(|m| m.agent.clone()))
                 .unwrap_or_else(|| "AI".to_string());
             painter.rect_stroke(
-                full.expand(1.5),
+                full,
                 2.0,
                 Stroke::new(1.5, agent_color(&agent)),
-                egui::StrokeKind::Outside,
+                egui::StrokeKind::Inside,
             );
         }
         let mut url_to_open: Option<String> = None;
@@ -5337,9 +5344,11 @@ mod tests {
         let t = theme_preset("high-contrast");
         assert_eq!(xterm_color(vt100::Color::Idx(4), t.fg, &t.palette), t.palette[4]);
         assert_eq!(xterm_color(vt100::Color::Default, t.fg, &t.palette), t.fg);
-        // This default dark theme matches the dark interface colour.
+        // Default terminal themes match the interface colours.
         assert_eq!(theme_preset("harbor").bg, DARK.lowest);
         assert_eq!(theme_preset("harbor").fg, DARK.on);
+        assert_eq!(theme_preset("paper-light").bg, LIGHT.lowest);
+        assert_eq!(theme_preset("paper-light").fg, LIGHT.on);
     }
 
     #[test]
