@@ -124,7 +124,7 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
 static THEMES: [TerminalTheme; 4] = [
     TerminalTheme {
         id: "harbor",
-        name: "Harbor (default)",
+        name: "Harbor",
         fg: rgb(0xE7, 0xE3, 0xDD),
         bg: rgb(0x11, 0x10, 0x10),
         cursor: rgb(0xE7, 0xE3, 0xDD),
@@ -158,7 +158,7 @@ static THEMES: [TerminalTheme; 4] = [
     },
     TerminalTheme {
         id: "paper-light",
-        name: "Paper Light",
+        name: "Paper Light (default)",
         fg: rgb(0x1D, 0x1B, 0x18),
         bg: rgb(0xFF, 0xFE, 0xFC),
         cursor: rgb(0x1D, 0x1B, 0x18),
@@ -197,6 +197,16 @@ fn theme_preset(id: &str) -> &'static TerminalTheme {
 
 /// Terminal theme that matches the interface colour. When the interface switches,
 /// a terminal theme from the default pair follows it; custom picks stay as chosen.
+/// True when the quiet update banner must show for this phase.
+fn update_banner_visible(phase: &crate::update::Phase, dismissed: &str) -> bool {
+    use crate::update::Phase;
+    match phase {
+        Phase::Available { version, .. } | Phase::Ready { version, .. } => version != dismissed,
+        Phase::Downloading { .. } | Phase::Installing { .. } => true,
+        _ => false,
+    }
+}
+
 fn paired_terminal_theme(ui_dark: bool, current: &str) -> Option<&'static str> {
     match (ui_dark, current) {
         (true, "paper-light") => Some("harbor"),
@@ -336,6 +346,7 @@ enum PaletteAction {
     TogglePause,
     OpenConnectWizard,
     OpenSettings,
+    OpenShortcuts,
     ToggleHostsSidebar,
     ToggleAgentPanel,
     RenameCurrent,
@@ -600,6 +611,11 @@ pub struct App {
     updater: crate::update::Updater,
     /// Text typed into the GitHub token field in Settings → About (never filled from disk).
     gh_token_edit: String,
+    /// Last known normal window geometry: outer position, inner size, maximized.
+    window_geom: (Option<[f32; 2]>, Option<[f32; 2]>, bool),
+    window_geom_dirty: Option<Instant>,
+    /// Selected session the tab strip has already scrolled into view.
+    tabs_scroll_selected: Option<u32>,
     _tray: Option<crate::tray::Tray>,
 }
 
@@ -688,7 +704,7 @@ impl App {
             egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba),
             egui::TextureOptions::LINEAR,
         );
-        let (font_size, restore, panel_width, panel_collapsed, hosts_collapsed) = {
+        let (font_size, restore, panel_width, panel_collapsed, hosts_collapsed, window_pos, window_size, window_maximized) = {
             let st = hub.settings.lock().unwrap_or_else(|e| e.into_inner());
             (
                 st.font_size,
@@ -696,6 +712,9 @@ impl App {
                 st.panel_width,
                 st.panel_collapsed,
                 st.hosts_collapsed,
+                st.window_pos,
+                st.window_size,
+                st.window_maximized,
             )
         };
         if restore {
@@ -703,7 +722,7 @@ impl App {
         }
         let tray = crate::tray::create(&cc.egui_ctx, &hub);
         let selected = hub.sessions().first().map(|s| s.id);
-        Self {
+        let mut app = Self {
             sel: None,
             other: None,
             active_second: false,
@@ -743,6 +762,9 @@ impl App {
             hosts_effective_collapsed: false,
             updater: Default::default(),
             gh_token_edit: String::new(),
+            window_geom: (window_pos, window_size, window_maximized),
+            window_geom_dirty: None,
+            tabs_scroll_selected: None,
             _tray: tray,
             hub,
             selected,
@@ -761,7 +783,10 @@ impl App {
             act_session: None,
             act_status: ActivityStatus::All,
             expanded_activity: std::collections::HashSet::new(),
-        }
+        };
+        // Quiet update check on start; the banner appears only when a newer version is out.
+        app.updater.check();
+        app
     }
 
     fn current(&self) -> Option<Arc<Session>> {
@@ -780,6 +805,121 @@ impl App {
 
     fn toast(&mut self, text: impl Into<String>) {
         self.notice = Some((text.into(), Instant::now()));
+    }
+
+    /// Track the window position, size and maximized state; save after the window stops moving.
+    fn track_window_geometry(&mut self, ctx: &egui::Context) {
+        let (pos, size, maximized, minimized) = ctx.input(|i| {
+            let vp = i.viewport();
+            (
+                vp.outer_rect.map(|r| [r.min.x, r.min.y]),
+                vp.inner_rect.map(|r| [r.width(), r.height()]),
+                vp.maximized.unwrap_or(false),
+                vp.minimized.unwrap_or(false),
+            )
+        });
+        let mut changed = false;
+        if maximized != self.window_geom.2 {
+            self.window_geom.2 = maximized;
+            changed = true;
+        }
+        if !maximized && !minimized {
+            if let Some(p) = pos
+                && p[0].is_finite()
+                && p[1].is_finite()
+                && self.window_geom.0.is_none_or(|o| (o[0] - p[0]).abs() > 0.5 || (o[1] - p[1]).abs() > 0.5)
+            {
+                self.window_geom.0 = Some(p);
+                changed = true;
+            }
+            if let Some(sz) = size
+                && sz[0].is_finite()
+                && sz[1].is_finite()
+                && self.window_geom.1.is_none_or(|o| (o[0] - sz[0]).abs() > 0.5 || (o[1] - sz[1]).abs() > 0.5)
+            {
+                self.window_geom.1 = Some(sz);
+                changed = true;
+            }
+        }
+        if changed {
+            self.window_geom_dirty = Some(Instant::now());
+        }
+        if self.window_geom_dirty.is_some_and(|t| t.elapsed() >= Duration::from_millis(700)) {
+            self.save_window_geometry();
+        } else if self.window_geom_dirty.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(750));
+        }
+    }
+
+    fn save_window_geometry(&mut self) {
+        self.window_geom_dirty = None;
+        let (pos, size, maximized) = self.window_geom;
+        self.hub.update_settings(|s| {
+            s.window_pos = pos;
+            s.window_size = size;
+            s.window_maximized = maximized;
+        });
+    }
+
+    /// Quiet banner on the main view when a newer release is available.
+    fn update_banner(&mut self, ui: &mut egui::Ui) {
+        use crate::update::Phase;
+        let dismissed = self
+            .hub
+            .settings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .dismissed_update
+            .clone();
+        let phase = self.updater.phase().clone();
+        if !update_banner_visible(&phase, &dismissed) {
+            return;
+        }
+        let mut act: Option<u8> = None;
+        egui::Panel::top("update_banner")
+            .show_separator_line(false)
+            .frame(Frame::new().fill(pal().high).inner_margin(Margin::symmetric(16, 6)))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| match &phase {
+                    Phase::Available { version, .. } => {
+                        ui.label(small(format!("termshare {version} is available."), pal().on));
+                        if primary_btn(ui, "Install update", false).clicked() {
+                            act = Some(0);
+                        }
+                        if secondary_btn(ui, "Later", false).clicked() {
+                            act = Some(3);
+                        }
+                    }
+                    Phase::Downloading { version } => {
+                        ui.label(small(format!("Downloading termshare {version}…"), pal().on_var));
+                    }
+                    Phase::Ready { version, .. } => {
+                        ui.label(small(
+                            format!("termshare {version} is ready to install. The app restarts; open sessions close."),
+                            pal().on,
+                        ));
+                        if primary_btn(ui, "Restart and install", false).clicked() {
+                            act = Some(1);
+                        }
+                        if secondary_btn(ui, "Later", false).clicked() {
+                            act = Some(3);
+                        }
+                    }
+                    Phase::Installing { version } => {
+                        ui.label(small(format!("Installing termshare {version}…"), pal().on_var));
+                    }
+                    _ => {}
+                });
+            });
+        match (act, phase) {
+            (Some(0), Phase::Available { version, url }) => self.updater.download(&version, &url),
+            (Some(1), Phase::Ready { version, path }) => self.updater.install(&version, &path),
+            (Some(3), Phase::Available { version, .. } | Phase::Ready { version, .. }) => {
+                self.hub.update_settings(|s| s.dismissed_update = version);
+                self.updater.reset();
+            }
+            _ => {}
+        }
     }
 
     fn export_activity(&mut self) {
@@ -1645,6 +1785,12 @@ fn build_palette_items(
         keywords: "settings preferences options".into(),
     });
     items.push(PaletteItem {
+        action: PaletteAction::OpenShortcuts,
+        title: "Keyboard shortcuts".into(),
+        subtitle: "See the keys termshare handles (Ctrl+Shift+T, Ctrl+Shift+D, Ctrl+Tab, Ctrl+Shift+F, Ctrl+Shift+P)".into(),
+        keywords: "keyboard shortcuts keys hotkeys help".into(),
+    });
+    items.push(PaletteItem {
         action: PaletteAction::ToggleHostsSidebar,
         title: "Toggle hosts sidebar".into(),
         subtitle: "Show or hide the saved-hosts sidebar".into(),
@@ -1781,6 +1927,12 @@ impl App {
                 self.settings_scroll_epoch = self.settings_scroll_epoch.wrapping_add(1);
                 self.recordings = list_recordings();
             }
+            PaletteAction::OpenShortcuts => {
+                self.show_settings = true;
+                self.settings_section = SettingsSection::About;
+                self.settings_scroll_epoch = self.settings_scroll_epoch.wrapping_add(1);
+                self.recordings = list_recordings();
+            }
             PaletteAction::ToggleHostsSidebar => {
                 let open = self.hosts_effective_collapsed;
                 self.set_hosts_sidebar(open);
@@ -1886,7 +2038,12 @@ impl App {
         }
 
         let sessions = hub.sessions();
-        let hosts = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).hosts.clone();
+        let (hosts, collapsed_groups) = {
+            let st = hub.settings.lock().unwrap_or_else(|e| e.into_inner());
+            (st.hosts.clone(), st.collapsed_host_groups.clone())
+        };
+        let mut host_move: Option<(usize, usize)> = None;
+        let mut group_toggle: Option<String> = None;
         let mut open_args: Option<String> = None;
         let mut forget_idx: Option<usize> = None;
         let mut import_clicked = false;
@@ -2011,17 +2168,48 @@ impl App {
                             ui.label(small("No hosts match your search.", pal().on_var));
                         }
                         for (group, idxs) in &groups {
-                            ui.horizontal(|ui| {
-                                let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                                icons::paint_icon(ui.painter(), r, Icon::Folder, pal().outline);
-                                ui.label(small(group.clone(), pal().outline));
+                            let collapsed = collapsed_groups.iter().any(|g| g == group);
+                            let (grect, gresp) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 22.0),
+                                Sense::click(),
+                            );
+                            let gresp = gresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if gresp.hovered() {
+                                ui.painter().rect_filled(grect, CornerRadius::same(R_SM), pal().high);
+                            }
+                            let chev = Rect::from_center_size(Pos2::new(grect.left() + 8.0, grect.center().y), Vec2::splat(10.0));
+                            icons::paint_icon(
+                                ui.painter(),
+                                chev,
+                                if collapsed { Icon::ChevronDown } else { Icon::ChevronUp },
+                                pal().outline,
+                            );
+                            let folder = Rect::from_center_size(Pos2::new(grect.left() + 22.0, grect.center().y), Vec2::splat(12.0));
+                            icons::paint_icon(ui.painter(), folder, Icon::Folder, pal().outline);
+                            ui.painter().text(
+                                Pos2::new(grect.left() + 32.0, grect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                format!("{group} ({})", idxs.len()),
+                                FontId::proportional(12.0),
+                                pal().outline,
+                            );
+                            let gresp = gresp.on_hover_text(if collapsed {
+                                "Click to show this group"
+                            } else {
+                                "Click to fold this group"
                             });
+                            if gresp.clicked() {
+                                group_toggle = Some(group.clone());
+                            }
+                            if collapsed {
+                                continue;
+                            }
                             for &idx in idxs {
                                 let h = &hosts[idx];
                                 let open = host_is_open(h, &sessions);
                                 let (rect, resp) = ui.allocate_exact_size(
                                     Vec2::new(ui.available_width(), 24.0),
-                                    Sense::click(),
+                                    Sense::click_and_drag(),
                                 );
                                 if resp.hovered() {
                                     ui.painter().rect_filled(rect, CornerRadius::same(R_SM), pal().high);
@@ -2036,10 +2224,28 @@ impl App {
                                     pal().on,
                                 );
                                 let resp = resp.on_hover_text(format!(
-                                    "ssh {}\n{} · Click to open in a new session · Right-click for more",
+                                    "ssh {}\n{} · Click to open · Drag to reorder · Right-click for more",
                                     h.args,
                                     if open { "open in a session" } else { "no open session" }
                                 ));
+                                // Drag to reorder hosts inside the same group.
+                                resp.dnd_set_drag_payload(idx);
+                                if let Some(src) = resp.dnd_hover_payload::<usize>() {
+                                    let src = *src;
+                                    if src != idx && hosts.get(src).is_some_and(|sh| sh.group.trim() == h.group.trim()) {
+                                        let after = ui.ctx().pointer_interact_pos().is_some_and(|p| p.y > rect.center().y);
+                                        let y = if after { rect.bottom() } else { rect.top() };
+                                        ui.painter().line_segment(
+                                            [Pos2::new(rect.left() + 4.0, y), Pos2::new(rect.right() - 4.0, y)],
+                                            Stroke::new(2.0, pal().primary),
+                                        );
+                                    }
+                                }
+                                if let Some(src) = resp.dnd_release_payload::<usize>()
+                                    && *src != idx
+                                {
+                                    host_move = Some((*src, idx));
+                                }
                                 if resp.clicked() {
                                     open_args = Some(h.args.clone());
                                 }
@@ -2071,6 +2277,37 @@ impl App {
             });
 
         self.ssh_input = quick_input;
+        if let Some((from, to)) = host_move {
+            hub.update_settings(|st| {
+                if from >= st.hosts.len() || to >= st.hosts.len() {
+                    return;
+                }
+                let groups = crate::settings::grouped_hosts(&st.hosts, "");
+                let Some((_, mut order)) = groups.into_iter().find(|(_, idxs)| idxs.contains(&to)) else {
+                    return;
+                };
+                let (Some(from_pos), Some(to_pos)) = (
+                    order.iter().position(|&i| i == from),
+                    order.iter().position(|&i| i == to),
+                ) else {
+                    return;
+                };
+                let moved = order.remove(from_pos);
+                order.insert(to_pos, moved);
+                for (pos, &hi) in order.iter().enumerate() {
+                    st.hosts[hi].order = Some(pos as u32);
+                }
+            });
+        }
+        if let Some(group) = group_toggle {
+            hub.update_settings(|st| {
+                if let Some(pos) = st.collapsed_host_groups.iter().position(|g| g == &group) {
+                    st.collapsed_host_groups.remove(pos);
+                } else {
+                    st.collapsed_host_groups.push(group);
+                }
+            });
+        }
         if collapse {
             self.set_hosts_sidebar(false);
         }
@@ -2909,7 +3146,7 @@ impl App {
                     let (name, args, group) = (name.trim().to_string(), args.trim().to_string(), group.trim().to_string());
                     if !name.is_empty() && !args.is_empty() {
                         hub.update_settings(|st| {
-                            st.hosts.push(SavedHost { name, args, group, last_used: None });
+                            st.hosts.push(SavedHost { name, args, group, last_used: None, order: None });
                         });
                     }
                 }
@@ -3399,6 +3636,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.track_window_geometry(&ctx);
         let win_w = ctx
             .input(|i| i.viewport().inner_rect.map(|r| r.width()))
             .unwrap_or(self.window_width);
@@ -3416,6 +3654,9 @@ impl eframe::App for App {
 
         // window state: focus tracking (for toasts), tray hide-on-close, "show" requests
         self.hub.window_focused.store(ctx.input(|i| i.focused), Ordering::SeqCst);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.save_window_geometry();
+        }
         if ctx.input(|i| i.viewport().close_requested())
             && self._tray.is_some()
             && self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).close_to_tray
@@ -3436,6 +3677,7 @@ impl eframe::App for App {
         }
         if self.updater.poll() {
             // The installer has started; close so it can replace the exe and open the new version.
+            self.save_window_geometry();
             self.hub.quit_requested.store(true, Ordering::SeqCst);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -3536,6 +3778,43 @@ impl eframe::App for App {
         if self.current().is_none() && self.search_open {
             self.search_open = false;
         }
+        // --- Ctrl+Shift+T (new local shell), Ctrl+Shift+D (split), Ctrl+Tab / Ctrl+Shift+Tab (sessions) ---
+        if !self.show_palette && !self.show_settings && self.paste_confirm.is_none() {
+            let prev_session = ctx.input_mut(|i| i.consume_key(palette_shortcut_mods(), Key::Tab));
+            let next_session = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::Tab));
+            let new_shell = ctx.input_mut(|i| i.consume_key(palette_shortcut_mods(), Key::T));
+            let split = ctx.input_mut(|i| i.consume_key(palette_shortcut_mods(), Key::D));
+            if new_shell || split || next_session || prev_session {
+                // Never let these shortcuts leak as typed text into a search box or terminal.
+                ctx.input_mut(|i| {
+                    i.events.retain(|e| {
+                        !matches!(
+                            e,
+                            egui::Event::Text(t)
+                                if (new_shell && t.eq_ignore_ascii_case("t"))
+                                    || (split && t.eq_ignore_ascii_case("d"))
+                                    || ((next_session || prev_session) && t == "\t")
+                        )
+                    })
+                });
+            }
+            if new_shell {
+                self.spawn_local();
+            }
+            if split {
+                self.toggle_split();
+            }
+            if (next_session || prev_session) && sessions.len() > 1 {
+                let pos = self
+                    .selected
+                    .and_then(|id| sessions.iter().position(|s| s.id == id))
+                    .unwrap_or(0);
+                let n = sessions.len();
+                let next = if prev_session { (pos + n - 1) % n } else { (pos + 1) % n };
+                let id = sessions[next].id;
+                self.select(id);
+            }
+        }
         let allow_approval_keys = !palette_modal
             && !self.show_palette
             && !self.show_settings
@@ -3576,6 +3855,9 @@ impl eframe::App for App {
                 return;
         }
 
+        // --- quiet update banner when a newer version is out ---
+        self.update_banner(ui);
+
         // --- top bar, sidebars ---
         self.top_bar(ui);
         // Like the mock empty state, hide the panels and tabs when no session is open.
@@ -3604,9 +3886,14 @@ impl eframe::App for App {
                 let mut pick = None;
                 let mut commit_rename: Option<(u32, String)> = None;
                 let mut new_local = false;
+                let mut selected_drawn = false;
+                let selected_tab_changed = self.tabs_scroll_selected != self.selected;
+                // Show a soft horizontal scroll bar instead of hiding it until hover.
+                ui.spacing_mut().scroll.floating = false;
+                ui.spacing_mut().scroll.foreground_color = false;
                 egui::ScrollArea::horizontal()
                     .id_salt("tabs_scroll")
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -3616,10 +3903,18 @@ impl eframe::App for App {
                                 let in_other = self.other == Some(s.id);
                                 let pending_here = pending_all.iter().filter(|(_, sess, _, _, _)| *sess == Some(s.id)).count();
                                 let run = s.running();
+                                let typing_agent = if s.ai_typing.load(Ordering::SeqCst) {
+                                    let who = s.typing_agent.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                    (!who.is_empty()).then_some(who)
+                                } else {
+                                    None
+                                };
                                 let dot_col = if pending_here > 0 {
                                     pal().tertiary
                                 } else if let Some(r) = &run {
                                     agent_color(&r.agent)
+                                } else if let Some(a) = &typing_agent {
+                                    agent_color(a)
                                 } else if alive {
                                     pal().success
                                 } else {
@@ -3668,11 +3963,15 @@ impl eframe::App for App {
                                         });
                                     });
                                 if selected {
+                                    selected_drawn = true;
                                     let r = tab.response.rect;
                                     ui.painter().line_segment(
                                         [Pos2::new(r.left() + 4.0, r.bottom() + 1.0), Pos2::new(r.right() - 4.0, r.bottom() + 1.0)],
                                         Stroke::new(2.0, pal().primary),
                                     );
+                                    if selected_tab_changed {
+                                        ui.scroll_to_rect(r, Some(Align::Center));
+                                    }
                                 }
                             }
                             if icons::icon_button(ui, Icon::Plus, 15, "New local shell", false).clicked() {
@@ -3680,6 +3979,11 @@ impl eframe::App for App {
                             }
                         });
                     });
+                // Wait until the selected tab is on screen: a new session can be selected
+                // one frame before it joins the session list.
+                if selected_drawn {
+                    self.tabs_scroll_selected = self.selected;
+                }
                 if let Some(id) = pick {
                     self.select(id);
                 }
@@ -4204,6 +4508,9 @@ impl App {
                                         for (keys, what) in [
                                             ("Ctrl+Shift+P", "Open the command palette"),
                                             ("Ctrl+Shift+F", "Search the terminal scrollback"),
+                                            ("Ctrl+Shift+T", "Open a new local shell"),
+                                            ("Ctrl+Shift+D", "Toggle split view"),
+                                            ("Ctrl+Tab / Ctrl+Shift+Tab", "Switch to the next or previous session"),
                                             ("Ctrl+C", "Copy selected text, or send Ctrl-C to the shell"),
                                             ("Ctrl+Shift+C", "Copy selected text"),
                                             ("Ctrl+V", "Paste into the terminal"),
@@ -5340,8 +5647,8 @@ mod tests {
     #[test]
     fn palette_filters_commands_hosts_sessions_and_ssh_targets() {
         let hosts = vec![
-            SavedHost { name: "web".into(), args: "u@web".into(), group: "prod".into(), last_used: None },
-            SavedHost { name: "nas".into(), args: "u@nas.lan".into(), group: "home".into(), last_used: None },
+            SavedHost { name: "web".into(), args: "u@web".into(), group: "prod".into(), last_used: None, order: None },
+            SavedHost { name: "nas".into(), args: "u@nas.lan".into(), group: "home".into(), last_used: None, order: None },
         ];
         let items = build_palette_items(&[], &hosts, false, None);
         let hit = filter_palette(&items, "pause");
@@ -5361,6 +5668,26 @@ mod tests {
         let ssh = filter_palette(&items, "ssh bob@example.com");
         assert_eq!(ssh[0].action, PaletteAction::ConnectArgs("bob@example.com".into()));
         assert_eq!(ssh[0].title, "Connect bob@example.com");
+        let shortcuts = filter_palette(&items, "shortcuts");
+        assert!(shortcuts.iter().any(|i| i.action == PaletteAction::OpenShortcuts));
+    }
+
+    #[test]
+    fn update_banner_shows_for_new_versions_only_once() {
+        use crate::update::Phase;
+        let available = Phase::Available { version: "0.7.0".into(), url: "u".into() };
+        assert!(update_banner_visible(&available, ""));
+        assert!(!update_banner_visible(&available, "0.7.0"));
+        assert!(update_banner_visible(&available, "0.6.9"));
+        assert!(!update_banner_visible(&Phase::Idle, ""));
+        assert!(!update_banner_visible(&Phase::Checking, ""));
+        assert!(!update_banner_visible(&Phase::UpToDate, ""));
+        assert!(!update_banner_visible(&Phase::Failed("x".into()), ""));
+        let ready = Phase::Ready { version: "0.7.0".into(), path: "p".into() };
+        assert!(update_banner_visible(&ready, ""));
+        assert!(!update_banner_visible(&ready, "0.7.0"));
+        assert!(update_banner_visible(&Phase::Downloading { version: "0.7.0".into() }, "0.7.0"));
+        assert!(update_banner_visible(&Phase::Installing { version: "0.7.0".into() }, "0.7.0"));
     }
 
     #[test]

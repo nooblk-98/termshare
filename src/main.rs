@@ -20,6 +20,9 @@ fn main() -> eframe::Result {
     settings::install_panic_hook();
     let crashed = settings::take_crash_flag();
     let cfg = settings::Settings::load();
+    let saved_pos = cfg.window_pos;
+    let saved_size = cfg.window_size.unwrap_or(settings::DEFAULT_WINDOW_SIZE);
+    let saved_maximized = cfg.window_maximized;
     let port: u16 = std::env::var("TERMSHARE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(cfg.port);
 
     // One window per MCP port: a second launch just brings the first one forward.
@@ -59,15 +62,22 @@ fn main() -> eframe::Result {
         });
     }
 
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_inner_size(saved_size)
+        .with_min_inner_size(settings::MIN_WINDOW_SIZE)
+        .with_title("termshare")
+        .with_icon(
+            eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+                .expect("valid icon"),
+        );
+    if let Some([x, y]) = saved_pos {
+        viewport = viewport.with_position([x, y]);
+    }
+    if saved_maximized {
+        viewport = viewport.with_maximized(true);
+    }
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1200.0, 720.0])
-            .with_min_inner_size([860.0, 480.0])
-            .with_title("termshare")
-            .with_icon(
-                eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
-                    .expect("valid icon"),
-            ),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

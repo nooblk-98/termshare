@@ -19,6 +19,9 @@ pub struct SavedHost {
     /// Last time this host was opened, as a local RFC 3339 timestamp.
     #[serde(default)]
     pub last_used: Option<String>,
+    /// Position within the group after the user drags hosts to reorder them.
+    #[serde(default)]
+    pub order: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -51,13 +54,27 @@ pub struct Settings {
     pub hosts_collapsed: bool,
     /// Recently typed host arguments (newest first) for the empty state.
     pub recent_hosts: Vec<String>,
-    /// Terminal colour theme preset id (fallback: material-dark).
+    /// Terminal colour theme preset id (fallback: harbor).
     pub theme: String,
     /// Interface colours: "light" or "dark".
     pub ui_theme: String,
     /// Terminal font preset id (fallback: cascadia-mono / system monospace).
     pub font_family: String,
+    /// Remembered normal window position (outer top-left, logical points).
+    pub window_pos: Option<[f32; 2]>,
+    /// Remembered normal window inner size (logical points).
+    pub window_size: Option<[f32; 2]>,
+    /// Reopen the window maximized.
+    pub window_maximized: bool,
+    /// Host groups folded shut in the sidebar.
+    pub collapsed_host_groups: Vec<String>,
+    /// New version the user chose to postpone from the update banner.
+    pub dismissed_update: String,
 }
+
+/// Smallest allowed window inner size, shared by the window builder and settings clamping.
+pub const MIN_WINDOW_SIZE: [f32; 2] = [860.0, 480.0];
+pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [1200.0, 720.0];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -78,9 +95,15 @@ impl Default for Settings {
             panel_collapsed: false,
             hosts_collapsed: false,
             recent_hosts: vec![],
-            theme: "harbor".to_string(),
+            // Match the default light interface.
+            theme: "paper-light".to_string(),
             ui_theme: "light".to_string(),
             font_family: "red-hat-mono".to_string(),
+            window_pos: None,
+            window_size: None,
+            window_maximized: false,
+            collapsed_host_groups: vec![],
+            dismissed_update: String::new(),
         }
     }
 }
@@ -128,12 +151,30 @@ pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
 
 /// Parse settings text and clamp values to safe ranges. Bad text gives defaults.
 fn parse_settings(text: &str) -> Settings {
+    let parsed = serde_json::from_str::<serde_json::Value>(text).ok();
+    let had_theme = parsed.as_ref().is_some_and(|v| v.get("theme").is_some());
     let mut s: Settings = serde_json::from_str(text).unwrap_or_default();
+    // Older settings files have no theme field. Pick the terminal theme that
+    // matches their interface colour instead of the new light default.
+    if !had_theme && s.ui_theme == "dark" {
+        s.theme = "harbor".to_string();
+    }
     s.font_size = s.font_size.clamp(9.0, 32.0);
     if !s.panel_width.is_finite() {
         s.panel_width = 340.0;
     }
     s.panel_width = s.panel_width.clamp(280.0, 560.0);
+    s.window_size = match s.window_size {
+        Some([w, h]) if w.is_finite() && h.is_finite() => Some([
+            w.clamp(MIN_WINDOW_SIZE[0], 10_000.0),
+            h.clamp(MIN_WINDOW_SIZE[1], 10_000.0),
+        ]),
+        _ => None,
+    };
+    if s.window_pos.is_some_and(|[x, y]| !x.is_finite() || !y.is_finite()) {
+        s.window_pos = None;
+    }
+    s.collapsed_host_groups.retain(|g| !g.trim().is_empty());
     s
 }
 
@@ -185,7 +226,7 @@ pub fn parse_ssh_config(text: &str) -> Vec<SavedHost> {
             if pat.contains(['*', '?', '!']) || out.iter().any(|h| h.name == pat) {
                 continue;
             }
-            out.push(SavedHost { name: pat.to_string(), args: pat.to_string(), group: String::new(), last_used: None });
+            out.push(SavedHost { name: pat.to_string(), args: pat.to_string(), group: String::new(), last_used: None, order: None });
         }
     }
     out
@@ -213,21 +254,32 @@ pub fn grouped_hosts(hosts: &[SavedHost], query: &str) -> Vec<(String, Vec<usize
         let key = if g.is_empty() { "Ungrouped".to_string() } else { g.to_string() };
         groups.entry(key).or_default().push(i);
     }
+    let sort_group = |idxs: &mut Vec<usize>| {
+        idxs.sort_by(|&a, &b| {
+            let ha = &hosts[a];
+            let hb = &hosts[b];
+            // Hosts dragged by the user keep their saved order. Hosts without an
+            // order yet fall back to most recently used, then name.
+            let by_order = match (ha.order, hb.order) {
+                (Some(oa), Some(ob)) => oa.cmp(&ob),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            };
+            let ua = ha.last_used.as_deref().unwrap_or("");
+            let ub = hb.last_used.as_deref().unwrap_or("");
+            by_order
+                .then_with(|| ub.cmp(ua))
+                .then_with(|| ha.name.to_lowercase().cmp(&hb.name.to_lowercase()))
+        });
+    };
     let ungrouped = groups.remove("Ungrouped");
     let mut out: Vec<(String, Vec<usize>)> = groups.into_iter().collect();
     for (_, idxs) in out.iter_mut() {
-        idxs.sort_by(|&a, &b| {
-            let ua = hosts[a].last_used.as_deref().unwrap_or("");
-            let ub = hosts[b].last_used.as_deref().unwrap_or("");
-            ub.cmp(ua).then_with(|| hosts[a].name.to_lowercase().cmp(&hosts[b].name.to_lowercase()))
-        });
+        sort_group(idxs);
     }
     if let Some(mut idxs) = ungrouped {
-        idxs.sort_by(|&a, &b| {
-            let ua = hosts[a].last_used.as_deref().unwrap_or("");
-            let ub = hosts[b].last_used.as_deref().unwrap_or("");
-            ub.cmp(ua).then_with(|| hosts[a].name.to_lowercase().cmp(&hosts[b].name.to_lowercase()))
-        });
+        sort_group(&mut idxs);
         out.push(("Ungrouped".to_string(), idxs));
     }
     out
@@ -340,10 +392,16 @@ mod tests {
         assert_eq!(s.panel_width, 340.0);
         assert!(!s.panel_collapsed && !s.hosts_collapsed);
         assert!(s.recent_hosts.is_empty());
-        assert_eq!(s.theme, "harbor");
+        assert_eq!(s.theme, "paper-light", "new default matches the light interface");
         assert_eq!(s.font_family, "red-hat-mono");
         assert_eq!(s.hosts[0].group, "");
         assert_eq!(s.hosts[0].last_used, None);
+        assert_eq!(s.hosts[0].order, None);
+
+        let old_dark = parse_settings(r#"{"ui_theme":"dark","hosts":[]}"#);
+        assert_eq!(old_dark.theme, "harbor", "old dark settings keep a matching terminal theme");
+        let explicit = parse_settings(r#"{"ui_theme":"dark","theme":"paper-light"}"#);
+        assert_eq!(explicit.theme, "paper-light", "a saved theme choice is kept");
 
         let new = r#"{"panel_width":420.0,"panel_collapsed":true,"hosts_collapsed":true,
             "recent_hosts":["u@a"],"theme":"dracula","font_family":"dejavu-sans-mono",
@@ -365,6 +423,7 @@ mod tests {
             args: args.into(),
             group: group.into(),
             last_used: used.map(str::to_string),
+            order: None,
         };
         let hosts = vec![
             mk("web", "u@web1", "prod", Some("2026-01-02T00:00:00Z")),
@@ -385,6 +444,18 @@ mod tests {
         assert_eq!(search_args.len(), 1);
         assert_eq!(search_args[0].1, vec![3]);
         assert!(grouped_hosts(&hosts, "missing").is_empty());
+
+        // Explicit drag order wins over last-used order inside the group.
+        let mut hosts = hosts;
+        hosts[1].order = Some(0); // db
+        hosts[0].order = Some(1); // web
+        let prod = &grouped_hosts(&hosts, "").into_iter().find(|(g, _)| g == "prod").unwrap().1;
+        assert_eq!(prod, &[1, 0]);
+        let mut hosts2 = hosts.clone();
+        hosts2[1].order = Some(1);
+        hosts2[0].order = Some(0);
+        let prod = &grouped_hosts(&hosts2, "").into_iter().find(|(g, _)| g == "prod").unwrap().1;
+        assert_eq!(prod, &[0, 1]);
     }
 
     #[test]
@@ -396,6 +467,14 @@ mod tests {
         }
         assert_eq!(parse_settings("").port, DEFAULT_PORT);
         assert!(parse_settings("").require_approval);
+        assert_eq!(parse_settings("").theme, "paper-light");
+
+        let clamped = parse_settings(r#"{"window_size":[10.0,99999.0],"window_pos":[120.0,80.0],"collapsed_host_groups":["prod","","  "]}"#);
+        assert_eq!(clamped.window_size, Some([MIN_WINDOW_SIZE[0], 10_000.0]));
+        assert_eq!(clamped.window_pos, Some([120.0, 80.0]));
+        assert_eq!(clamped.collapsed_host_groups, ["prod"]);
+        let tiny = parse_settings(r#"{"window_size":[0.0,-3.0]}"#);
+        assert_eq!(tiny.window_size, Some(MIN_WINDOW_SIZE));
     }
 
     #[test]

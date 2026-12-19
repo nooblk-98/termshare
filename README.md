@@ -42,8 +42,9 @@ If an older all-users copy exists in `C:\Program Files\termshare`, remove it onc
 
 ### Session workspace
 
-- **Hosts sidebar.** Quick connect, saved hosts with search and groups, and **Import ~/.ssh/config**. Right-click a saved host to open it in a new session, rename it, set its group or forget it.
-- **Layout.** Collapsible hosts sidebar on the left, the terminal in the middle, and a resizable right panel with tabs **Overview**, **Agents**, **Approvals** and **Activity**. Panel width and collapse state are remembered. In narrow windows the sidebar auto-collapses and the right panel shrinks so the terminal keeps usable columns.
+- **Hosts sidebar.** Quick connect, saved hosts with search and groups, and **Import ~/.ssh/config**. Click a group header to fold or open the group; folded groups stay folded. Drag a host onto another host in its group to change the order. Right-click a saved host to open it in a new session, rename it, set its group or forget it.
+- **Layout.** Collapsible hosts sidebar on the left, the terminal in the middle, and a resizable right panel with tabs **Overview**, **Agents**, **Approvals** and **Activity**. Panel width, collapse state, window size and window position are remembered. In narrow windows the sidebar auto-collapses and the right panel shrinks so the terminal keeps usable columns.
+- **Session tabs.** Open sessions sit in a tab strip that scrolls sideways when there are many tabs and keeps the active tab in view. The tab dot shows an agent at work: amber while an approval waits, and the agent colour while it runs or types.
 - **Session toolbar.** Session name, host, uptime, terminal size, join code with copy button, and the AI mode control. While an agent command runs, the tab shows the command, elapsed time and a **Stop** button (sends Ctrl-C).
 - **Sessions you open start Private.** Change the mode in the toolbar:
   - **Private** — agents cannot see the session.
@@ -62,18 +63,18 @@ If an older all-users copy exists in `C:\Program Files\termshare`, remove it onc
 
 ### Terminal
 
-- **Command palette (`Ctrl+Shift+P`).** New local shell, connect, open saved host, switch session, share or stop sharing, pause or resume AI, connect an AI agent, settings, toggle sidebars, rename or copy join code. Typing `ssh user@host` or a host-like destination offers **Connect** directly.
+- **Command palette (`Ctrl+Shift+P`).** New local shell, connect, open saved host, switch session, share or stop sharing, pause or resume AI, connect an AI agent, settings, keyboard shortcuts, toggle sidebars, rename or copy join code. Typing `ssh user@host` or a host-like destination offers **Connect** directly.
 - **Scrollback search (`Ctrl+Shift+F`).** Match count, highlighted matches with the current match outlined, and next/previous navigation with Enter and Shift+Enter. Esc closes the search.
 - **Clipboard and links.** Select text with the mouse and copy it with `Ctrl+C` (with no selection, `Ctrl+C` goes to the shell) or `Ctrl+Shift+C`. Paste with `Ctrl+V` or the right-click menu. Pasting multi-line text asks for confirmation with a preview. `Ctrl+click` a URL to open it in your browser.
 - **Right-click menu.** Copy, Paste, Search… and Clear scrollback (keeps the visible screen).
 - **Recordings.** Optionally record session output as asciicast (`.cast`) files and replay them in the built-in viewer with pause, seek and 1× to 8× speed. Only output is recorded, never your keystrokes.
-- **Appearance.** Light (default) or Dark interface; four terminal themes with live previews — **Harbor (default)**, **Material Dark**, **Paper Light**, **High Contrast**. Switching the interface colour also picks the matching terminal theme (Harbor for Dark, Paper Light for Light); other choices stay as you set them. Terminal fonts: Red Hat Mono (bundled, default), Cascadia Mono, Consolas, JetBrains Mono, DejaVu Sans Mono or system monospace, with a font size slider.
+- **Appearance.** Light (default) or Dark interface; four terminal themes with live previews — **Harbor**, **Material Dark**, **Paper Light (default)**, **High Contrast**. A fresh install matches the default Light interface with Paper Light. Switching the interface colour also picks the matching terminal theme (Harbor for Dark, Paper Light for Light); other choices stay as you set them. Terminal fonts: Red Hat Mono (bundled, default), Cascadia Mono, Consolas, JetBrains Mono, DejaVu Sans Mono or system monospace, with a font size slider.
 
 ### Settings
 
 Click the gear or run **Settings** in the command palette. The full-window settings page has six sections: **Appearance**, **AI & approvals**, **MCP & agents**, **App & sessions**, **Recordings** and **About & diagnostics**. Changes save at once. **Back to terminal** or **Esc** returns.
 
-**About & diagnostics** shows the version, file locations, **Copy diagnostics** (a bug-report summary that never includes the token), keyboard shortcuts and **Updates**. termshare checks GitHub for the latest release and can download and install the per-user installer with **Install and restart** — no browser and no admin prompt. Open sessions close during the restart. The repository is public, so updates need no account or token.
+**About & diagnostics** shows the version, file locations, **Copy diagnostics** (a bug-report summary that never includes the token), keyboard shortcuts and **Updates**. termshare checks GitHub on start; when a newer version is out, a quiet banner offers **Install update**, with **Later** to hide it for that version. Updates download and install the per-user installer with a restart — no browser and no admin prompt. Open sessions close during the restart. The repository is public, so updates need no account or token.
 
 ### Keyboard shortcuts
 
@@ -81,6 +82,9 @@ Click the gear or run **Settings** in the command palette. The full-window setti
 | --- | --- |
 | `Ctrl+Shift+P` | Open the command palette |
 | `Ctrl+Shift+F` | Search the terminal scrollback |
+| `Ctrl+Shift+T` | Open a new local shell |
+| `Ctrl+Shift+D` | Toggle split view |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Switch to the next or previous session |
 | `Ctrl+C` | Copy selected text, or send Ctrl-C to the shell |
 | `Ctrl+Shift+C` | Copy selected text |
 | `Ctrl+V` | Paste into the terminal |
