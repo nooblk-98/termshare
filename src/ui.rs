@@ -1821,9 +1821,6 @@ impl App {
             .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 6)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(22.0)));
-                    ui.label(RichText::new("termshare").size(14.0));
-                    ui.add_space(8.0);
                     if icons::icon_button(ui, Icon::PanelLeft, 17, "Toggle hosts sidebar", !self.hosts_effective_collapsed).clicked() {
                         let open = self.hosts_effective_collapsed;
                         self.set_hosts_sidebar(open);
@@ -4039,7 +4036,6 @@ impl App {
             .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(16, 8)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Image::new(&self.logo).fit_to_exact_size(Vec2::splat(22.0)));
                     ui.label(RichText::new("termshare").size(14.0));
                     ui.label(small("/", pal().outline));
                     ui.label(RichText::new(section.label()).size(14.0));

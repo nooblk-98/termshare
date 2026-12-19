@@ -15,6 +15,11 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
 If an older all-users copy is in `C:\Program Files\termshare`, remove it once in Windows Settings → Apps (this one
 time needs admin). The per-user installer uses a separate entry, so both copies can sit side by side.
 
+## What's new in 0.6.5
+
+- **Removed the duplicate logo.** The Windows title bar already shows the termshare icon and name. The app header no
+  longer shows the logo and name a second time. The sidebar toggle buttons now start at the left edge.
+
 ## What's new in 0.6.4
 
 - **Fixed the quick-connect field alignment.** In the sidebar and on the start screen, the `ssh` prefix, the hint
