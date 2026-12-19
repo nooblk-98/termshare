@@ -113,6 +113,7 @@ mod tests {
 
     fn entry(source: Source, text: &str, status: Option<&str>) -> LogEntry {
         LogEntry {
+            id: 0,
             source,
             agent: "a".into(),
             session: 1,

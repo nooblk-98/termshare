@@ -66,19 +66,27 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
 - **Links and paste safety:** Ctrl+click a `http://` or `https://` URL in the terminal to open it in the default browser
   (logged as "opened link …" in Activity). Pasting text that contains newlines asks for confirmation with a preview;
   single-line paste is immediate.
-- **Terminal appearance (Settings → Terminal):** five colour theme presets — Material Dark (default/current), Solarized Dark,
-  Dracula, Gruvbox Dark and Paper Light — switch live and persist as `theme`; font choice (Cascadia Mono, Consolas,
+- **Terminal appearance (Settings → Terminal):** twelve colour theme presets — Harbor (teal navy, default), Material Dark,
+  Solarized Dark, Dracula, Gruvbox Dark, Paper Light and more — switch live and persist as `theme`. The interface has a
+  separate Light (default) / Dark switch saved as `ui_theme`. Font choice (Red Hat Mono default, Cascadia Mono, Consolas,
   JetBrains Mono, DejaVu Sans Mono, or System monospace) persists as `font_family` and falls back through its candidate list
   to the system monospace font if the selected font is not installed.
 
 ## MCP tools
-`list_sessions`, `connect`, `run_command`, `send_input`, `read_screen`, `read_output`, `wait_for`, `close_session`
+`list_sessions`, `join_session`, `connect`, `run_command`, `send_input`, `read_screen`, `read_output`, `wait_for`, `close_session`
 
 Endpoints (HTTP, bearer token in `Authorization`):
 - `http://127.0.0.1:47821/mcp` – all shared sessions
 - `http://127.0.0.1:47821/mcp/session/<id>` – bound to one session
 
-The token lives in `%APPDATA%\termshare\token`.
+`tools/call` needs the `Mcp-Session-Id` header that `initialize` returns. A missing or unknown id gets HTTP 404,
+so per-agent Pause and Disconnect cannot be bypassed. `close_session` always asks for approval.
+
+The token lives in `%APPDATA%\termshare\token` (owner-only permissions on Unix).
+The port in use is written to `%APPDATA%\termshare\port`. If the default port is busy, the server tries the next 20
+ports and shows the real URL in Settings → MCP connection.
+
+Pasted ssh arguments keep quoted spaces together (`ssh_args` like `"my host" -p 22`).
 
 ## Agent skill
 
@@ -86,7 +94,9 @@ The token lives in `%APPDATA%\termshare\token`.
 
 ## Safety
 - Listens on 127.0.0.1 only; bearer token required; browser-origin requests rejected.
-- "Require my approval" (on by default): every AI command/input/connect waits for Allow/Deny in the UI.
+- "Require my approval" (on by default): every AI command/input/connect waits for Allow/Deny in the UI. Closing a session
+always asks, even when approvals are off. The `--no-approval` launch flag turns approvals off for development; the footer
+then shows "Approvals off (--no-approval)" and the Activity panel logs a warning at startup.
 - AI only reaches sessions whose mode is Read-only, Type-only or Auto. Credentials are never exposed to the AI; the
   Activity panel logs AI actions and your control changes, your own terminal keystrokes are never logged.
 - The MCP token is stored in `%APPDATA%\termshare\token`; use **Regenerate token** or per-agent **Disconnect** to revoke access.
@@ -100,6 +110,11 @@ Without Visual Studio Build Tools, use the GNU toolchain instead (MinGW via
 `winget install BrechtSanders.WinLibs.POSIX.UCRT`, then
 `rustup toolchain install stable-x86_64-pc-windows-gnu` and `rustup override set stable-x86_64-pc-windows-gnu`).
 Build from PowerShell/cmd (Git Bash's `link` shadows the MSVC linker).
+
+- CI runs on Windows and Linux (build, test, Clippy with warnings as errors).
+- Settings and the token file are written to a temp file first and then renamed, so a crash cannot corrupt them.
+  Write errors go to `%APPDATA%\termshare\error.log`. **Settings → Copy diagnostics** copies a bug-report summary
+  (version, OS, MCP URL, port, approval state, file paths); it never copies the token.
 
 Dev options: `--no-approval` launch flag; `TERMSHARE_SHELL` / `TERMSHARE_SHELL_ARGS` choose the "Local shell" program
 (e.g. Git Bash or `wsl.exe`; `run_command` needs a POSIX shell); `TERMSHARE_PORT` changes the MCP port.

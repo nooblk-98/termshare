@@ -40,7 +40,7 @@ Every tab has a random **join code** (for example `K7QX2M`) and a **Code** butto
 | `send_input(session, text)` | Raw keys: `\r` Enter, `\u0003` Ctrl-C. For prompts, editors, REPLs |
 | `read_output(session, since)` | Raw output since a cursor; returns the next cursor |
 | `wait_for(session, pattern, timeout_secs)` | Wait for text in new output |
-| `close_session(session)` | Close |
+| `close_session(session)` | Close (always asks the user to approve) |
 
 ## How to behave
 
@@ -55,7 +55,7 @@ Every tab has a random **join code** (for example `K7QX2M`) and a **Code** butto
 - **Run automatically**: your command is typed and executed.
 - **Type only: I press Enter**: your command is typed at the prompt and waits. `run_command` blocks until the user presses Enter (up to 3 minutes). Say what you typed and wait; do not retry.
 - **Approval required**: the call waits for the user to Allow or Deny. "Denied by user (or timed out)" means do not retry the same action; ask what they want instead.
-- **Dangerous commands** (`rm -rf`, `dd`, `mkfs`, `shutdown`, force pushes, `curl | sh` and similar) always need explicit approval. Avoid them unless the user asked for exactly that.
+- **Dangerous commands** (`rm -rf`, `dd`, `mkfs`, `shutdown`, force pushes, `curl | sh`, `sudo -i` and similar) always need explicit approval. Avoid them unless the user asked for exactly that. `close_session` also always asks.
 - **AI read-only** on a session: you may only run read-only commands (`ls`, `cat`, `df`, `ps`, `git status`...). Typing is refused.
 - **Pause AI**: every call is refused until the user resumes. Stop and wait.
 - If the user is typing, your input waits for them to stop.

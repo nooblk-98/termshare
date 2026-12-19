@@ -26,14 +26,84 @@ pub fn classify(cmd: &str) -> Class {
     }
 }
 
+/// Commands that only display text. Their arguments are not executed, so a
+/// dangerous-looking word inside them (for example `echo "rm -rf /"`) is not risky.
+const DISPLAY_ONLY: &[&str] = &[
+    "echo", "printf", "cat", "less", "more", "head", "tail", "nl", "tac", "grep", "egrep", "fgrep",
+    "rg", "wc", "man", "which", "type", "stat", "file", "strings", "ls", "pwd", "basename", "dirname",
+];
+
+/// Split a normalized command on `;`, `&&`, `||`, `|` and newlines.
+fn segments(n: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let b = n.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let two = i + 1 < b.len() && matches!(&b[i..i + 2], b"&&" | b"||");
+        if two {
+            out.push(&n[start..i]);
+            i += 2;
+            start = i;
+            continue;
+        }
+        if matches!(b[i], b';' | b'|' | b'\n') {
+            out.push(&n[start..i]);
+            i += 1;
+            start = i;
+            continue;
+        }
+        i += 1;
+    }
+    out.push(&n[start..]);
+    out
+}
+
 fn dangerous(n: &str) -> Option<String> {
+    // Fork bomb syntax is checked on the whole string: splitting on `|` would hide it.
+    if n.contains(":(){") {
+        return Some("fork bomb".to_string());
+    }
+    // curl ... | sh  /  wget ... | bash
+    if (n.contains("curl ") || n.contains("wget ")) && n.contains('|') {
+        let tail = n.rsplit('|').next().unwrap_or("").trim();
+        let first = tail.split_whitespace().next().unwrap_or("");
+        let first = if first == "sudo" { tail.split_whitespace().nth(1).unwrap_or("") } else { first };
+        if matches!(first, "sh" | "bash" | "zsh" | "fish" | "python" | "python3" | "perl") {
+            return Some("pipes a download into a shell".to_string());
+        }
+    }
+    // Check each part of a chained command on its own.
+    for seg in segments(n) {
+        let seg = seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let first = seg.split_whitespace().next().unwrap_or("");
+        let first = first.rsplit('/').next().unwrap_or(first);
+        if DISPLAY_ONLY.contains(&first) {
+            continue;
+        }
+        if let Some(r) = segment_dangerous(seg) {
+            return Some(r);
+        }
+    }
+    None
+}
+
+fn segment_dangerous(n: &str) -> Option<String> {
     const NEEDLES: &[(&str, &str)] = &[
         ("rm -rf /", "recursive delete of /"),
         ("rm -fr /", "recursive delete of /"),
+        ("rm --recursive --force /", "recursive delete of /"),
         ("rm -rf ~", "recursive delete of the home directory"),
+        ("rm --recursive --force ~", "recursive delete of the home directory"),
+        ("rm -rf \"$home\"", "recursive delete of the home directory"),
+        ("rm -rf $home", "recursive delete of the home directory"),
         ("rm -rf *", "recursive delete of everything here"),
         ("rm -rf .", "recursive delete of the current directory"),
         ("rm -r -f /", "recursive delete of /"),
+        ("rm -f -r /", "recursive delete of /"),
         ("--no-preserve-root", "delete without root protection"),
         ("mkfs", "formats a filesystem"),
         ("dd if=", "raw disk write (dd)"),
@@ -48,7 +118,12 @@ fn dangerous(n: &str) -> Option<String> {
         ("init 0", "shuts the machine down"),
         ("init 6", "reboots the machine"),
         ("chmod -r 777 /", "opens permissions on /"),
+        ("chmod -r 000 /", "removes permissions on /"),
+        ("chmod --recursive 777 /", "opens permissions on /"),
         ("chown -r", "recursive ownership change"),
+        ("sudo -i", "starts an interactive root shell"),
+        ("sudo su", "starts a root shell"),
+        ("su - ", "starts a root shell"),
         ("drop database", "drops a database"),
         ("drop table", "drops a table"),
         ("truncate table", "empties a table"),
@@ -67,24 +142,16 @@ fn dangerous(n: &str) -> Option<String> {
         ("del /s", "recursive delete"),
         ("format-volume", "formats a volume"),
         ("format c:", "formats a drive"),
+        ("remove-item -recurse", "recursive delete"),
     ];
     for (needle, why) in NEEDLES {
-        // keep word-ish boundaries for short words
+        // Keep word-ish boundaries for short single words.
         if needle.len() <= 8 && needle.chars().all(|c| c.is_ascii_alphabetic()) {
             if n.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-').any(|w| w == *needle) {
                 return Some((*why).to_string());
             }
         } else if n.contains(needle) {
             return Some((*why).to_string());
-        }
-    }
-    // curl ... | sh  /  wget ... | bash
-    if (n.contains("curl ") || n.contains("wget ")) && n.contains('|') {
-        let tail = n.rsplit('|').next().unwrap_or("").trim();
-        let first = tail.split_whitespace().next().unwrap_or("");
-        let first = if first == "sudo" { tail.split_whitespace().nth(1).unwrap_or("") } else { first };
-        if matches!(first, "sh" | "bash" | "zsh" | "fish" | "python" | "python3" | "perl") {
-            return Some("pipes a download into a shell".to_string());
         }
     }
     None
@@ -161,5 +228,32 @@ mod tests {
         }
         assert_eq!(classify("echo reboot-later"), Class::ReadOnly);
         assert_eq!(classify("grep halting notes.txt"), Class::ReadOnly);
+    }
+
+    #[test]
+    fn display_commands_do_not_trigger_dangerous_false_positives() {
+        assert_eq!(classify("echo \"rm -rf /\""), Class::ReadOnly);
+        assert_eq!(classify("printf 'shutdown -h now'"), Class::ReadOnly);
+        assert_eq!(classify("grep -r 'drop table' migrations/"), Class::ReadOnly);
+        // A real command after a display command is still caught.
+        assert!(matches!(classify("echo hi && shutdown -h now"), Class::Dangerous(_)));
+    }
+
+    #[test]
+    fn flag_variants_are_dangerous() {
+        for c in [
+            "rm --recursive --force /",
+            "rm -f -r /",
+            "rm -rf \"$HOME\"",
+            "rm -rf $HOME",
+            "sudo -i",
+            "sudo su -",
+            "chmod -R 000 /",
+            "ls && rm -rf /",
+            "pwd; poweroff",
+            "Remove-Item -Recurse C:\\data",
+        ] {
+            assert!(matches!(classify(c), Class::Dangerous(_)), "{c}");
+        }
     }
 }
