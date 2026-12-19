@@ -12,6 +12,20 @@ Download `termshare-setup-<version>.exe` from the Releases page and run it. It i
 adds a Start Menu entry (optional desktop shortcut) and an uninstaller. A portable `.zip` is also published.
 The installer is not code-signed yet, so Windows SmartScreen may warn on first run.
 
+## What's new in 0.5.0
+- Cleaner main window: no You / AI gutter column in the terminal, no status footer and no `MCP :47821` chip. Terminal text
+  starts at the left edge and gets the full width.
+- The right panel has one tab strip for all views (Overview / Agents / Approvals / Activity) and a simple **Connect AI agent**
+  button instead of the old AI access card.
+- Approval buttons show the Enter / Esc hints and stay on one line, even in a narrow panel.
+- Fewer repeated status items and badges: no mode or pending badges on session tabs, no approval checkbox or mode
+  description in the toolbar, no pending count badges on the Approvals tab or the collapsed rail, and no exit-code tags in
+  Recent activity. A waiting approval shows as an amber dot on its tab.
+- Terminal themes cut to four: Harbor (default), Material Dark, Paper Light and High Contrast.
+- Short descriptions moved out of the main window; Settings keeps the full explanations.
+- Icons for the Settings sections and Light / Dark match the new line-icon set (palette, monitor, video camera, link, info,
+  sun, moon, back arrow, check circle).
+
 ## What's new in 0.4.1
 - Settings: the content now scrolls back to the top when you open the page or pick another category.
 - Settings → About & diagnostics: the info table is left-aligned.
@@ -36,9 +50,9 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
 
 ## Using it
 - **Layout.** Collapsible **Hosts** sidebar on the left (quick connect, saved hosts with search and groups, import from `~/.ssh/config`),
-  the terminal in the middle, and a **resizable** right panel remembered across restarts with tabs **Agents | Approvals | Activity**.
-  The right panel can be collapsed to a slim rail; the Approvals tab shows a pending badge even while collapsed, and a one-click
-  jump appears on the other tabs when approvals are waiting. Saved hosts keep an optional `group` and `last_used` field
+  the terminal in the middle, and a **resizable** right panel remembered across restarts with tabs **Overview | Agents | Approvals | Activity**.
+  The right panel can be collapsed to a slim rail. Pending approvals appear in the terminal where the command would run,
+  and at the top of Overview and Approvals. Saved hosts keep an optional `group` and `last_used` field
   (`#[serde(default)]`), so older `settings.json` files still load.
   When the window is narrower than 1000px the hosts sidebar auto-collapses (re-open it from the top bar or rail; your saved
   preference is not overwritten), and the right panel width is capped to `window_width - 220 - 260` so a narrow window keeps
@@ -50,14 +64,14 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
   share/stop sharing the current session, pause/resume AI, open the connect wizard, settings, toggle sidebars, rename/split/copy join code.
   Typing `ssh user@host` (or a host-like destination such as `user@host`) offers **Connect** directly. The shortcut is consumed by
   the app and never typed into the terminal; plain `Ctrl`+letter shortcuts still belong to the remote shell.
-- **Status footer** shows the session name, terminal size, uptime, AI mode, pause state and approval mode.
-- **Empty state** (no session open) offers quick connect, recent hosts and **Connect an agent**.
+- **Session toolbar** shows the session name, host, uptime, terminal size, join code and the AI mode control.
+- **Empty state** (no session open) offers quick connect, recent hosts and **Connect AI agent**.
 - Type `user@host` (extra ssh args allowed) and press **Connect**, or open a **Local shell**. Passwords are typed by you.
 - Sessions you open yourself start **Private**. Each session has one AI mode control in its toolbar and in the Agents panel:
   **Private** (agents cannot see it), **Read-only** (agents can look; only read-only commands such as `ls`, `df`, `cat` are allowed),
   **Type-only** (agents type commands without Enter; you press Enter), **Auto** (agents may run commands; approvals still apply).
   Sessions an agent opens itself are shared automatically.
-- **Connect AI agent** (Agents tab) opens a setup wizard with tabs for **Claude Code**, **Codex**, **OpenCode** and **Other**
+- **Connect AI agent** (Overview or Agents tab) opens a setup wizard with tabs for **Claude Code**, **Codex**, **OpenCode** and **Other**
   (generic JSON config plus "Copy instructions for any AI"). Choose **All shared sessions** or **Only session N**
   for a session-bound endpoint (`/mcp/session/N`) that cannot open connections or see other sessions.
   The token is masked on screen and the real value is copied to the clipboard. **Test connection** shows when an agent
@@ -124,8 +138,8 @@ Pasted ssh arguments keep quoted spaces together (`ssh_args` like `"my host" -p 
 ## Safety
 - Listens on 127.0.0.1 only; bearer token required; browser-origin requests rejected.
 - "Require my approval" (on by default): every AI command/input/connect waits for Allow/Deny in the UI. Closing a session
-always asks, even when approvals are off. The `--no-approval` launch flag turns approvals off for development; the footer
-then shows "Approvals off (--no-approval)" and the Activity panel logs a warning at startup.
+always asks, even when approvals are off. The `--no-approval` launch flag turns approvals off for development; Settings →
+AI & approvals shows a note and the Activity panel logs a warning at startup.
 - AI only reaches sessions whose mode is Read-only, Type-only or Auto. Credentials are never exposed to the AI; the
   Activity panel logs AI actions and your control changes, your own terminal keystrokes are never logged.
 - The MCP token is stored in `%APPDATA%\termshare\token`; use **Regenerate token** or per-agent **Disconnect** to revoke access.
@@ -154,7 +168,7 @@ Dev options: `--no-approval` launch flag; `TERMSHARE_SHELL` / `TERMSHARE_SHELL_A
 - `.github/workflows/release.yml` runs on tags `v*` (the tag must match the version in `Cargo.toml`): it builds the release exe,
   the installer and a portable zip, writes SHA256 checksums and publishes a GitHub Release.
 
-      git tag v0.4.1 && git push origin v0.4.1
+      git tag v0.5.0 && git push origin v0.5.0
 
 ## Known limits
 `run_command` assumes a POSIX shell on the remote and leaves a visible marker line in the terminal.
