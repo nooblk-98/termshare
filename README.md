@@ -15,6 +15,14 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
 If an older all-users copy is in `C:\Program Files\termshare`, remove it once in Windows Settings → Apps (this one
 time needs admin). The per-user installer uses a separate entry, so both copies can sit side by side.
 
+## What's new in 0.6.3
+
+- **Manual installs work while termshare is in the tray.** Before Setup asks running apps to close, it writes a short-lived
+  marker file (`%TEMP%\termshare-setup-active`). The app sees it and exits instead of hiding to the tray, so Setup can
+  replace the files without a 30-second wait or a failed install.
+- The in-app updater now also starts the installer with `/FORCECLOSEAPPLICATIONS` as a fallback in case a running copy
+  does not exit on its own.
+
 ## What's new in 0.6.2
 
 - Removed the duplicate **Session AI control** block from the Agents tab. The AI mode control (Private, Read-only, Type-only,

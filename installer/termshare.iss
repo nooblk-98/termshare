@@ -43,3 +43,25 @@ function IsRelaunch: Boolean;
 begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
 end;
+
+function SetupMarker: String;
+begin
+  Result := ExpandConstant('{%TEMP}\termshare-setup-active');
+end;
+
+function InitializeSetup: Boolean;
+begin
+  SaveStringToFile(SetupMarker, 'termshare Setup is closing the app', False);
+  Result := True;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  SaveStringToFile(SetupMarker, 'termshare Setup is closing the app', False);
+  Result := '';
+end;
+
+procedure DeinitializeSetup;
+begin
+  DeleteFile(SetupMarker);
+end;

@@ -336,10 +336,37 @@ fn download_installer(version: &str, url: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Marker file that Setup writes before it asks running termshare windows to close.
+/// The app exits instead of hiding to the tray while this file is fresh.
+fn setup_marker_path() -> PathBuf {
+    std::env::var_os("TEMP")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("termshare-setup-active")
+}
+
+/// True while termshare Setup is closing apps to install an update.
+pub fn setup_is_closing_apps() -> bool {
+    let Ok(meta) = std::fs::metadata(setup_marker_path()) else {
+        return false;
+    };
+    meta.modified()
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < std::time::Duration::from_secs(600))
+}
+
 fn run_installer(path: &Path) -> Result<(), String> {
     let mut cmd = Command::new(path);
-    // Per-user silent install; RELAUNCH tells the installer to open termshare again.
-    cmd.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1"]);
+    // Per-user silent install. RELAUNCH opens termshare again; FORCECLOSEAPPLICATIONS
+    // is a fallback in case the running app does not exit on Setup's close request.
+    cmd.args([
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/RELAUNCH=1",
+        "/FORCECLOSEAPPLICATIONS",
+    ]);
     hide_console(&mut cmd);
     cmd.spawn().map(|_| ()).map_err(|e| format!("Could not start the installer: {e}"))
 }

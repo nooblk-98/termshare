@@ -3422,6 +3422,7 @@ impl eframe::App for App {
             && self._tray.is_some()
             && self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).close_to_tray
             && !self.hub.quit_requested.load(Ordering::SeqCst)
+            && !crate::update::setup_is_closing_apps()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
