@@ -4,15 +4,14 @@
 #endif
 
 [Setup]
-AppId={{B6B6C5A0-6F0B-4E57-9C77-5E4D2A7D1F11}
+AppId={{7D2C4B9E-3A61-4F58-9B0E-2C8D5A1F6E34}
 AppName=termshare
 AppVersion={#AppVersion}
 AppVerName=termshare {#AppVersion}
 AppPublisher=termshare
-DefaultDirName={autopf}\termshare
+DefaultDirName={localappdata}\Programs\termshare
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=Output
 OutputBaseFilename=termshare-setup-{#AppVersion}
 SetupIconFile=..\assets\icon.ico

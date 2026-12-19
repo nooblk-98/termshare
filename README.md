@@ -8,9 +8,12 @@ the same shell.
 Windows first (system `ssh.exe` through ConPTY via `portable-pty`); the code is portable to macOS/Linux.
 
 ## Install
-Download `termshare-setup-<version>.exe` from the Releases page and run it. It installs per-user (no admin needed),
-adds a Start Menu entry (optional desktop shortcut) and an uninstaller. A portable `.zip` is also published.
+Download `termshare-setup-<version>.exe` from the Releases page and run it. It installs per-user into
+`%LOCALAPPDATA%\Programs\termshare` and never asks for admin rights. It adds a Start Menu entry (optional desktop
+shortcut) and an uninstaller. A portable `.zip` is also published.
 The installer is not code-signed yet, so Windows SmartScreen may warn on first run.
+If an older all-users copy is in `C:\Program Files\termshare`, remove it once in Windows Settings → Apps (this one
+time needs admin). The per-user installer uses a separate entry, so both copies can sit side by side.
 
 ## What's new in 0.5.2
 
@@ -27,6 +30,8 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
 - Sharper corners: one radius scale (4 for small marks, 6 for controls, 8 for cards).
 - Settings: a wider font size slider and plain-text links for **Back to terminal** and **Commands**.
 - The side panels no longer draw extra border lines next to the window edge.
+- The installer is per-user only and never asks for admin rights. It installs to `%LOCALAPPDATA%\Programs\termshare`.
+  Remove an older all-users copy from `C:\Program Files\termshare` once in Windows Settings → Apps (this needs admin once).
 
 ## What's new in 0.5.1
 - The empty state now matches the mock: a full-width **Start a session** screen with the logo, a short subtitle and three
