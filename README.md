@@ -15,6 +15,11 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
 If an older all-users copy is in `C:\Program Files\termshare`, remove it once in Windows Settings → Apps (this one
 time needs admin). The per-user installer uses a separate entry, so both copies can sit side by side.
 
+## What's new in 0.6.2
+
+- Removed the duplicate **Session AI control** block from the Agents tab. The AI mode control (Private, Read-only, Type-only,
+  Auto) is now only in the session toolbar, not in the right panel.
+
 ## What's new in 0.6.1
 
 - **Icons now use the SVG icon library from the mock.** Every UI icon is drawn from the SVG path data of the icon sprite in
@@ -116,7 +121,7 @@ time needs admin). The per-user installer uses a separate entry, so both copies 
 - **Session toolbar** shows the session name, host, uptime, terminal size, join code and the AI mode control.
 - **Empty state** (no session open) offers quick connect, recent hosts and **Connect AI agent**.
 - Type `user@host` (extra ssh args allowed) and press **Connect**, or open a **Local shell**. Passwords are typed by you.
-- Sessions you open yourself start **Private**. Each session has one AI mode control in its toolbar and in the Agents panel:
+- Sessions you open yourself start **Private**. Each session has one AI mode control in its toolbar:
   **Private** (agents cannot see it), **Read-only** (agents can look; only read-only commands such as `ls`, `df`, `cat` are allowed),
   **Type-only** (agents type commands without Enter; you press Enter), **Auto** (agents may run commands; approvals still apply).
   Sessions an agent opens itself are shared automatically.

@@ -2323,17 +2323,7 @@ impl App {
                     self.confirm_regen = false;
                     self.conn_test_started = None;
                 }
-                ui.add_space(2.0);
-                ui.label(RichText::new("Session AI control").size(14.0).color(pal().on_var));
-                if let Some(s) = hub.get(self.selected.unwrap_or(0)) {
-                    ui.label(small(format!("Session #{} · {}", s.id, shorten(&s.name(), 28)), pal().on_var));
-                    ui.add_space(4.0);
-                    if let Some(m) = session_mode_control(ui, s.mode()) {
-                        set_session_mode(&hub, &s, m);
-                    }
-                } else {
-                    ui.label(small("No active session.", pal().on_var));
-                }
+                // The session mode control lives in the session toolbar only; do not repeat it here.
                 ui.add_space(8.0);
                 let clients = hub.client_snapshot();
                 let session_hint = "Per-agent controls rely on the client's Mcp-Session-Id header. A request with no or an unknown id is treated as an unregistered agent and is not affected by per-agent Pause/Disconnect; global Pause AI and Regenerate token are the hard stops.";
