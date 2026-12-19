@@ -15,6 +15,13 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
 If an older all-users copy is in `C:\Program Files\termshare`, remove it once in Windows Settings → Apps (this one
 time needs admin). The per-user installer uses a separate entry, so both copies can sit side by side.
 
+## What's new in 0.6.1
+
+- **Icons now use the SVG icon library from the mock.** Every UI icon is drawn from the SVG path data of the icon sprite in
+  `mock/ui-mock.html` (Iconoir) instead of hand-painted approximations. A small SVG path renderer in `src/icons.rs` paints
+  the paths with the same 1.5 stroke, round caps and round joins as the mock. Icons that the mock did not show come from
+  the same Iconoir set (pause, play, folder, spark, activity, lock, eye, plug, nav-arrow-up).
+
 ## What's new in 0.6.0
 
 - **In-app updates:** open **Settings → About & diagnostics** and termshare checks GitHub for the latest release. It shows

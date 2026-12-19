@@ -1,10 +1,10 @@
-//! Small vector icon set painted with egui's painter (no font glyphs, no
-//! network fetches). Used for tab strip, panel controls, toolbar and dialogs.
+//! UI icons rendered from SVG path data in `icon_svg.rs`. The paths come from
+//! the icon sprite in `mock/ui-mock.html` (Iconoir) and a few more Iconoir
+//! icons, so the app uses the same icon library as the mock.
 
 use crate::ui::pal;
-use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
-};
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -42,259 +42,173 @@ pub enum Icon {
     ArrowLeft,
 }
 
-fn pt(c: Pos2, r: f32, x: f32, y: f32) -> Pos2 {
-    Pos2::new(c.x + x * r, c.y + y * r)
+const ICON_COUNT: usize = 32;
+static CACHE: [OnceLock<Vec<Subpath>>; ICON_COUNT] = [const { OnceLock::new() }; ICON_COUNT];
+
+/// One SVG subpath, flattened to points in the 24x24 view box.
+struct Subpath {
+    pts: Vec<Pos2>,
+    closed: bool,
+    /// A zero-length segment such as "M12 7.51L12.01 7.49889": a round-capped dot.
+    dot: bool,
+}
+
+fn subpaths(icon: Icon) -> &'static [Subpath] {
+    let slot = &CACHE[icon as usize];
+    slot.get_or_init(|| {
+        let mut out = Vec::new();
+        for d in crate::icon_svg::paths(icon) {
+            flatten_path(d, &mut out);
+        }
+        out
+    })
+}
+
+fn finish(pts: &mut Vec<Pos2>, closed: bool, out: &mut Vec<Subpath>) {
+    if pts.is_empty() {
+        return;
+    }
+    let mut len = 0.0f32;
+    for w in pts.windows(2) {
+        len += w[0].distance(w[1]);
+    }
+    out.push(Subpath { pts: std::mem::take(pts), closed, dot: len < 0.15 });
+}
+
+/// Flatten an SVG path with the commands used by the icon set: M, L, H, V, C, Z.
+fn flatten_path(d: &str, out: &mut Vec<Subpath>) {
+    let b = d.as_bytes();
+    let mut i = 0usize;
+    let mut cmd = ' ';
+    let mut cur = Pos2::ZERO;
+    let mut start = Pos2::ZERO;
+    let mut pts: Vec<Pos2> = Vec::new();
+
+    let skip = |i: &mut usize| {
+        while *i < b.len() && matches!(b[*i], b' ' | b',' | b'\n' | b'\r' | b'\t') {
+            *i += 1;
+        }
+    };
+    let read_num = |i: &mut usize| -> Option<f32> {
+        skip(i);
+        let s = *i;
+        if *i < b.len() && (b[*i] == b'-' || b[*i] == b'+') {
+            *i += 1;
+        }
+        while *i < b.len() && (b[*i].is_ascii_digit() || b[*i] == b'.') {
+            *i += 1;
+        }
+        if *i == s {
+            return None;
+        }
+        std::str::from_utf8(&b[s..*i]).ok()?.parse().ok()
+    };
+
+    loop {
+        skip(&mut i);
+        if i >= b.len() {
+            break;
+        }
+        if b[i].is_ascii_alphabetic() {
+            cmd = b[i] as char;
+            i += 1;
+            if cmd == 'Z' || cmd == 'z' {
+                finish(&mut pts, true, out);
+                cur = start;
+                continue;
+            }
+        }
+        match cmd {
+            'M' => {
+                let (Some(x), Some(y)) = (read_num(&mut i), read_num(&mut i)) else { break };
+                finish(&mut pts, false, out);
+                cur = Pos2::new(x, y);
+                start = cur;
+                pts.push(cur);
+                // Further coordinate pairs after M are line-to commands.
+                cmd = 'L';
+            }
+            'L' => {
+                let (Some(x), Some(y)) = (read_num(&mut i), read_num(&mut i)) else { break };
+                cur = Pos2::new(x, y);
+                pts.push(cur);
+            }
+            'H' => {
+                let Some(x) = read_num(&mut i) else { break };
+                cur.x = x;
+                pts.push(cur);
+            }
+            'V' => {
+                let Some(y) = read_num(&mut i) else { break };
+                cur.y = y;
+                pts.push(cur);
+            }
+            'C' => {
+                let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x), Some(y)) = (
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                    read_num(&mut i),
+                ) else {
+                    break;
+                };
+                let p0 = cur;
+                let p1 = Pos2::new(x1, y1);
+                let p2 = Pos2::new(x2, y2);
+                let p3 = Pos2::new(x, y);
+                const STEPS: usize = 16;
+                for step in 1..=STEPS {
+                    let t = step as f32 / STEPS as f32;
+                    let u = 1.0 - t;
+                    let w0 = u * u * u;
+                    let w1 = 3.0 * u * u * t;
+                    let w2 = 3.0 * u * t * t;
+                    let w3 = t * t * t;
+                    pts.push(Pos2::new(
+                        p0.x * w0 + p1.x * w1 + p2.x * w2 + p3.x * w3,
+                        p0.y * w0 + p1.y * w1 + p2.y * w2 + p3.y * w3,
+                    ));
+                }
+                cur = p3;
+            }
+            _ => {
+                // Unknown command: skip one number so the loop cannot spin.
+                if read_num(&mut i).is_none() {
+                    i += 1;
+                }
+            }
+        }
+    }
+    finish(&mut pts, false, out);
 }
 
 /// Paint `icon` centred in `rect` using `color`.
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
-    let c = rect.center();
-    let r = rect.width().min(rect.height()) * 0.5;
-    let st = Stroke::new((r * 0.17).clamp(1.2, 1.9), color);
-    let thin = Stroke::new((r * 0.13).clamp(1.0, 1.5), color);
-    let line = |a: Pos2, b: Pos2| painter.line_segment([a, b], st);
-    match icon {
-        Icon::Close => {
-            line(pt(c, r, -0.42, -0.42), pt(c, r, 0.42, 0.42));
-            line(pt(c, r, 0.42, -0.42), pt(c, r, -0.42, 0.42));
-        }
-        Icon::Gear => {
-            painter.circle_stroke(c, r * 0.42, st);
-            painter.circle_filled(c, r * 0.14, color);
-            for i in 0..8 {
-                let a = i as f32 * std::f32::consts::TAU / 8.0;
-                let d = Vec2::new(a.cos(), a.sin());
-                painter.line_segment([c + d * (r * 0.58), c + d * (r * 0.88)], st);
+    let side = rect.width().min(rect.height());
+    let scale = side / 24.0;
+    let ox = rect.center().x - 12.0 * scale;
+    let oy = rect.center().y - 12.0 * scale;
+    // The mock's .ic rule: 1.5 stroke in a 24x24 view box, round caps and joins.
+    let width = (1.5 * scale).clamp(1.0, 2.2);
+    let stroke = Stroke::new(width, color);
+    let cap = width * 0.5;
+    let map = |p: &Pos2| Pos2::new(ox + p.x * scale, oy + p.y * scale);
+    for sp in subpaths(icon) {
+        if sp.dot {
+            painter.circle_filled(map(&sp.pts[0]), cap.max(0.55), color);
+        } else if sp.closed {
+            let pts: Vec<Pos2> = sp.pts.iter().map(map).collect();
+            painter.add(egui::Shape::closed_line(pts, stroke));
+        } else {
+            let pts: Vec<Pos2> = sp.pts.iter().map(map).collect();
+            if let (Some(first), Some(last)) = (pts.first(), pts.last()) {
+                // Round line caps, as stroke-linecap="round" in the SVG.
+                painter.circle_filled(*first, cap, color);
+                painter.circle_filled(*last, cap, color);
             }
-        }
-        Icon::Plus => {
-            line(pt(c, r, -0.5, 0.0), pt(c, r, 0.5, 0.0));
-            line(pt(c, r, 0.0, -0.5), pt(c, r, 0.0, 0.5));
-        }
-        Icon::Search => {
-            painter.circle_stroke(pt(c, r, -0.15, -0.15), r * 0.42, st);
-            line(pt(c, r, 0.2, 0.2), pt(c, r, 0.62, 0.62));
-        }
-        Icon::Pause => {
-            let h = r * 1.0;
-            let w = r * 0.26;
-            painter.rect_filled(Rect::from_center_size(c + Vec2::new(-r * 0.3, 0.0), Vec2::new(w, h)), 1.0, color);
-            painter.rect_filled(Rect::from_center_size(c + Vec2::new(r * 0.3, 0.0), Vec2::new(w, h)), 1.0, color);
-        }
-        Icon::Play => {
-            let a = pt(c, r, -0.35, -0.5);
-            let b = pt(c, r, -0.35, 0.5);
-            let d = pt(c, r, 0.52, 0.0);
-            painter.add(egui::Shape::convex_polygon(vec![a, b, d], color, Stroke::NONE));
-        }
-        Icon::Stop => {
-            painter.rect_filled(Rect::from_center_size(c, Vec2::splat(r * 0.95)), 1.5, color);
-        }
-        Icon::Folders => {
-            let a = Rect::from_center_size(c + Vec2::new(-r * 0.12, -r * 0.12), Vec2::new(r * 1.05, r * 0.85));
-            let b = Rect::from_center_size(c + Vec2::new(r * 0.16, r * 0.14), Vec2::new(r * 1.05, r * 0.85));
-            painter.rect_stroke(b, CornerRadius::same(2), thin, StrokeKind::Inside);
-            painter.rect_stroke(a, CornerRadius::same(2), st, StrokeKind::Inside);
-            line(pt(c, r, -0.62, -0.55), pt(c, r, -0.25, -0.55));
-        }
-        Icon::Folder => {
-            let q = Rect::from_center_size(c + Vec2::new(0.0, r * 0.08), Vec2::new(r * 1.35, r * 1.0));
-            painter.rect_stroke(q, CornerRadius::same(2), st, StrokeKind::Inside);
-            line(pt(c, r, -0.65, -0.42), pt(c, r, -0.2, -0.42));
-        }
-        Icon::Robot => {
-            let q = Rect::from_center_size(c + Vec2::new(0.0, r * 0.12), Vec2::new(r * 1.25, r * 0.95));
-            painter.rect_stroke(q, CornerRadius::same(3), st, StrokeKind::Inside);
-            line(pt(c, r, 0.0, -0.35), pt(c, r, 0.0, -0.72));
-            painter.circle_filled(pt(c, r, 0.0, -0.78), r * 0.1, color);
-            painter.circle_filled(pt(c, r, -0.28, 0.02), r * 0.11, color);
-            painter.circle_filled(pt(c, r, 0.28, 0.02), r * 0.11, color);
-            line(pt(c, r, -0.24, 0.38), pt(c, r, 0.24, 0.38));
-        }
-        Icon::Shield => {
-            let pts = vec![
-                pt(c, r, 0.0, -0.62),
-                pt(c, r, 0.55, -0.42),
-                pt(c, r, 0.5, 0.12),
-                pt(c, r, 0.0, 0.62),
-                pt(c, r, -0.5, 0.12),
-                pt(c, r, -0.55, -0.42),
-                pt(c, r, 0.0, -0.62),
-            ];
-            painter.add(egui::Shape::line(pts, st));
-            line(pt(c, r, -0.22, 0.02), pt(c, r, -0.04, 0.2));
-            line(pt(c, r, -0.04, 0.2), pt(c, r, 0.28, -0.18));
-        }
-        Icon::Pulse => {
-            let pts = vec![
-                pt(c, r, -0.72, 0.05),
-                pt(c, r, -0.38, 0.05),
-                pt(c, r, -0.22, -0.45),
-                pt(c, r, 0.02, 0.5),
-                pt(c, r, 0.2, -0.12),
-                pt(c, r, 0.36, 0.05),
-                pt(c, r, 0.72, 0.05),
-            ];
-            painter.add(egui::Shape::line(pts, st));
-        }
-        Icon::Terminal => {
-            let q = Rect::from_center_size(c, Vec2::new(r * 1.5, r * 1.25));
-            painter.rect_stroke(q, CornerRadius::same(2), st, StrokeKind::Inside);
-            line(pt(c, r, -0.45, -0.24), pt(c, r, -0.15, 0.0));
-            line(pt(c, r, -0.15, 0.0), pt(c, r, -0.45, 0.24));
-            line(pt(c, r, 0.05, 0.26), pt(c, r, 0.45, 0.26));
-        }
-        Icon::PanelLeft => {
-            let q = Rect::from_center_size(c, Vec2::new(r * 1.55, r * 1.3));
-            painter.rect_stroke(q, CornerRadius::same(2), st, StrokeKind::Inside);
-            line(pt(c, r, -0.28, -0.65), pt(c, r, -0.28, 0.65));
-            painter.rect_filled(Rect::from_min_max(pt(c, r, -0.77, -0.64), pt(c, r, -0.28, 0.64)), 0.0, color.linear_multiply(0.45));
-        }
-        Icon::PanelRight => {
-            let q = Rect::from_center_size(c, Vec2::new(r * 1.55, r * 1.3));
-            painter.rect_stroke(q, CornerRadius::same(2), st, StrokeKind::Inside);
-            line(pt(c, r, 0.28, -0.65), pt(c, r, 0.28, 0.65));
-            painter.rect_filled(Rect::from_min_max(pt(c, r, 0.28, -0.64), pt(c, r, 0.77, 0.64)), 0.0, color.linear_multiply(0.45));
-        }
-        Icon::Ellipsis => {
-            for x in [-0.42, 0.0, 0.42] {
-                painter.circle_filled(pt(c, r, x, 0.0), r * 0.13, color);
-            }
-        }
-        Icon::Import => {
-            line(pt(c, r, 0.0, -0.58), pt(c, r, 0.0, 0.22));
-            line(pt(c, r, -0.28, -0.04), pt(c, r, 0.0, 0.24));
-            line(pt(c, r, 0.28, -0.04), pt(c, r, 0.0, 0.24));
-            let pts = vec![pt(c, r, -0.55, 0.3), pt(c, r, -0.55, 0.58), pt(c, r, 0.55, 0.58), pt(c, r, 0.55, 0.3)];
-            painter.add(egui::Shape::line(pts, st));
-        }
-        Icon::Plug => {
-            let body = Rect::from_center_size(c + Vec2::new(0.0, r * 0.12), Vec2::new(r * 0.72, r * 0.62));
-            painter.rect_stroke(body, CornerRadius::same(2), st, StrokeKind::Inside);
-            line(pt(c, r, -0.2, -0.2), pt(c, r, -0.2, -0.62));
-            line(pt(c, r, 0.2, -0.2), pt(c, r, 0.2, -0.62));
-            line(pt(c, r, 0.0, 0.44), pt(c, r, 0.0, 0.66));
-        }
-        Icon::ChevronUp => {
-            line(pt(c, r, -0.42, 0.2), pt(c, r, 0.0, -0.24));
-            line(pt(c, r, 0.0, -0.24), pt(c, r, 0.42, 0.2));
-        }
-        Icon::ChevronDown => {
-            line(pt(c, r, -0.42, -0.2), pt(c, r, 0.0, 0.24));
-            line(pt(c, r, 0.0, 0.24), pt(c, r, 0.42, -0.2));
-        }
-        Icon::Lock => {
-            let body = Rect::from_center_size(c + Vec2::new(0.0, r * 0.2), Vec2::new(r * 0.95, r * 0.7));
-            painter.rect_stroke(body, CornerRadius::same(2), st, StrokeKind::Inside);
-            let shackle = vec![
-                pt(c, r, -0.26, -0.15),
-                pt(c, r, -0.26, -0.4),
-                pt(c, r, -0.1, -0.6),
-                pt(c, r, 0.1, -0.6),
-                pt(c, r, 0.26, -0.4),
-                pt(c, r, 0.26, -0.15),
-            ];
-            painter.add(egui::Shape::line(shackle, st));
-        }
-        Icon::Eye => {
-            let mut top = Vec::new();
-            let mut bottom = Vec::new();
-            for i in 0..=16 {
-                let x = -0.78 + 1.56 * (i as f32 / 16.0);
-                let y = 0.42 * (1.0 - (x / 0.78) * (x / 0.78));
-                top.push(pt(c, r, x, -y));
-                bottom.push(pt(c, r, x, y));
-            }
-            painter.add(egui::Shape::line(top, st));
-            painter.add(egui::Shape::line(bottom, st));
-            painter.circle_stroke(c, r * 0.2, st);
-        }
-        Icon::Keyboard => {
-            let body = Rect::from_center_size(c, Vec2::new(r * 1.6, r * 0.96));
-            painter.rect_stroke(body, CornerRadius::same(2), st, StrokeKind::Inside);
-            for i in 0..4 {
-                painter.circle_filled(pt(c, r, -0.48 + i as f32 * 0.32, -0.14), r * 0.06, color);
-            }
-            line(pt(c, r, -0.32, 0.18), pt(c, r, 0.32, 0.18));
-        }
-        Icon::Bolt => {
-            let pts = vec![
-                pt(c, r, 0.18, -0.72),
-                pt(c, r, -0.4, 0.1),
-                pt(c, r, -0.02, 0.1),
-                pt(c, r, -0.18, 0.72),
-                pt(c, r, 0.4, -0.12),
-                pt(c, r, 0.02, -0.12),
-            ];
-            painter.add(egui::Shape::closed_line(pts, thin));
-        }
-        Icon::Palette => {
-            let outline: Vec<Pos2> = (0..=24)
-                .map(|i| {
-                    let a = i as f32 * std::f32::consts::TAU / 24.0;
-                    pt(c, r, a.cos() * 0.72, a.sin() * 0.62)
-                })
-                .collect();
-            painter.add(egui::Shape::closed_line(outline, st));
-            for (x, y) in [(-0.36, -0.24), (-0.06, -0.38), (0.28, -0.28), (-0.40, 0.10), (-0.10, 0.32)] {
-                painter.circle_filled(pt(c, r, x, y), r * 0.10, color);
-            }
-        }
-        Icon::Computer => {
-            let q = Rect::from_min_max(pt(c, r, -0.72, -0.55), pt(c, r, 0.72, 0.30));
-            painter.rect_stroke(q, CornerRadius::same(2), st, StrokeKind::Inside);
-            line(pt(c, r, 0.0, 0.30), pt(c, r, 0.0, 0.58));
-            line(pt(c, r, -0.34, 0.58), pt(c, r, 0.34, 0.58));
-        }
-        Icon::VideoCamera => {
-            let q = Rect::from_min_max(pt(c, r, -0.72, -0.38), pt(c, r, 0.18, 0.38));
-            painter.rect_stroke(q, CornerRadius::same(2), st, StrokeKind::Inside);
-            painter.add(egui::Shape::closed_line(
-                vec![pt(c, r, 0.18, -0.10), pt(c, r, 0.72, -0.40), pt(c, r, 0.72, 0.40), pt(c, r, 0.18, 0.10)],
-                st,
-            ));
-        }
-        Icon::Link => {
-            painter.add(egui::Shape::line(
-                vec![pt(c, r, -0.62, -0.08), pt(c, r, -0.36, -0.38), pt(c, r, 0.02, -0.38), pt(c, r, 0.28, -0.12)],
-                st,
-            ));
-            painter.add(egui::Shape::line(
-                vec![pt(c, r, 0.62, 0.08), pt(c, r, 0.36, 0.38), pt(c, r, -0.02, 0.38), pt(c, r, -0.28, 0.12)],
-                st,
-            ));
-            line(pt(c, r, -0.26, 0.26), pt(c, r, 0.26, -0.26));
-        }
-        Icon::InfoCircle => {
-            painter.circle_stroke(c, r * 0.72, st);
-            painter.circle_filled(pt(c, r, 0.0, -0.32), r * 0.10, color);
-            line(pt(c, r, 0.0, -0.10), pt(c, r, 0.0, 0.38));
-        }
-        Icon::SunLight => {
-            painter.circle_stroke(c, r * 0.34, st);
-            for i in 0..8 {
-                let a = i as f32 * std::f32::consts::TAU / 8.0;
-                let d = Vec2::new(a.cos(), a.sin());
-                painter.line_segment([c + d * (r * 0.52), c + d * (r * 0.76)], st);
-            }
-        }
-        Icon::HalfMoon => {
-            let mut pts = Vec::with_capacity(28);
-            // Outer arc: top tip, around the right side, to the bottom tip.
-            for i in 0..=12 {
-                let a = -2.06 + i as f32 * (4.12 / 12.0);
-                pts.push(pt(c, r, a.cos() * 0.72, a.sin() * 0.72));
-            }
-            // Inner arc: bottom tip back to the top tip, bulging to the right.
-            for i in 1..=12 {
-                let a = 1.649 - i as f32 * (3.298 / 12.0);
-                pts.push(pt(c, r, -0.28 + a.cos() * 0.64, a.sin() * 0.64));
-            }
-            painter.add(egui::Shape::closed_line(pts, st));
-        }
-        Icon::ArrowLeft => {
-            line(pt(c, r, 0.55, 0.0), pt(c, r, -0.55, 0.0));
-            painter.add(egui::Shape::line(vec![pt(c, r, -0.20, -0.35), pt(c, r, -0.55, 0.0), pt(c, r, -0.20, 0.35)], st));
+            painter.add(egui::Shape::line(pts, stroke));
         }
     }
 }
@@ -381,7 +295,7 @@ pub fn icon_text_button(ui: &mut Ui, icon: Icon, text: &str, primary: bool, full
     let corner = CornerRadius::same(6);
     ui.painter().rect_filled(rect, corner, fill);
     if !primary {
-        ui.painter().rect_stroke(rect, corner, Stroke::new(1.0, pal().outline_var), StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, corner, Stroke::new(1.0, pal().outline_var), egui::StrokeKind::Inside);
     }
     let group_w = 16.0 + 6.0 + text_w;
     let start_x = rect.center().x - group_w * 0.5;
@@ -397,3 +311,73 @@ pub fn icon_text_button(ui: &mut Ui, icon: Icon, text: &str, primary: bool, full
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_has_paths_that_flatten() {
+        for icon in [
+            Icon::Close,
+            Icon::Gear,
+            Icon::Plus,
+            Icon::Search,
+            Icon::Pause,
+            Icon::Play,
+            Icon::Stop,
+            Icon::Folders,
+            Icon::Robot,
+            Icon::Shield,
+            Icon::Pulse,
+            Icon::Terminal,
+            Icon::PanelLeft,
+            Icon::PanelRight,
+            Icon::Ellipsis,
+            Icon::Folder,
+            Icon::Import,
+            Icon::Plug,
+            Icon::ChevronUp,
+            Icon::ChevronDown,
+            Icon::Lock,
+            Icon::Eye,
+            Icon::Keyboard,
+            Icon::Bolt,
+            Icon::Palette,
+            Icon::Computer,
+            Icon::VideoCamera,
+            Icon::Link,
+            Icon::InfoCircle,
+            Icon::SunLight,
+            Icon::HalfMoon,
+            Icon::ArrowLeft,
+        ] {
+            let sp = subpaths(icon);
+            assert!(!sp.is_empty(), "{icon:?} has no subpaths");
+            for s in sp {
+                assert!(s.pts.iter().all(|p| p.x >= -1.0 && p.x <= 25.0 && p.y >= -1.0 && p.y <= 25.0), "{icon:?} point outside 24x24 box");
+            }
+        }
+    }
+
+    #[test]
+    fn zero_length_segments_become_dots() {
+        let mut out = Vec::new();
+        flatten_path("M12 7.51L12.01 7.49889", &mut out);
+        assert_eq!(out.len(), 1);
+        assert!(out[0].dot);
+        let mut out = Vec::new();
+        flatten_path("M6 12H12M18 12H12M12 12V6M12 12V18", &mut out);
+        assert_eq!(out.len(), 4);
+        assert!(out.iter().all(|s| !s.dot && !s.closed));
+    }
+
+    #[test]
+    fn cubic_and_closed_paths_flatten() {
+        let mut out = Vec::new();
+        flatten_path("M2 12C2 6.48 6.48 2 12 2H22V22H2Z", &mut out);
+        assert_eq!(out.len(), 1);
+        assert!(out[0].closed);
+        // 16 samples for the curve plus the straight edges.
+        assert!(out[0].pts.len() >= 18);
+    }
+}

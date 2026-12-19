@@ -3,6 +3,7 @@
 
 mod approval_routing;
 mod hub;
+mod icon_svg;
 mod icons;
 mod mcp;
 mod notify;
