@@ -35,7 +35,7 @@ If an older all-users copy exists in `C:\Program Files\termshare`, remove it onc
 ## Quick start
 
 1. Start termshare and click **Open local shell**, or type `user@host` in the quick-connect field and click **Connect** (extra ssh arguments such as `-p 2222` are allowed). You type passwords yourself.
-2. Open **Connect AI agent…** in the right panel or in **Settings → MCP & agents**, pick your agent (**Claude Code**, **Codex**, **OpenCode** or **Other**), and copy the setup snippet into your agent's config.
+2. Click **Connect AI agent…** in the right panel or on the start screen. This opens **Settings → MCP & agents**. Pick your agent (**Claude Code**, **Codex**, **OpenCode** or **Other**) and copy the setup snippet into your agent's config.
 3. Let the agent join a session with its six-character **join code** (shown on each tab and in the session toolbar), or share a whole server endpoint.
 
 ## Features
@@ -54,7 +54,7 @@ If an older all-users copy exists in `C:\Program Files\termshare`, remove it onc
 
 ### Work with AI agents
 
-- **Connect wizard.** Tabs for Claude Code, Codex, OpenCode and Other (generic JSON plus **Copy instructions for any AI**). Choose **All shared sessions** or **Only session N** for an endpoint bound to one session. The token is masked on screen and copied from the button. **Test connection** confirms that an agent reached the server, and **Regenerate token** rotates the token.
+- **Connect an AI agent (in Settings).** The setup lives in **Settings → MCP & agents**, not in a popup. Choose the scope (**All shared sessions** or **Only session N** for an endpoint bound to one session), then pick a tab for Claude Code, Codex, OpenCode or Other (generic JSON plus **Copy instructions for any AI**). The token is masked on screen and copied from the button. **Test connection** confirms that an agent reached the server, and **Regenerate token** rotates the token.
 - **Connected agents.** See each live MCP client, its first and last activity, call count and the sessions it touched. **Pause** refuses that agent's tool calls; **Resume** lifts the pause; **Disconnect** revokes its `Mcp-Session-Id` until it re-initializes.
 - **Approvals.** Pending commands appear inline in the terminal where they would run, and at the top of **Overview** and **Approvals**. Each card shows the agent, session, command and a risk label (Read-only, Normal or Dangerous with the reason). Click a card header to give it keyboard focus, then press **Enter** to allow once or **Esc** to deny. Approvals wait for Allow or Deny when **Require my approval** is on; you can optionally skip approval for clearly read-only commands.
 - **Hard stops.** **Dangerous commands** (`rm -rf`, `dd`, `shutdown`, `curl | sh`, `sudo -i`, force pushes and similar) always ask for approval. Closing a session also always asks. Global **Pause AI** and **Regenerate token** stop every agent.
@@ -62,7 +62,7 @@ If an older all-users copy exists in `C:\Program Files\termshare`, remove it onc
 
 ### Terminal
 
-- **Command palette (`Ctrl+Shift+P`).** New local shell, connect, open saved host, switch session, share or stop sharing, pause or resume AI, connect wizard, settings, toggle sidebars, rename or copy join code. Typing `ssh user@host` or a host-like destination offers **Connect** directly.
+- **Command palette (`Ctrl+Shift+P`).** New local shell, connect, open saved host, switch session, share or stop sharing, pause or resume AI, connect an AI agent, settings, toggle sidebars, rename or copy join code. Typing `ssh user@host` or a host-like destination offers **Connect** directly.
 - **Scrollback search (`Ctrl+Shift+F`).** Match count, highlighted matches with the current match outlined, and next/previous navigation with Enter and Shift+Enter. Esc closes the search.
 - **Clipboard and links.** Select text with the mouse and copy it with `Ctrl+C` (with no selection, `Ctrl+C` goes to the shell) or `Ctrl+Shift+C`. Paste with `Ctrl+V` or the right-click menu. Pasting multi-line text asks for confirmation with a preview. `Ctrl+click` a URL to open it in your browser.
 - **Right-click menu.** Copy, Paste, Search… and Clear scrollback (keeps the visible screen).

@@ -542,7 +542,6 @@ pub struct App {
     error: String,
     font: FontId,
     logo: egui::TextureHandle,
-    show_connect: bool,
     conn_tab: ConnTab,
     conn_scope: usize,
     conn_test_started: Option<Instant>,
@@ -752,7 +751,6 @@ impl App {
             error: String::new(),
             font: FontId::monospace(font_size),
             logo,
-            show_connect: false,
             conn_tab: ConnTab::Claude,
             conn_scope: 0,
             conn_test_started: None,
@@ -1636,7 +1634,7 @@ fn build_palette_items(
     items.push(PaletteItem {
         action: PaletteAction::OpenConnectWizard,
         title: "Connect an AI agent…".into(),
-        subtitle: "Setup wizard: Claude Code, Codex, OpenCode, Other".into(),
+        subtitle: "Opens Settings → MCP & agents: Claude Code, Codex, OpenCode, Other".into(),
         keywords: "connect agent wizard setup mcp".into(),
     });
     items.push(PaletteItem {
@@ -1776,11 +1774,7 @@ impl App {
                 }
             }
             PaletteAction::TogglePause => self.toggle_pause(),
-            PaletteAction::OpenConnectWizard => {
-                self.show_connect = true;
-                self.confirm_regen = false;
-                self.conn_test_started = None;
-            }
+            PaletteAction::OpenConnectWizard => self.open_settings_mcp(),
             PaletteAction::OpenSettings => {
                 self.show_settings = true;
                 self.settings_scroll_epoch = self.settings_scroll_epoch.wrapping_add(1);
@@ -2259,9 +2253,7 @@ impl App {
         });
 
         if connect {
-            self.show_connect = true;
-            self.confirm_regen = false;
-            self.conn_test_started = None;
+            self.open_settings_mcp();
         }
         if let Some(t) = open_tab {
             self.right_tab = t;
@@ -2338,9 +2330,7 @@ impl App {
             }
             RightTab::Agents => {
                 if icons::icon_text_button(ui, Icon::Plus, "Connect AI agent…", true, true).clicked() {
-                    self.show_connect = true;
-                    self.confirm_regen = false;
-                    self.conn_test_started = None;
+                    self.open_settings_mcp();
                 }
                 // The session mode control lives in the session toolbar only; do not repeat it here.
                 ui.add_space(8.0);
@@ -3193,11 +3183,17 @@ impl App {
         }
     }
 
-    fn connect_wizard(&mut self, ctx: &egui::Context, status: &str) {
-        if !self.show_connect {
-            return;
-        }
-        let mut open = true;
+    /// Open Settings -> MCP & agents, where the Connect an AI agent setup lives.
+    fn open_settings_mcp(&mut self) {
+        self.show_settings = true;
+        self.settings_section = SettingsSection::Mcp;
+        self.settings_scroll_epoch = self.settings_scroll_epoch.wrapping_add(1);
+        self.recordings = list_recordings();
+        self.confirm_regen = false;
+        self.conn_test_started = None;
+    }
+
+    fn connect_agent_group(&mut self, ui: &mut egui::Ui, status: &str) {
         let mut regen = false;
         let hub = self.hub.clone();
         let scoped_session = if self.conn_scope == 1 { self.current() } else { None };
@@ -3220,29 +3216,11 @@ impl App {
             .current()
             .map(|c| format!("Only session {}", c.id))
             .unwrap_or_else(|| "Only current session".to_string());
-        egui::Window::new("Connect an AI agent")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .min_width(560.0)
-            .max_width(560.0)
-            .frame(
-                Frame::new()
-                    .fill(pal().cont)
-                    .stroke(Stroke::new(1.0, pal().outline_var))
-                    .corner_radius(CornerRadius::same(R_CARD))
-                    .inner_margin(Margin::same(16)),
-            )
-            .show(ctx, |ui| {
-                ui.set_width(ui.available_width());
-                let screen_h = ctx.input(|i| i.viewport().inner_rect.map(|r| r.height()).unwrap_or(720.0));
-                let list_h = (screen_h - 360.0).clamp(80.0, 300.0);
-                ui.label(small(
-                    "Connect an external AI agent (Claude Code, Codex, OpenCode or any MCP client). The agent can then see and control the sessions you share.",
-                    pal().on_var,
-                ));
-                ui.add_space(6.0);
+        settings_group(
+            ui,
+            "Connect an AI agent",
+            "Connect Claude Code, Codex, OpenCode or any MCP client. The agent can then see and control the sessions you share.",
+            |ui| {
                 ui.horizontal(|ui| {
                     ui.label(small("Scope", pal().on_var));
                     ui.selectable_value(&mut self.conn_scope, 0, "All shared sessions");
@@ -3273,11 +3251,7 @@ impl App {
                     }
                 });
                 ui.separator();
-                egui::ScrollArea::vertical()
-                    .max_height(list_h)
-                    .min_scrolled_height(list_h)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                {
                         snippet(ui, "url", "Endpoint", &url, &url, &mut self.copied);
                         ui.label(small("Token is masked on screen; Copy puts the real value on your clipboard.", pal().on_var));
                         ui.add_space(4.0);
@@ -3352,12 +3326,12 @@ impl App {
                                 }
                             }
                         }
-                    });
+                }
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     if secondary_btn(ui, "Test connection", false).clicked() {
                         self.conn_test_started = Some(Instant::now());
-                        ctx.request_repaint();
+                        ui.ctx().request_repaint();
                     }
                     if !self.confirm_regen
                         && secondary_btn(ui, "Regenerate token…", false)
@@ -3365,9 +3339,6 @@ impl App {
                             .clicked()
                     {
                         self.confirm_regen = true;
-                    }
-                    if secondary_btn(ui, "Close", false).clicked() {
-                        self.show_connect = false;
                     }
                 });
                 if !clients.is_empty() {
@@ -3404,15 +3375,13 @@ impl App {
                         });
                     });
                 }
-            });
+            },
+        );
         if regen {
             hub.rotate_token();
             self.confirm_regen = false;
             self.conn_test_started = None;
             self.toast("Token regenerated — connected agents must reconnect with the new token");
-        }
-        if !open {
-            self.show_connect = false;
         }
     }
 }
@@ -3472,7 +3441,6 @@ impl eframe::App for App {
             self.other = None;
             self.active_second = false;
         }
-        let status = self.hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let activity: Vec<LogEntry> = self.hub.activity.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let pending_all: Vec<(u32, Option<u32>, String, String, Class)> = self
             .hub
@@ -3560,7 +3528,6 @@ impl eframe::App for App {
         }
         let allow_approval_keys = !palette_modal
             && !self.show_palette
-            && !self.show_connect
             && !self.show_settings
             && !search_modal
             && self.paste_confirm.is_none();
@@ -3596,8 +3563,7 @@ impl eframe::App for App {
         // --- settings page: replaces the terminal view until the user goes back ---
         if self.show_settings {
             self.settings_page(ui, &ctx);
-            self.connect_wizard(&ctx, &status);
-            return;
+                return;
         }
 
         // --- top bar, sidebars ---
@@ -3917,16 +3883,13 @@ impl eframe::App for App {
                         self.spawn_local();
                     }
                     if open_agent {
-                        self.show_connect = true;
-                        self.confirm_regen = false;
-                        self.conn_test_started = None;
+                        self.open_settings_mcp();
                     }
                     return;
                 };
                 let other = self.other.and_then(|o| self.hub.get(o));
                 let block_input = palette_modal
                     || self.show_palette
-                    || self.show_connect
                     || self.show_settings
                     || search_modal
                     || self.paste_confirm.is_some();
@@ -3972,15 +3935,13 @@ impl eframe::App for App {
                 }
             });
 
-        // --- windows: connect wizard, replay, host dialogs, palette ---
-        self.connect_wizard(&ctx, &status);
+        // --- windows: replay, host dialogs, palette ---
         self.replay_window(&ctx);
         self.host_dialogs(&ctx);
         self.palette_window(&ctx, &sessions, paused);
         self.paste_confirm_window(&ctx);
 
-        let need_tick = self.show_connect
-            || self.show_palette
+        let need_tick = self.show_palette
             || !self.hub.clients.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
             || self
                 .hub
@@ -4016,8 +3977,7 @@ impl App {
         if !self.show_settings {
             return;
         }
-        if !self.show_connect
-            && !ctx.egui_wants_keyboard_input()
+        if !ctx.egui_wants_keyboard_input()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
         {
             self.show_settings = false;
@@ -4563,6 +4523,7 @@ impl App {
         let status = self.hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let listening = status.starts_with("http");
         let token = self.hub.token.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.connect_agent_group(ui, &status);
         settings_group(
             ui,
             "Server",
@@ -4588,17 +4549,10 @@ impl App {
                     &mut self.copied,
                 );
                 ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    if icons::icon_text_button(ui, Icon::Plug, "Connect an agent…", true, false).clicked() {
-                        self.show_connect = true;
-                        self.confirm_regen = false;
-                        self.conn_test_started = None;
-                    }
-                    if secondary_btn(ui, "Copy endpoint", false).clicked() {
-                        ui.ctx().copy_text(status.clone());
-                        self.toast("Endpoint copied");
-                    }
-                });
+                if secondary_btn(ui, "Copy endpoint", false).clicked() {
+                    ui.ctx().copy_text(status.clone());
+                    self.toast("Endpoint copied");
+                }
             },
         );
         settings_group(
