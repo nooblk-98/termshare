@@ -15,6 +15,14 @@ The installer is not code-signed yet, so Windows SmartScreen may warn on first r
 If an older all-users copy is in `C:\Program Files\termshare`, remove it once in Windows Settings → Apps (this one
 time needs admin). The per-user installer uses a separate entry, so both copies can sit side by side.
 
+## What's new in 0.6.6
+
+- **The default terminal theme now matches the app.** The Harbor theme now uses the same warm dark background and text
+  colours as the dark interface, so the terminal no longer shows as a blue block inside the app. The terminal font
+  preview in Settings also uses the selected terminal theme colours.
+- When you switch the interface colour between Light and Dark, the matching terminal theme follows (Paper Light for
+  Light, Harbor for Dark). A custom terminal theme, such as Material Dark or High Contrast, stays as you chose it.
+
 ## What's new in 0.6.5
 
 - **Removed the duplicate logo.** The Windows title bar already shows the termshare icon and name. The app header no

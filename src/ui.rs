@@ -125,18 +125,18 @@ static THEMES: [TerminalTheme; 4] = [
     TerminalTheme {
         id: "harbor",
         name: "Harbor (default)",
-        fg: rgb(0xD6, 0xE2, 0xEA),
-        bg: rgb(0x13, 0x21, 0x2C),
-        cursor: rgb(0xD6, 0xE2, 0xEA),
-        selection_bg: rgb(0x2B, 0x4A, 0x6B),
+        fg: rgb(0xE7, 0xE3, 0xDD),
+        bg: rgb(0x11, 0x10, 0x10),
+        cursor: rgb(0xE7, 0xE3, 0xDD),
+        selection_bg: rgb(0x2F, 0x4A, 0x47),
         selection_fg: Color32::WHITE,
-        search_bg: rgb(0x5A, 0x4E, 0x23),
-        search_current_bg: rgb(0x9A, 0x6B, 0x1C),
+        search_bg: rgb(0x52, 0x43, 0x1F),
+        search_current_bg: rgb(0x92, 0x6B, 0x1D),
         palette: [
-            rgb(0x0E, 0x19, 0x23), rgb(0xE0, 0x6C, 0x62), rgb(0x6F, 0xD0, 0xA6), rgb(0xE5, 0xC0, 0x7B),
-            rgb(0x7A, 0xA2, 0xF7), rgb(0xC7, 0x92, 0xEA), rgb(0x56, 0xC8, 0xD8), rgb(0xD6, 0xE2, 0xEA),
-            rgb(0x5C, 0x73, 0x84), rgb(0xF2, 0x8B, 0x82), rgb(0x8F, 0xE3, 0xBE), rgb(0xF0, 0xD5, 0x8A),
-            rgb(0x9D, 0xBB, 0xFF), rgb(0xDD, 0xA9, 0xF2), rgb(0x7E, 0xDD, 0xEB), rgb(0xFF, 0xFF, 0xFF),
+            rgb(0x24, 0x22, 0x20), rgb(0xE0, 0x7A, 0x6B), rgb(0x4F, 0xAE, 0x7E), rgb(0xD9, 0x9A, 0x4E),
+            rgb(0x6C, 0x9F, 0xD4), rgb(0xC5, 0x8B, 0xD6), rgb(0x5F, 0xB5, 0xAC), rgb(0xD6, 0xD0, 0xC7),
+            rgb(0x7C, 0x76, 0x6D), rgb(0xEE, 0x95, 0x86), rgb(0x6F, 0xC7, 0x97), rgb(0xE8, 0xB5, 0x6E),
+            rgb(0x8D, 0xBB, 0xE8), rgb(0xD8, 0xA9, 0xE5), rgb(0x7F, 0xC9, 0xC0), rgb(0xFF, 0xFD, 0xF9),
         ],
     },
     TerminalTheme {
@@ -193,6 +193,16 @@ static THEMES: [TerminalTheme; 4] = [
 ];
 fn theme_preset(id: &str) -> &'static TerminalTheme {
     THEMES.iter().find(|t| t.id == id).unwrap_or(&THEMES[0])
+}
+
+/// Terminal theme that matches the interface colour. When the interface switches,
+/// a terminal theme from the default pair follows it; custom picks stay as chosen.
+fn paired_terminal_theme(ui_dark: bool, current: &str) -> Option<&'static str> {
+    match (ui_dark, current) {
+        (true, "paper-light") => Some("harbor"),
+        (false, "harbor") => Some("paper-light"),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -4225,6 +4235,9 @@ impl App {
         if let Some(dark) = ui_theme_pick {
             set_pal(dark);
             apply_style(ctx);
+            if let Some(next) = paired_terminal_theme(dark, &st.theme) {
+                st.theme = next.to_string();
+            }
             self.hub.update_settings(|s| s.ui_theme = if dark { "dark".into() } else { "light".into() });
         }
         let after = (
@@ -4387,6 +4400,7 @@ impl App {
 
     fn settings_appearance(&mut self, ui: &mut egui::Ui, st: &mut crate::settings::Settings, ui_theme_pick: &mut Option<bool>) {
         let dark = pal().dark;
+        let term = *theme_preset(&st.theme);
         settings_group(
             ui,
             "Interface colour",
@@ -4438,7 +4452,7 @@ impl App {
                 });
                 ui.add_space(6.0);
                 Frame::new()
-                    .fill(pal().lowest)
+                    .fill(term.bg)
                     .stroke(Stroke::new(1.0, pal().outline_var))
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(10, 8))
@@ -4448,7 +4462,7 @@ impl App {
                             egui::Label::new(
                                 RichText::new("user@host:~$ echo \"Hello, termshare\"")
                                     .font(FontId::monospace(st.font_size))
-                                    .color(pal().on),
+                                    .color(term.fg),
                             )
                             .wrap(),
                         );
@@ -5369,6 +5383,19 @@ mod tests {
         let t = theme_preset("high-contrast");
         assert_eq!(xterm_color(vt100::Color::Idx(4), t.fg, &t.palette), t.palette[4]);
         assert_eq!(xterm_color(vt100::Color::Default, t.fg, &t.palette), t.fg);
+        // This default dark theme matches the dark interface colour.
+        assert_eq!(theme_preset("harbor").bg, DARK.lowest);
+        assert_eq!(theme_preset("harbor").fg, DARK.on);
+    }
+
+    #[test]
+    fn default_terminal_theme_follows_interface_colour() {
+        assert_eq!(paired_terminal_theme(true, "paper-light"), Some("harbor"));
+        assert_eq!(paired_terminal_theme(false, "harbor"), Some("paper-light"));
+        assert_eq!(paired_terminal_theme(true, "harbor"), None);
+        assert_eq!(paired_terminal_theme(false, "paper-light"), None);
+        assert_eq!(paired_terminal_theme(true, "material-dark"), None);
+        assert_eq!(paired_terminal_theme(false, "high-contrast"), None);
     }
 
     #[test]
