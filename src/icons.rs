@@ -20,8 +20,10 @@ pub enum Icon {
     Shield,
     Pulse,
     Terminal,
-    PanelLeft,
-    PanelRight,
+    SidebarLeftClose,
+    SidebarLeftOpen,
+    SidebarRightClose,
+    SidebarRightOpen,
     Ellipsis,
     Folder,
     Import,
@@ -40,9 +42,11 @@ pub enum Icon {
     HalfMoon,
     ArrowLeft,
     Bookmark,
+    ChevronLeft,
+    ChevronRight,
 }
 
-const ICON_COUNT: usize = 33;
+const ICON_COUNT: usize = 37;
 static CACHE: [OnceLock<Vec<Subpath>>; ICON_COUNT] = [const { OnceLock::new() }; ICON_COUNT];
 
 /// One SVG subpath, flattened to points in the 24x24 view box.
@@ -383,8 +387,12 @@ mod tests {
             Icon::Shield,
             Icon::Pulse,
             Icon::Terminal,
-            Icon::PanelLeft,
-            Icon::PanelRight,
+            Icon::SidebarLeftClose,
+            Icon::SidebarLeftOpen,
+            Icon::SidebarRightClose,
+            Icon::SidebarRightOpen,
+            Icon::ChevronLeft,
+            Icon::ChevronRight,
             Icon::Ellipsis,
             Icon::Folder,
             Icon::Import,

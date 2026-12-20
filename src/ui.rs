@@ -1856,11 +1856,21 @@ impl App {
             .frame(Frame::new().fill(pal().low).inner_margin(Margin { left: 12, right: 10, top: 1, bottom: 1 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if icons::icon_button(ui, Icon::PanelLeft, 17, "Toggle hosts sidebar", !self.hosts_effective_collapsed).clicked() {
+                    let (hosts_icon, hosts_tip) = if self.hosts_effective_collapsed {
+                        (Icon::SidebarLeftOpen, "Expand hosts sidebar")
+                    } else {
+                        (Icon::SidebarLeftClose, "Collapse hosts sidebar")
+                    };
+                    if icons::icon_button(ui, hosts_icon, 17, hosts_tip, !self.hosts_effective_collapsed).clicked() {
                         let open = self.hosts_effective_collapsed;
                         self.set_hosts_sidebar(open);
                     }
-                    if icons::icon_button(ui, Icon::PanelRight, 17, "Toggle Agents / Approvals / Activity panel", !self.panel_collapsed).clicked() {
+                    let (panel_icon, panel_tip) = if self.panel_collapsed {
+                        (Icon::SidebarRightOpen, "Expand Agents / Approvals / Activity panel")
+                    } else {
+                        (Icon::SidebarRightClose, "Collapse Agents / Approvals / Activity panel")
+                    };
+                    if icons::icon_button(ui, panel_icon, 17, panel_tip, !self.panel_collapsed).clicked() {
                         self.panel_collapsed = !self.panel_collapsed;
                         let v = self.panel_collapsed;
                         self.hub.update_settings(|s| s.panel_collapsed = v);
@@ -1886,7 +1896,7 @@ impl App {
                 .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(6, 4)))
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
-                        if icons::icon_button(ui, Icon::PanelLeft, 18, "Show hosts sidebar", false).clicked() {
+                        if icons::icon_button(ui, Icon::ChevronRight, 18, "Expand hosts sidebar", false).clicked() {
                             expand = true;
                         }
                         ui.add_space(4.0);
@@ -1932,7 +1942,7 @@ impl App {
                     icons::paint_icon(ui.painter(), r, Icon::Folders, pal().primary);
                     ui.label(RichText::new("Connect").size(14.0));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if icons::icon_button(ui, Icon::PanelLeft, 15, "Collapse hosts sidebar", false).clicked() {
+                        if icons::icon_button(ui, Icon::ChevronLeft, 15, "Collapse hosts sidebar", false).clicked() {
                             collapse = true;
                         }
                         if icons::icon_button(ui, Icon::Plus, 15, "Add host", false).clicked() {
@@ -2599,7 +2609,7 @@ impl App {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icons::icon_button(ui, Icon::PanelRight, 15, "Collapse panel", false).clicked() {
+                if icons::icon_button(ui, Icon::ChevronRight, 15, "Collapse panel", false).clicked() {
                     collapse = true;
                 }
             });
@@ -2916,7 +2926,7 @@ impl App {
                 .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(6, 4)))
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
-                        if icons::icon_button(ui, Icon::PanelRight, 18, "Show Agents / Approvals / Activity panel", false).clicked() {
+                        if icons::icon_button(ui, Icon::ChevronLeft, 18, "Expand Agents / Approvals / Activity panel", false).clicked() {
                             expand = Some(RightTab::Agents);
                         }
                         ui.add_space(4.0);
