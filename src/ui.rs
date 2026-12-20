@@ -2483,6 +2483,11 @@ impl App {
             });
         });
         ui.add_space(6.0);
+        // Leave a strip at the right for the floating scroll bar, which draws
+        // over its scroll area. Without it, right-aligned text (time, exit
+        // status) and wrapped command lines are cut off under the bar.
+        let body_w = (ui.available_width() - 14.0).max(120.0);
+        ui.set_width(body_w);
 
         if self.right_tab != RightTab::Overview {
             ui.horizontal(|ui| {
@@ -2663,7 +2668,7 @@ impl App {
                 let mut sess_ids: Vec<u32> = activity.iter().map(|e| e.session).filter(|n| *n > 0).collect();
                 sess_ids.sort_unstable();
                 sess_ids.dedup();
-                let filter_w = ((ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0).max(60.0);
+                let filter_w = ((ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0).floor().max(60.0);
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("act_agent")
                         .selected_text(self.act_agent.clone().unwrap_or_else(|| "Any agent".into()))
@@ -2690,7 +2695,7 @@ impl App {
                             ActivityStatus::Failed => "Non-zero exit",
                             ActivityStatus::Other => "Other / none",
                         })
-                        .width(84.0)
+                        .width(filter_w)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.act_status, ActivityStatus::All, "Any status");
                             ui.selectable_value(&mut self.act_status, ActivityStatus::Ok, "Exit 0");
