@@ -4086,9 +4086,10 @@ impl eframe::App for App {
 
         // --- terminal or empty state ---
         let cur = self.current();
-        // An open session fills the pane with the terminal; no gutter around it.
+        // An open session fills the pane with the terminal; no gutter around it,
+        // but keep a small footer band below the terminal border.
         let central_frame = if cur.is_some() {
-            Frame::new().fill(pal().bg).inner_margin(Margin::same(0))
+            Frame::new().fill(pal().low).inner_margin(Margin { left: 0, right: 0, top: 0, bottom: 8 })
         } else {
             Frame::new().fill(pal().lowest).inner_margin(Margin::same(8))
         };
