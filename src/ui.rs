@@ -2894,7 +2894,9 @@ impl App {
                 .as_deref()
                 .map(|a| crate::settings::default_host_name("", a))
                 .unwrap_or_else(|| "local shell".to_string());
-            ui.label(RichText::new(shorten(&name, 28)).strong().size(16.0));
+            // The session name is on its tab, so the toolbar shows only the
+            // destination when it adds information (custom-named sessions) and
+            // never repeats the name.
             if show_session_addr(&name, &addr) {
                 ui.label(small(shorten(&addr, 32), pal().on_var));
             }
