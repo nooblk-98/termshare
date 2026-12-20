@@ -4104,9 +4104,9 @@ impl eframe::App for App {
 
         // --- terminal or empty state ---
         let cur = self.current();
-        // An open session shows the terminal as a rounded card on the page colour.
+        // An open session fills the pane with the terminal; no gutter around it.
         let central_frame = if cur.is_some() {
-            Frame::new().fill(pal().bg).inner_margin(Margin::same(8))
+            Frame::new().fill(pal().bg).inner_margin(Margin::same(0))
         } else {
             Frame::new().fill(pal().lowest).inner_margin(Margin::same(8))
         };
@@ -4339,7 +4339,7 @@ impl eframe::App for App {
                         let active_rect = if self.active_second { rb } else { ra };
                         ui.painter().rect_stroke(
                             active_rect,
-                            R_CARD as f32,
+                            0.0,
                             Stroke::new(1.0, pal().accent.linear_multiply(0.6)),
                             egui::StrokeKind::Inside,
                         );
@@ -4389,18 +4389,14 @@ fn window_frame() -> Frame {
         .inner_margin(Margin::same(16))
 }
 
-/// Rounded terminal card. Dark terminals get a black border; light terminals get a thin white border.
+/// Terminal pane that fills its space, with a thin 1 px line border: black on
+/// light terminals and white on dark terminals. No gutter and no rounded corners.
 fn terminal_card<R>(ui: &mut egui::Ui, theme: &TerminalTheme, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let lum = theme.bg.r() as u32 + theme.bg.g() as u32 + theme.bg.b() as u32;
-    let (stroke, width) = if lum > 3 * 128 {
-        (Color32::WHITE, 1.0)
-    } else {
-        (Color32::BLACK, 2.0)
-    };
+    let stroke = if lum > 3 * 128 { Color32::BLACK } else { Color32::WHITE };
     Frame::new()
         .fill(theme.bg)
-        .stroke(Stroke::new(width, stroke))
-        .corner_radius(CornerRadius::same(R_CARD))
+        .stroke(Stroke::new(1.0, stroke))
         .inner_margin(Margin::same(4))
         .show(ui, add)
         .inner
