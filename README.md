@@ -72,7 +72,9 @@ If an older all-users copy exists in `C:\Program Files\termshare`, remove it onc
 
 ### Settings
 
-Click the gear or run **Settings** in the command palette. The full-window settings page has six sections: **Appearance**, **AI & approvals**, **MCP & agents**, **App & sessions**, **Recordings** and **About & diagnostics**. Changes save at once. **Back to terminal** or **Esc** returns.
+Click the gear or run **Settings** in the command palette. The full-window settings page has seven sections: **Appearance**, **AI & approvals**, **MCP & agents**, **App & sessions**, **Recordings**, **Credits & version** and **About & diagnostics**. Changes save at once. **Back to terminal** or **Esc** returns.
+
+**Credits & version** shows the installed version and platform, the developer credit, links to the GitHub profile, source code and releases, and the main open-source projects termshare is built with.
 
 **About & diagnostics** shows the version, file locations, **Copy diagnostics** (a bug-report summary that never includes the token), keyboard shortcuts and **Updates**. termshare checks GitHub on start; when a newer version is out, a quiet banner offers **Install update**, with **Later** to hide it for that version. Updates download and install the per-user installer with a restart — no browser and no admin prompt. Open sessions close during the restart. The repository is public, so updates need no account or token.
 

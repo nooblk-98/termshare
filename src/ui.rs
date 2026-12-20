@@ -280,16 +280,18 @@ enum SettingsSection {
     Mcp,
     App,
     Recordings,
+    Credits,
     About,
 }
 
 impl SettingsSection {
-    const ALL: [SettingsSection; 6] = [
+    const ALL: [SettingsSection; 7] = [
         SettingsSection::Appearance,
         SettingsSection::AiAccess,
         SettingsSection::Mcp,
         SettingsSection::App,
         SettingsSection::Recordings,
+        SettingsSection::Credits,
         SettingsSection::About,
     ];
 
@@ -300,6 +302,7 @@ impl SettingsSection {
             SettingsSection::Mcp => "MCP & agents",
             SettingsSection::App => "App & sessions",
             SettingsSection::Recordings => "Recordings",
+            SettingsSection::Credits => "Credits & version",
             SettingsSection::About => "About & diagnostics",
         }
     }
@@ -311,6 +314,7 @@ impl SettingsSection {
             SettingsSection::Mcp => "Connection details for AI agents that use termshare over MCP.",
             SettingsSection::App => "Window behaviour, startup and session restore.",
             SettingsSection::Recordings => "Record session output and replay it later.",
+            SettingsSection::Credits => "App version, developer credits and project links.",
             SettingsSection::About => "Version, file locations, diagnostics and keyboard shortcuts.",
         }
     }
@@ -322,6 +326,7 @@ impl SettingsSection {
             SettingsSection::Mcp => Icon::Link,
             SettingsSection::App => Icon::Computer,
             SettingsSection::Recordings => Icon::VideoCamera,
+            SettingsSection::Credits => Icon::Bookmark,
             SettingsSection::About => Icon::InfoCircle,
         }
     }
@@ -4540,6 +4545,37 @@ impl App {
                                         });
                                     }
                                 }
+                                SettingsSection::Credits => {
+                                    settings_group(ui, "Version", "The release of termshare installed on this PC.", |ui| {
+                                        ui.label(RichText::new(format!("termshare {}", env!("CARGO_PKG_VERSION"))).strong().size(18.0));
+                                        ui.add_space(6.0);
+                                        info_row(ui, "Version", env!("CARGO_PKG_VERSION"));
+                                        info_row(ui, "Platform", &format!("{} {}", std::env::consts::OS, std::env::consts::ARCH));
+                                    });
+                                    settings_group(ui, "Developer credits", "The developer and the source behind termshare.", |ui| {
+                                        settings_row(ui, "Developer", "Design, code and maintenance.", |ui| {
+                                            ui.label(RichText::new("Lahiru S Liyanage").size(14.0).color(pal().on));
+                                        });
+                                        ui.separator();
+                                        settings_row(ui, "GitHub", "", |ui| {
+                                            credit_link(ui, "nooblk-98", "https://github.com/nooblk-98");
+                                        });
+                                        ui.separator();
+                                        settings_row(ui, "Source code", "", |ui| {
+                                            credit_link(ui, "github.com/nooblk-98/termshare", "https://github.com/nooblk-98/termshare");
+                                        });
+                                        ui.separator();
+                                        settings_row(ui, "Releases", "Release notes and downloads for every version.", |ui| {
+                                            credit_link(ui, "Latest release", "https://github.com/nooblk-98/termshare/releases/latest");
+                                        });
+                                    });
+                                    settings_group(ui, "Built with", "Open-source projects that power termshare.", |ui| {
+                                        info_row(ui, "Language", "Rust");
+                                        info_row(ui, "Interface", "egui / eframe");
+                                        info_row(ui, "Terminal", "portable-pty, vt100");
+                                        info_row(ui, "Local MCP server", "axum, tokio");
+                                    });
+                                }
                                 SettingsSection::About => {
                                     self.settings_updates(ui);
                                     let status = self.hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -5480,6 +5516,12 @@ fn info_row(ui: &mut egui::Ui, key: &str, value: &str) {
         });
         ui.add(egui::Label::new(mono(value).color(pal().on)).wrap());
     });
+}
+
+/// External link for the Credits & version tab. Opens in the default browser.
+fn credit_link(ui: &mut egui::Ui, text: &str, url: &str) {
+    let label = RichText::new(text).size(13.5).color(pal().primary);
+    ui.add(egui::Hyperlink::from_label_and_url(label, url).open_in_new_tab(true));
 }
 
 /// On/off switch. Returns the response; `.changed()` is true when clicked.
