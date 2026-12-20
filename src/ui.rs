@@ -1849,9 +1849,11 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
+        // The settings icon sits on the same centre line as the icons in the
+        // collapsed right rail below it.
         egui::Panel::top("topbar")
             .show_separator_line(false)
-            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 1)))
+            .frame(Frame::new().fill(pal().low).inner_margin(Margin { left: 12, right: 10, top: 1, bottom: 1 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if icons::icon_button(ui, Icon::PanelLeft, 17, "Toggle hosts sidebar", !self.hosts_effective_collapsed).clicked() {
@@ -1864,7 +1866,7 @@ impl App {
                         self.hub.update_settings(|s| s.panel_collapsed = v);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if icons::icon_button(ui, Icon::Gear, 17, "Settings", false).clicked() {
+                        if icons::icon_button(ui, Icon::Gear, 18, "Settings", false).clicked() {
                             self.show_settings = true;
                             self.settings_scroll_epoch = self.settings_scroll_epoch.wrapping_add(1);
                             self.recordings = list_recordings();
