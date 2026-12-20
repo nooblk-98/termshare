@@ -643,7 +643,7 @@ impl App {
             egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba),
             egui::TextureOptions::LINEAR,
         );
-        let (font_size, restore, panel_width, panel_collapsed, hosts_collapsed, window_pos, window_size, window_maximized) = {
+        let (font_size, restore, panel_width, panel_collapsed, hosts_collapsed, window_pos, window_size, window_maximized, last_ssh) = {
             let st = hub.settings.lock().unwrap_or_else(|e| e.into_inner());
             (
                 st.font_size,
@@ -654,6 +654,8 @@ impl App {
                 st.window_pos,
                 st.window_size,
                 st.window_maximized,
+                // Remember the last used ssh arguments in the quick-connect field.
+                st.recent_hosts.first().cloned().unwrap_or_default(),
             )
         };
         if restore {
@@ -704,7 +706,7 @@ impl App {
             hub,
             selected,
             ssh_input: String::new(),
-            empty_ssh_input: String::new(),
+            empty_ssh_input: last_ssh,
             error: String::new(),
             font: FontId::monospace(font_size),
             logo,
@@ -4299,36 +4301,69 @@ impl eframe::App for App {
                         );
 
                         if !recent.is_empty() {
-                            ui.add_space(18.0);
-                            let mut items: Vec<(String, f32)> = Vec::new();
-                            for h in recent.iter().take(5) {
-                                let txt = shorten(h, 24);
-                                let tw = ui.ctx().fonts_mut(|f| {
-                                    f.layout_no_wrap(txt.clone(), FontId::proportional(12.0), p.on).size().x
-                                });
-                                items.push((txt, tw));
-                            }
+                            ui.add_space(14.0);
+                            // Up to three one-click chips for the last used ssh arguments.
+                            let row_max = row_w;
+                            let chip_font = FontId::proportional(12.0);
                             let label_w = ui.ctx().fonts_mut(|f| {
                                 f.layout_no_wrap("Recent".into(), FontId::proportional(11.0), p.on_var).size().x
                             });
-                            let total =
-                                label_w + items.iter().map(|(_, w)| *w).sum::<f32>() + 16.0 * items.len() as f32;
+                            let mut chips: Vec<(usize, String, f32)> = Vec::new();
+                            let mut used = label_w;
+                            for (i, h) in recent.iter().enumerate().take(3) {
+                                let txt = shorten(h, 20);
+                                let tw = ui.ctx().fonts_mut(|f| {
+                                    f.layout_no_wrap(txt.clone(), chip_font.clone(), p.on).size().x
+                                });
+                                let w = 10.0 + 14.0 + 6.0 + tw + 10.0;
+                                let next = used + 8.0 + w;
+                                if !chips.is_empty() && next > row_max {
+                                    break;
+                                }
+                                used = next;
+                                chips.push((i, txt, w));
+                            }
                             ui.allocate_ui_with_layout(
-                                Vec2::new(total, 24.0),
+                                Vec2::new(used, 28.0),
                                 Layout::left_to_right(Align::Center),
                                 |ui| {
-                                    ui.spacing_mut().item_spacing.x = 16.0;
+                                    ui.spacing_mut().item_spacing.x = 8.0;
                                     ui.label(small("Recent", p.on_var));
-                                    for (i, (txt, _)) in items.iter().enumerate() {
-                                        let link = egui::Label::new(RichText::new(txt.clone()).size(12.0).color(p.on))
-                                            .sense(Sense::click());
-                                        if ui
-                                            .add(link)
-                                            .on_hover_text(format!("ssh {}", recent[i]))
+                                    for (i, txt, w) in &chips {
+                                        let (rect, resp) =
+                                            ui.allocate_exact_size(Vec2::new(*w, 28.0), Sense::click());
+                                        let hovered = resp.hovered();
+                                        let bg = if hovered { p.high } else { p.low };
+                                        ui.painter().rect_filled(rect, CornerRadius::same(R_CTRL), bg);
+                                        ui.painter().rect_stroke(
+                                            rect,
+                                            CornerRadius::same(R_CTRL),
+                                            Stroke::new(1.0, if hovered { p.outline } else { p.outline_var }),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        let ir = Rect::from_center_size(
+                                            Pos2::new(rect.left() + 17.0, rect.center().y),
+                                            Vec2::splat(14.0),
+                                        );
+                                        icons::paint_icon(
+                                            ui.painter(),
+                                            ir,
+                                            Icon::Terminal,
+                                            if hovered { p.on } else { p.on_var },
+                                        );
+                                        ui.painter().text(
+                                            Pos2::new(rect.left() + 30.0, rect.center().y),
+                                            Align2::LEFT_CENTER,
+                                            txt,
+                                            chip_font.clone(),
+                                            p.on,
+                                        );
+                                        if resp
+                                            .on_hover_text(format!("ssh {}", recent[*i]))
                                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                                             .clicked()
                                         {
-                                            open_recent = Some(recent[i].clone());
+                                            open_recent = Some(recent[*i].clone());
                                         }
                                     }
                                 },

@@ -50,7 +50,7 @@ termshare currently supports Windows 64-bit.
 
 ## Get started
 
-1. **Open a session.** Click **Open local shell**, or type `user@host` in the quick-connect box and click **Connect**. Enter SSH passwords yourself in the terminal.
+1. **Open a session.** Click **Open local shell**, or type `user@host` in the quick-connect box and click **Connect**. Enter SSH passwords yourself in the terminal. The start screen remembers your last SSH arguments in the box and shows your last three hosts as one-click buttons.
 2. **Connect your AI agent.** Click **Connect AI agent…**, pick your agent (Claude Code, Codex, OpenCode or other) and copy the setup snippet into its settings. Use **Test connection** to confirm it works.
 3. **Share a session.** Every tab has a six-character **join code**. Give it to your agent ("join session K7QX2M") and it can start working.
 
