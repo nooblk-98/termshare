@@ -18,7 +18,7 @@ termshare is a native Windows desktop app (Rust and egui) built around one idea:
 - **One shared terminal.** You and the agent use the same shell, the same screen and the same scrollback.
 - **You choose the access level.** Each session has its own AI mode (Private, Read-only, Type-only, Auto). Read-only and Type-only keep approvals in the loop; Auto gives the AI full access and runs any command without asking.
 - **Local only.** The built-in MCP server listens on `127.0.0.1` and requires a bearer token.
-- **Full terminal comfort.** Tabs, saved hosts, command palette, scrollback search, clickable links, four terminal themes, session recordings and a built-in updater.
+- **Full terminal comfort.** Tabs, saved hosts, scrollback search, clickable links, four terminal themes, session recordings and a built-in updater.
 
 ## Install
 
@@ -63,7 +63,6 @@ If an older all-users copy exists in `C:\Program Files\termshare`, remove it onc
 
 ### Terminal
 
-- **Command palette (`Ctrl+Shift+P`).** New local shell, connect, open saved host, switch session, share or stop sharing, pause or resume AI, connect an AI agent, settings, keyboard shortcuts, toggle sidebars, rename or copy join code. Typing `ssh user@host` or a host-like destination offers **Connect** directly.
 - **Scrollback search (`Ctrl+Shift+F`).** Match count, highlighted matches with the current match outlined, and next/previous navigation with Enter and Shift+Enter. Esc closes the search.
 - **Clipboard and links.** Select text with the mouse and copy it with `Ctrl+C` (with no selection, `Ctrl+C` goes to the shell) or `Ctrl+Shift+C`. Paste with `Ctrl+V` or the right-click menu. Pasting multi-line text asks for confirmation with a preview. `Ctrl+click` a URL to open it in your browser.
 - **Right-click menu.** Copy, Paste, Search… and Clear scrollback (keeps the visible screen).
@@ -72,7 +71,7 @@ If an older all-users copy exists in `C:\Program Files\termshare`, remove it onc
 
 ### Settings
 
-Click the gear or run **Settings** in the command palette. The full-window settings page has seven sections: **Appearance**, **AI & approvals**, **MCP & agents**, **App & sessions**, **Recordings**, **Credits & version** and **About & diagnostics**. Changes save at once. **Back to terminal** or **Esc** returns.
+Click the gear to open Settings. The full-window settings page has seven sections: **Appearance**, **AI & approvals**, **MCP & agents**, **App & sessions**, **Recordings**, **Credits & version** and **About & diagnostics**. Changes save at once. **Back to terminal** or **Esc** returns.
 
 **Credits & version** shows the installed version and platform, the developer credit, links to the GitHub profile, source code and releases, and the main open-source projects termshare is built with.
 
@@ -82,7 +81,6 @@ Click the gear or run **Settings** in the command palette. The full-window setti
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+Shift+P` | Open the command palette |
 | `Ctrl+Shift+F` | Search the terminal scrollback |
 | `Ctrl+Shift+T` | Open a new local shell |
 | `Ctrl+Shift+D` | Toggle split view |

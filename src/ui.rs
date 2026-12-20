@@ -339,77 +339,6 @@ enum HostDialog {
     Group { idx: usize, group: String },
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum PaletteAction {
-    NewLocalShell,
-    FocusConnectInput,
-    ConnectArgs(String),
-    OpenHost { idx: usize, args: String },
-    SwitchSession(u32),
-    ShareCurrent,
-    StopSharingCurrent,
-    TogglePause,
-    OpenConnectWizard,
-    OpenSettings,
-    OpenShortcuts,
-    ToggleHostsSidebar,
-    ToggleAgentPanel,
-    RenameCurrent,
-    SplitToggle,
-    CopyJoinCode,
-}
-
-#[derive(Clone, Debug)]
-struct PaletteItem {
-    action: PaletteAction,
-    title: String,
-    subtitle: String,
-    keywords: String,
-}
-
-fn palette_matches(item: &PaletteItem, query: &str) -> bool {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-    let hay = format!("{} {} {}", item.title, item.subtitle, item.keywords).to_ascii_lowercase();
-    q.split_whitespace().all(|tok| hay.contains(tok))
-}
-
-fn filter_palette(items: &[PaletteItem], query: &str) -> Vec<PaletteItem> {
-    let mut out: Vec<PaletteItem> = items.iter().filter(|it| palette_matches(it, query)).cloned().collect();
-    if let Some(target) = palette_connect_target(query) {
-        out.retain(|it| it.action != PaletteAction::ConnectArgs(target.clone()));
-        out.insert(
-            0,
-            PaletteItem {
-                action: PaletteAction::ConnectArgs(target.clone()),
-                title: format!("Connect {target}"),
-                subtitle: "Open a new SSH session".into(),
-                keywords: "ssh connect host".into(),
-            },
-        );
-    }
-    out
-}
-
-/// If the palette query looks like an `ssh` destination, return its arguments.
-fn palette_connect_target(query: &str) -> Option<String> {
-    let mut q = query.trim();
-    if q.is_empty() {
-        return None;
-    }
-    if let Some(rest) = q.strip_prefix("ssh ") {
-        q = rest.trim();
-    }
-    if q.is_empty() || q.starts_with('/') {
-        return None;
-    }
-    let first = q.split_whitespace().next()?;
-    let looks_host = first.contains('@') || first.contains('.') || first.contains(':');
-    looks_host.then(|| q.to_string())
-}
-
 // ---------- terminal search / links / paste helpers (PR 3) ----------
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -593,10 +522,6 @@ pub struct App {
     hosts_collapsed: bool,
     host_search: String,
     host_dialog: Option<HostDialog>,
-    show_palette: bool,
-    palette_query: String,
-    palette_sel: usize,
-    palette_focus: bool,
     focus_ssh_input: bool,
     // ---- terminal quality (PR 3) ----
     search_open: bool,
@@ -747,10 +672,6 @@ impl App {
             hosts_collapsed,
             host_search: String::new(),
             host_dialog: None,
-            show_palette: false,
-            palette_query: String::new(),
-            palette_sel: 0,
-            palette_focus: false,
             focus_ssh_input: false,
             search_open: false,
             search_query: String::new(),
@@ -1713,113 +1634,6 @@ fn host_is_open(host: &SavedHost, sessions: &[Arc<Session>]) -> bool {
     })
 }
 
-fn build_palette_items(
-    sessions: &[Arc<Session>],
-    hosts: &[SavedHost],
-    paused: bool,
-    current: Option<u32>,
-) -> Vec<PaletteItem> {
-    let mut items = vec![
-        PaletteItem {
-            action: PaletteAction::NewLocalShell,
-            title: "New local shell".into(),
-            subtitle: "Open a local terminal session".into(),
-            keywords: "new local shell terminal bash".into(),
-        },
-        PaletteItem {
-            action: PaletteAction::FocusConnectInput,
-            title: "Quick connect…".into(),
-            subtitle: "Focus the ssh user@host box in the hosts sidebar".into(),
-            keywords: "ssh connect quick".into(),
-        },
-        PaletteItem {
-            action: PaletteAction::TogglePause,
-            title: if paused { "Resume AI access".into() } else { "Pause AI".into() },
-            subtitle: "Global hard stop for every agent".into(),
-            keywords: "pause resume ai stop".into(),
-        },
-    ];
-    for (idx, h) in hosts.iter().enumerate() {
-        items.push(PaletteItem {
-            action: PaletteAction::OpenHost { idx, args: h.args.clone() },
-            title: format!("Open host {}", h.name),
-            subtitle: format!("ssh {}", h.args),
-            keywords: format!("host saved ssh {} {}", h.args, h.group),
-        });
-    }
-    for s in sessions {
-        items.push(PaletteItem {
-            action: PaletteAction::SwitchSession(s.id),
-            title: format!("Switch to session #{} {}", s.id, s.name()),
-            subtitle: format!("AI mode {}", s.mode().label()),
-            keywords: format!("switch session tab {} {}", s.id, s.name()),
-        });
-    }
-    if current.is_some() {
-        items.push(PaletteItem {
-            action: PaletteAction::ShareCurrent,
-            title: "Share current session (Auto)".into(),
-            subtitle: "Full access: agents can run any command without asking".into(),
-            keywords: "share ai auto".into(),
-        });
-        items.push(PaletteItem {
-            action: PaletteAction::StopSharingCurrent,
-            title: "Stop sharing current session (Private)".into(),
-            subtitle: "Agents cannot see or control it".into(),
-            keywords: "stop sharing private unshare".into(),
-        });
-        items.push(PaletteItem {
-            action: PaletteAction::CopyJoinCode,
-            title: "Copy join code message".into(),
-            subtitle: "Let an already-connected AI attach to this session".into(),
-            keywords: "join code copy share".into(),
-        });
-        items.push(PaletteItem {
-            action: PaletteAction::RenameCurrent,
-            title: "Rename current session…".into(),
-            subtitle: "Change the tab name".into(),
-            keywords: "rename session title".into(),
-        });
-        items.push(PaletteItem {
-            action: PaletteAction::SplitToggle,
-            title: "Toggle split view".into(),
-            subtitle: "Show two sessions side by side or stacked".into(),
-            keywords: "split unsplit pane two".into(),
-        });
-    }
-    items.push(PaletteItem {
-        action: PaletteAction::OpenConnectWizard,
-        title: "Connect an AI agent…".into(),
-        subtitle: "Opens Settings → MCP & agents: Claude Code, Codex, OpenCode, Other".into(),
-        keywords: "connect agent wizard setup mcp".into(),
-    });
-    items.push(PaletteItem {
-        action: PaletteAction::OpenSettings,
-        title: "Open settings".into(),
-        subtitle: "Font, approvals, recordings, MCP connection".into(),
-        keywords: "settings preferences options".into(),
-    });
-    items.push(PaletteItem {
-        action: PaletteAction::OpenShortcuts,
-        title: "Keyboard shortcuts".into(),
-        subtitle: "See the keys termshare handles (Ctrl+Shift+T, Ctrl+Shift+D, Ctrl+Tab, Ctrl+Shift+F, Ctrl+Shift+P)".into(),
-        keywords: "keyboard shortcuts keys hotkeys help".into(),
-    });
-    items.push(PaletteItem {
-        action: PaletteAction::ToggleHostsSidebar,
-        title: "Toggle hosts sidebar".into(),
-        subtitle: "Show or hide the saved-hosts sidebar".into(),
-        keywords: "toggle sidebar hosts left".into(),
-    });
-    items.push(PaletteItem {
-        action: PaletteAction::ToggleAgentPanel,
-        title: "Toggle Agents / Approvals / Activity panel".into(),
-        subtitle: "Show or hide the right panel".into(),
-        keywords: "toggle sidebar panel right agents approvals activity".into(),
-    });
-    items
-}
-
 #[derive(Clone, Copy)]
 struct RightPanelData<'a> {
     pending_all: &'a [(u32, Option<u32>, String, String, Class)],
@@ -1831,13 +1645,6 @@ struct RightPanelData<'a> {
 }
 
 impl App {
-    fn open_palette(&mut self) {
-        self.show_palette = true;
-        self.palette_query.clear();
-        self.palette_sel = 0;
-        self.palette_focus = true;
-    }
-
     fn toggle_pause(&mut self) {
         let hub = self.hub.clone();
         let paused = hub.paused.load(Ordering::SeqCst);
@@ -1908,69 +1715,6 @@ impl App {
         self.notice = Some((format!("Copied join message for session {} ({})", cur.id, cur.code), Instant::now()));
     }
 
-    fn apply_palette_action(&mut self, ctx: &egui::Context, action: PaletteAction) {
-        let hub = self.hub.clone();
-        match action {
-            PaletteAction::NewLocalShell => self.spawn_local(),
-            PaletteAction::FocusConnectInput => {
-                if self.hosts_effective_collapsed {
-                    self.set_hosts_sidebar(true);
-                }
-                self.focus_ssh_input = true;
-            }
-            PaletteAction::ConnectArgs(args) => self.connect_ssh(&args),
-            PaletteAction::OpenHost { args, .. } => self.connect_ssh(&args),
-            PaletteAction::SwitchSession(id) => {
-                if hub.get(id).is_some() {
-                    self.select(id);
-                }
-            }
-            PaletteAction::ShareCurrent => {
-                if let Some(s) = self.current() {
-                    set_session_mode(&hub, &s, SessionMode::Auto);
-                }
-            }
-            PaletteAction::StopSharingCurrent => {
-                if let Some(s) = self.current() {
-                    set_session_mode(&hub, &s, SessionMode::Private);
-                }
-            }
-            PaletteAction::TogglePause => self.toggle_pause(),
-            PaletteAction::OpenConnectWizard => self.open_settings_mcp(),
-            PaletteAction::OpenSettings => {
-                self.show_settings = true;
-                self.settings_scroll_epoch = self.settings_scroll_epoch.wrapping_add(1);
-                self.recordings = list_recordings();
-            }
-            PaletteAction::OpenShortcuts => {
-                self.show_settings = true;
-                self.settings_section = SettingsSection::About;
-                self.settings_scroll_epoch = self.settings_scroll_epoch.wrapping_add(1);
-                self.recordings = list_recordings();
-            }
-            PaletteAction::ToggleHostsSidebar => {
-                let open = self.hosts_effective_collapsed;
-                self.set_hosts_sidebar(open);
-            }
-            PaletteAction::ToggleAgentPanel => {
-                self.panel_collapsed = !self.panel_collapsed;
-                let v = self.panel_collapsed;
-                hub.update_settings(|s| s.panel_collapsed = v);
-            }
-            PaletteAction::RenameCurrent => {
-                if let Some(s) = self.current() {
-                    self.renaming = Some((s.id, s.name()));
-                }
-            }
-            PaletteAction::SplitToggle => self.toggle_split(),
-            PaletteAction::CopyJoinCode => {
-                if let Some(cur) = self.current() {
-                    self.copy_join_code(ctx, &cur);
-                }
-            }
-        }
-    }
-
     fn set_hosts_sidebar(&mut self, open: bool) {
         let hub = self.hub.clone();
         if open {
@@ -2008,13 +1752,6 @@ impl App {
                             self.settings_scroll_epoch = self.settings_scroll_epoch.wrapping_add(1);
                             self.recordings = list_recordings();
                         }
-                        if icons::icon_link_button(ui, Icon::Search, "Commands")
-                            .on_hover_text("Command palette (Ctrl+Shift+P)")
-                            .clicked()
-                        {
-                            self.open_palette();
-                        }
-                        ui.label(small("Ctrl+Shift+P", pal().outline));
                     });
                 });
             });
@@ -2039,10 +1776,6 @@ impl App {
                             .clicked()
                         {
                             expand = true;
-                        }
-                        ui.add_space(4.0);
-                        if icons::icon_button(ui, Icon::Search, 18, "Command palette (Ctrl+Shift+P)", false).clicked() {
-                            self.open_palette();
                         }
                     });
                 });
@@ -3262,96 +2995,6 @@ impl App {
         }
     }
 
-    fn palette_window(&mut self, ctx: &egui::Context, sessions: &[Arc<Session>], paused: bool) {
-        if !self.show_palette {
-            return;
-        }
-        let hosts = self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).hosts.clone();
-        let items = build_palette_items(sessions, &hosts, paused, self.selected);
-        let filtered = filter_palette(&items, &self.palette_query);
-        if self.palette_sel >= filtered.len() {
-            self.palette_sel = filtered.len().saturating_sub(1);
-        }
-        let mut clicked_action: Option<PaletteAction> = None;
-        let screen_w = ctx.input(|i| i.viewport().inner_rect.map(|r| r.width()).unwrap_or(900.0));
-        let w = (screen_w - 80.0).clamp(280.0, 520.0);
-        egui::Window::new("Command palette")
-            .title_bar(false)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_TOP, [0.0, 52.0])
-            .fixed_size(Vec2::new(w, 0.0))
-            .frame(window_frame())
-            .show(ctx, |ui| {
-                ui.set_width(w - 32.0);
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    icons::paint_icon(ui.painter(), r, Icon::Search, pal().on_var);
-                    let aw = ui.available_width();
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.palette_query)
-                            .frame(Frame::NONE)
-                            .align(egui::Align2::LEFT_CENTER)
-                            .hint_text("Type a command, or an ssh destination like user@host")
-                            .desired_width(aw)
-                            .font(FontId::proportional(14.0)),
-                    );
-                    if self.palette_focus {
-                        resp.request_focus();
-                        self.palette_focus = false;
-                    }
-                    if resp.changed() {
-                        self.palette_sel = 0;
-                    }
-                });
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("palette_scroll")
-                    .max_height(280.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        if filtered.is_empty() {
-                            ui.label(small("No matching commands. Try ssh user@host or a saved host name.", pal().on_var));
-                        }
-                        for (i, item) in filtered.iter().enumerate() {
-                            let selected = i == self.palette_sel;
-                            let (rect, resp) =
-                                ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::click());
-                            if selected {
-                                ui.painter().rect_filled(rect, CornerRadius::same(R_CTRL), pal().high);
-                            }
-                            ui.painter().text(
-                                Pos2::new(rect.left() + 10.0, rect.top() + 6.0),
-                                Align2::LEFT_TOP,
-                                &item.title,
-                                FontId::proportional(14.0),
-                                pal().on,
-                            );
-                            ui.painter().text(
-                                Pos2::new(rect.left() + 10.0, rect.bottom() - 7.0),
-                                Align2::LEFT_BOTTOM,
-                                &item.subtitle,
-                                FontId::proportional(11.0),
-                                pal().on_var,
-                            );
-                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                clicked_action = Some(item.action.clone());
-                            }
-                        }
-                    });
-                ui.separator();
-                ui.label(small(
-                    "Up/Down to choose · Enter to run · Esc to close · Ctrl+Shift+P toggles",
-                    pal().outline,
-                ));
-            });
-        if let Some(a) = clicked_action {
-            self.show_palette = false;
-            self.palette_focus = false;
-            self.apply_palette_action(ctx, a);
-        }
-    }
-
     fn search_bar(&mut self, ui: &mut egui::Ui, s: &Arc<Session>, ctx: &egui::Context) {
         let raw_total = s.raw.lock().unwrap_or_else(|e| e.into_inner()).total();
         let (rows, cols) = {
@@ -3792,52 +3435,6 @@ impl eframe::App for App {
         }
         let paused = self.hub.paused.load(Ordering::SeqCst);
 
-        // --- command palette shortcut + modal keyboard handling (before terminal input) ---
-        let palette_shortcut = ctx.input_mut(|i| i.consume_key(palette_shortcut_mods(), Key::P));
-        let palette_was_open = self.show_palette;
-        if palette_shortcut {
-            if self.show_palette {
-                self.show_palette = false;
-                self.palette_focus = false;
-            } else {
-                self.open_palette();
-            }
-            // Never let the shortcut leak as typed text into the terminal or the query box.
-            ctx.input_mut(|i| {
-                i.events
-                    .retain(|e| !matches!(e, egui::Event::Text(t) if t.eq_ignore_ascii_case("p")))
-            });
-        }
-        let palette_modal = palette_shortcut || palette_was_open;
-        let mut palette_key_action: Option<PaletteAction> = None;
-        if self.show_palette {
-            let hosts = self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).hosts.clone();
-            let items = build_palette_items(&sessions, &hosts, paused, self.selected);
-            let filtered = filter_palette(&items, &self.palette_query);
-            if self.palette_sel >= filtered.len() {
-                self.palette_sel = filtered.len().saturating_sub(1);
-            }
-            if !filtered.is_empty() {
-                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)) {
-                    self.palette_sel = (self.palette_sel + 1) % filtered.len();
-                }
-                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)) {
-                    self.palette_sel = (self.palette_sel + filtered.len() - 1) % filtered.len();
-                }
-                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
-                    palette_key_action = Some(filtered[self.palette_sel].action.clone());
-                }
-            }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-                self.show_palette = false;
-                self.palette_focus = false;
-            }
-        }
-        if let Some(a) = palette_key_action {
-            self.show_palette = false;
-            self.palette_focus = false;
-            self.apply_palette_action(&ctx, a);
-        }
         // --- Ctrl+Shift+F scrollback search shortcut (plain Ctrl keys are untouched) ---
         let search_shortcut = ctx.input_mut(|i| i.consume_key(search_shortcut_mods(), Key::F));
         let search_was_open = self.search_open;
@@ -3864,7 +3461,7 @@ impl eframe::App for App {
             self.search_open = false;
         }
         // --- Ctrl+Shift+T (new local shell), Ctrl+Shift+D (split), Ctrl+Tab / Ctrl+Shift+Tab (sessions) ---
-        if !self.show_palette && !self.show_settings && self.paste_confirm.is_none() {
+        if !self.show_settings && self.paste_confirm.is_none() {
             let prev_session = ctx.input_mut(|i| i.consume_key(palette_shortcut_mods(), Key::Tab));
             let next_session = ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::Tab));
             let new_shell = ctx.input_mut(|i| i.consume_key(palette_shortcut_mods(), Key::T));
@@ -3900,9 +3497,7 @@ impl eframe::App for App {
                 self.select(id);
             }
         }
-        let allow_approval_keys = !palette_modal
-            && !self.show_palette
-            && !self.show_settings
+        let allow_approval_keys = !self.show_settings
             && !search_modal
             && self.paste_confirm.is_none();
 
@@ -4245,10 +3840,10 @@ impl eframe::App for App {
                             f.layout_no_wrap("Press".into(), tip_font.clone(), p.outline).size().x
                         });
                         let kw = ui.ctx().fonts_mut(|f| {
-                            f.layout_no_wrap("Ctrl Shift P".into(), kbd_font.clone(), p.on_var).size().x
+                            f.layout_no_wrap("Ctrl Shift F".into(), kbd_font.clone(), p.on_var).size().x
                         });
                         let w3 = ui.ctx().fonts_mut(|f| {
-                            f.layout_no_wrap("for the command palette".into(), tip_font.clone(), p.outline).size().x
+                            f.layout_no_wrap("to search the terminal".into(), tip_font.clone(), p.outline).size().x
                         });
                         let kbox_w = kw + 10.0;
                         let tg = 6.0;
@@ -4272,11 +3867,11 @@ impl eframe::App for App {
                             Stroke::new(1.0, p.outline_var),
                             egui::StrokeKind::Inside,
                         );
-                        painter.text(krect.center(), Align2::CENTER_CENTER, "Ctrl Shift P", kbd_font, p.on_var);
+                        painter.text(krect.center(), Align2::CENTER_CENTER, "Ctrl Shift F", kbd_font, p.on_var);
                         painter.text(
                             Pos2::new(krect.right() + tg, cy),
                             Align2::LEFT_CENTER,
-                            "for the command palette",
+                            "to search the terminal",
                             tip_font,
                             p.outline,
                         );
@@ -4295,9 +3890,7 @@ impl eframe::App for App {
                     return;
                 };
                 let other = self.other.and_then(|o| self.hub.get(o));
-                let block_input = palette_modal
-                    || self.show_palette
-                    || self.show_settings
+                let block_input = self.show_settings
                     || search_modal
                     || self.paste_confirm.is_some();
                 let theme = *theme_preset(&self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).theme);
@@ -4349,14 +3942,12 @@ impl eframe::App for App {
                 }
             });
 
-        // --- windows: replay, host dialogs, palette ---
+        // --- windows: replay, host dialogs ---
         self.replay_window(&ctx);
         self.host_dialogs(&ctx);
-        self.palette_window(&ctx, &sessions, paused);
         self.paste_confirm_window(&ctx);
 
-        let need_tick = self.show_palette
-            || !self.hub.clients.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        let need_tick = !self.hub.clients.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
             || self
                 .hub
                 .sessions()
@@ -4619,7 +4210,6 @@ impl App {
                                     });
                                     settings_group(ui, "Keyboard shortcuts", "These shortcuts are handled by termshare. Other Ctrl+letter keys go to the terminal.", |ui| {
                                         for (keys, what) in [
-                                            ("Ctrl+Shift+P", "Open the command palette"),
                                             ("Ctrl+Shift+F", "Search the terminal scrollback"),
                                             ("Ctrl+Shift+T", "Open a new local shell"),
                                             ("Ctrl+Shift+D", "Toggle split view"),
@@ -5754,40 +5344,6 @@ mod tests {
         let t = agent_instructions("http://127.0.0.1:47821/mcp/session/7", "T", Some(7));
         assert!(t.contains("bound to terminal session 7"));
         assert!(t.contains("\"session\":7"));
-    }
-
-    #[test]
-    fn palette_shortcut_is_ctrl_shift_p_not_a_plain_ctrl_letter() {
-        let m = palette_shortcut_mods();
-        assert!(m.ctrl && m.shift && !m.alt && !m.command && !m.mac_cmd);
-    }
-
-    #[test]
-    fn palette_filters_commands_hosts_sessions_and_ssh_targets() {
-        let hosts = vec![
-            SavedHost { name: "web".into(), args: "u@web".into(), group: "prod".into(), last_used: None, order: None },
-            SavedHost { name: "nas".into(), args: "u@nas.lan".into(), group: "home".into(), last_used: None, order: None },
-        ];
-        let items = build_palette_items(&[], &hosts, false, None);
-        let hit = filter_palette(&items, "pause");
-        assert!(hit.iter().any(|i| i.action == PaletteAction::TogglePause));
-        assert!(!hit.iter().any(|i| matches!(i.action, PaletteAction::OpenHost { .. })));
-        let host = filter_palette(&items, "prod web");
-        assert_eq!(host.len(), 1);
-        assert_eq!(host[0].action, PaletteAction::OpenHost { idx: 0, args: "u@web".into() });
-        let resume = filter_palette(&build_palette_items(&[], &hosts, true, None), "resume");
-        assert!(resume.iter().any(|i| i.action == PaletteAction::TogglePause && i.title == "Resume AI access"));
-
-        assert_eq!(palette_connect_target("ssh alice@box -p 2222").as_deref(), Some("alice@box -p 2222"));
-        assert_eq!(palette_connect_target("alice@box").as_deref(), Some("alice@box"));
-        assert_eq!(palette_connect_target("box.example.com").as_deref(), Some("box.example.com"));
-        assert!(palette_connect_target("pause").is_none());
-        assert!(palette_connect_target("/local/path").is_none());
-        let ssh = filter_palette(&items, "ssh bob@example.com");
-        assert_eq!(ssh[0].action, PaletteAction::ConnectArgs("bob@example.com".into()));
-        assert_eq!(ssh[0].title, "Connect bob@example.com");
-        let shortcuts = filter_palette(&items, "shortcuts");
-        assert!(shortcuts.iter().any(|i| i.action == PaletteAction::OpenShortcuts));
     }
 
     #[test]
