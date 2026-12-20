@@ -104,7 +104,7 @@ pub struct RunningCmd {
 ///   Private   => shared=false, read_only=false, manual_enter=false
 ///   Read-only => shared=true,  read_only=true,  manual_enter=false
 ///   Type-only => shared=true,  read_only=false, manual_enter=true
-///   Auto      => shared=true,  read_only=false, manual_enter=false
+///   Auto      => shared=true,  read_only=false, manual_enter=false (full access: no approval prompts)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionMode {
     Private,

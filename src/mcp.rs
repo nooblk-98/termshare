@@ -1,7 +1,7 @@
 //! Minimal MCP server (streamable HTTP, JSON responses) on 127.0.0.1.
 //! Protected by a bearer token and an Origin check.
 
-use crate::hub::{ClientAccess, Hub, Source, clean};
+use crate::hub::{ClientAccess, Hub, SessionMode, Source, clean};
 use crate::safety::{self, Class};
 use axum::{
     Router,
@@ -282,6 +282,16 @@ fn text(t: impl Into<String>, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": t.into() }], "isError": is_error })
 }
 
+/// Auto mode gives the AI full access: commands and input run without asking,
+/// even dangerous ones. Type-only skips approval only for non-dangerous input.
+fn skips_approval(mode: SessionMode, class: &Class) -> bool {
+    match mode {
+        SessionMode::Auto => true,
+        SessionMode::TypeOnly => !matches!(class, Class::Dangerous(_)),
+        _ => false,
+    }
+}
+
 async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &str) -> Value {
     let name = params["name"].as_str().unwrap_or("");
     let args = &params["arguments"];
@@ -367,8 +377,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                         return text("This session is read-only for AI: only read-only commands (ls, cat, df, ...) are allowed.", true);
                     }
                     let what = cmd.clone();
-                    let skip = s.manual_enter.load(Ordering::SeqCst) && !matches!(class, Class::Dangerous(_));
-                    if !skip && !hub.approve(Some(s.id), agent, what, class).await {
+                    if !skips_approval(s.mode(), &class) && !hub.approve(Some(s.id), agent, what, class).await {
                         return denied();
                     }
                     let r = hub.run_command(&s, agent, &cmd, Duration::from_secs(secs)).await;
@@ -391,8 +400,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                         _ => Class::Normal,
                     };
                     let what = t.escape_debug().to_string();
-                    let skip = s.manual_enter.load(Ordering::SeqCst) && !matches!(class, Class::Dangerous(_));
-                    if !skip && !hub.approve(Some(s.id), agent, what, class).await {
+                    if !skips_approval(s.mode(), &class) && !hub.approve(Some(s.id), agent, what, class).await {
                         return denied();
                     }
                     hub.send_input(&s, agent, &t).await;
@@ -431,6 +439,20 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_mode_runs_commands_and_input_without_asking() {
+        let read = Class::ReadOnly;
+        let normal = Class::Normal;
+        let danger = Class::Dangerous("test".into());
+        assert!(skips_approval(SessionMode::Auto, &read));
+        assert!(skips_approval(SessionMode::Auto, &normal));
+        assert!(skips_approval(SessionMode::Auto, &danger));
+        assert!(skips_approval(SessionMode::TypeOnly, &normal));
+        assert!(!skips_approval(SessionMode::TypeOnly, &danger));
+        assert!(!skips_approval(SessionMode::ReadOnly, &read));
+        assert!(!skips_approval(SessionMode::Private, &normal));
+    }
 
     #[test]
     fn token_generation_and_file_roundtrip() {

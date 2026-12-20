@@ -1015,7 +1015,7 @@ fn mode_description(mode: SessionMode) -> &'static str {
         SessionMode::Private => "The AI can't see this session.",
         SessionMode::ReadOnly => "The AI reads the screen and runs read-only commands. It can't type.",
         SessionMode::TypeOnly => "The AI types at the prompt. You press Enter to run it.",
-        SessionMode::Auto => "The AI runs commands itself. Dangerous ones always ask you first.",
+        SessionMode::Auto => "Full access: the AI runs any command and types input without asking. Closing the session still asks.",
     }
 }
 
@@ -1415,7 +1415,7 @@ Tools (all via method \"tools/call\"):
   wait_for(session, pattern, timeout_secs)
   close_session(session)
 
-Rules: it is the same shell I am typing in, so read_screen first and do not interrupt what I am doing. Ask before anything destructive. I may have to approve each action in the app, so wait for it. Never print or store the token."
+Rules: it is the same shell I am typing in, so read_screen first and do not interrupt what I am doing. Ask before anything destructive. I may have to approve each action in the app, so wait for it; in Auto mode your commands run directly. Never print or store the token."
         .replace("@URL@", url)
         .replace("@TOKEN@", token)
         .replace("@SCOPE@", &scope)
@@ -1770,7 +1770,7 @@ fn build_palette_items(
         items.push(PaletteItem {
             action: PaletteAction::ShareCurrent,
             title: "Share current session (Auto)".into(),
-            subtitle: "Agents can run commands; approvals still apply".into(),
+            subtitle: "Full access: agents can run any command without asking".into(),
             keywords: "share ai auto".into(),
         });
         items.push(PaletteItem {
@@ -2764,7 +2764,7 @@ impl App {
                 let mut req = hub.require_approval.load(Ordering::SeqCst);
                 if ui
                     .checkbox(&mut req, "Require approval")
-                    .on_hover_text("Ask before every AI action; dangerous commands always ask")
+                    .on_hover_text("Ask before AI actions outside Auto sessions. Closing a session always asks.")
                     .changed()
                 {
                     hub.set_require_approval(req);
@@ -4517,7 +4517,7 @@ impl App {
                                         });
                                     });
                                     settings_group(ui, "Sessions", "Each open session keeps its own AI mode in its toolbar and in the Agents panel.", |ui| {
-                                        ui.label(small("Private: agents cannot see the session. Read-only: agents may look and run read-only commands. Type-only: agents type commands and you press Enter. Auto: agents may run commands, with approvals as set above.", pal().on_var));
+                                        ui.label(small("Private: agents cannot see the session. Read-only: agents may look and run read-only commands. Type-only: agents type commands and you press Enter. Auto: full access; agents run any command and type input without asking. Closing a session always asks.", pal().on_var));
                                     });
                                 }
                                 SettingsSection::Recordings => {
@@ -4893,12 +4893,12 @@ impl App {
         settings_group(
             ui,
             "Approvals",
-            "You stay in control. Dangerous commands always ask, even when approvals are off.",
+            "You stay in control outside Auto sessions. Dangerous commands always ask there, even when approvals are off.",
             |ui| {
                 settings_row(
                     ui,
                     "Require my approval",
-                    "Every AI command, input and connection waits for Allow or Deny.",
+                    "Every AI command, input and connection waits for Allow or Deny. Auto sessions run without asking.",
                     |ui| {
                         if switch(ui, &mut req).changed() {
                             self.hub.set_require_approval(req);
@@ -4916,7 +4916,7 @@ impl App {
                 );
                 ui.add_space(2.0);
                 ui.label(small(
-                    "Dangerous commands (rm -rf, dd, shutdown…) always ask. Closing a session also always asks.",
+                    "Dangerous commands (rm -rf, dd, shutdown…) always ask outside Auto mode. Closing a session always asks.",
                     pal().on_var,
                 ));
                 if self.hub.no_approval_flag.load(Ordering::SeqCst) {
@@ -4937,7 +4937,7 @@ impl App {
                     (SessionMode::Private, "Agents cannot see the session."),
                     (SessionMode::ReadOnly, "Agents can look and run read-only commands."),
                     (SessionMode::TypeOnly, "Agents type commands; you press Enter."),
-                    (SessionMode::Auto, "Agents may run commands; approvals still apply."),
+                    (SessionMode::Auto, "Full access: agents run any command and type input without asking."),
                 ] {
                     ui.horizontal(|ui| {
                         Frame::new()

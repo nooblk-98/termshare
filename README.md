@@ -16,7 +16,7 @@
 termshare is a native Windows desktop app (Rust and egui) built around one idea: you should see everything an AI agent does in your terminal, live, and stay in control of it. Open an SSH session or a local shell. Share it with Claude Code, Codex, OpenCode or any other MCP client. Both you and the agent type in the same live shell, like a shared tmux session, and every agent action is visible on screen and in the Activity log.
 
 - **One shared terminal.** You and the agent use the same shell, the same screen and the same scrollback.
-- **You approve the work.** Each session has its own AI mode (Private, Read-only, Type-only, Auto). Dangerous commands always ask, even when approvals are off.
+- **You choose the access level.** Each session has its own AI mode (Private, Read-only, Type-only, Auto). Read-only and Type-only keep approvals in the loop; Auto gives the AI full access and runs any command without asking.
 - **Local only.** The built-in MCP server listens on `127.0.0.1` and requires a bearer token.
 - **Full terminal comfort.** Tabs, saved hosts, command palette, scrollback search, clickable links, four terminal themes, session recordings and a built-in updater.
 
@@ -50,15 +50,15 @@ If an older all-users copy exists in `C:\Program Files\termshare`, remove it onc
   - **Private** — agents cannot see the session.
   - **Read-only** — agents can look and run clearly read-only commands (`ls`, `df`, `cat`, ...).
   - **Type-only** — agents type commands; you press Enter.
-  - **Auto** — agents may run commands; approvals still apply.
+  - **Auto** — full access: agents run any command (including dangerous ones) and type input without asking. Closing a session always asks.
 - **Saved sessions.** Optionally restore open sessions on start, auto-reconnect dropped ssh sessions (up to 3 tries), keep termshare in the tray when you close the window, and show a Windows notification when an approval waits while the window is not focused.
 
 ### Work with AI agents
 
 - **Connect an AI agent (in Settings).** The setup lives in **Settings → MCP & agents**, not in a popup. Choose the scope (**All shared sessions** or **Only session N** for an endpoint bound to one session), then pick a tab for Claude Code, Codex, OpenCode or Other (generic JSON plus **Copy instructions for any AI**). The token is masked on screen and copied from the button. **Test connection** confirms that an agent reached the server, and **Regenerate token** rotates the token.
 - **Connected agents.** See each live MCP client, its first and last activity, call count and the sessions it touched. **Pause** refuses that agent's tool calls; **Resume** lifts the pause; **Disconnect** revokes its `Mcp-Session-Id` until it re-initializes.
-- **Approvals.** Pending commands appear inline in the terminal where they would run, and at the top of **Overview** and **Approvals**. Each card shows the agent, session, command and a risk label (Read-only, Normal or Dangerous with the reason). Click a card header to give it keyboard focus, then press **Enter** to allow once or **Esc** to deny. Approvals wait for Allow or Deny when **Require my approval** is on; you can optionally skip approval for clearly read-only commands.
-- **Hard stops.** **Dangerous commands** (`rm -rf`, `dd`, `shutdown`, `curl | sh`, `sudo -i`, force pushes and similar) always ask for approval. Closing a session also always asks. Global **Pause AI** and **Regenerate token** stop every agent.
+- **Approvals.** Pending commands appear inline in the terminal where they would run, and at the top of **Overview** and **Approvals**. Each card shows the agent, session, command and a risk label (Read-only, Normal or Dangerous with the reason). Click a card header to give it keyboard focus, then press **Enter** to allow once or **Esc** to deny. Approvals wait for Allow or Deny when **Require my approval** is on; you can optionally skip approval for clearly read-only commands. Sessions in **Auto** mode skip approvals: commands and input run directly.
+- **Hard stops.** Outside Auto mode, **dangerous commands** (`rm -rf`, `dd`, `shutdown`, `curl | sh`, `sudo -i`, force pushes and similar) always ask for approval, even when approvals are off. Closing a session always asks, in every mode. Global **Pause AI** and **Regenerate token** stop every agent, including Auto sessions.
 - **Shared session markers.** Shared sessions show an "AI is typing…" hint, and every action appears in the **Activity** tab (filterable by agent, session and status, exportable as JSONL or a Markdown runbook).
 
 ### Terminal
@@ -121,7 +121,7 @@ termshare hosts a local HTTP MCP server for AI agents.
 ## Safety and privacy
 
 - **Local only.** The MCP server binds to `127.0.0.1`. It requires a bearer token (compared in constant time) and accepts only exact loopback hosts and browser origins.
-- **Human in the loop.** By default every AI command, input and connection waits for Allow or Deny. Dangerous commands and closing a session always ask, even when approvals are turned off.
+- **Human in the loop.** By default every AI command, input and connection waits for Allow or Deny, and dangerous commands and closing a session always ask. **Auto** mode is the exception: the AI runs commands and input directly. Closing a session still asks, and **Pause AI** stops every agent.
 - **Passwords stay yours.** termshare never gives credentials to the AI. You type SSH passwords in the terminal.
 - **Visible actions.** Agent actions and your control changes are logged in **Activity**; your own terminal keystrokes are never logged or recorded.
 - **Revoke access.** Use **Pause**, **Disconnect**, **Regenerate token** or **Pause AI** at any time. The token masks itself in the UI and is never included in diagnostics.
