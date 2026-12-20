@@ -1978,7 +1978,7 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("topbar")
             .show_separator_line(false)
-            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 6)))
+            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 1)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if icons::icon_button(ui, Icon::PanelLeft, 17, "Toggle hosts sidebar", !self.hosts_effective_collapsed).clicked() {
@@ -2015,7 +2015,7 @@ impl App {
             egui::Panel::left("hosts_rail")
                 .exact_size(44.0)
                 .show_separator_line(false)
-                .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(6, 8)))
+                .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(6, 4)))
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         if icons::icon_button(ui, Icon::PanelLeft, 18, "Show hosts sidebar", false).clicked() {
@@ -2062,7 +2062,7 @@ impl App {
             .resizable(false)
             .exact_size(220.0)
             .show_separator_line(false)
-            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 8)))
+            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 4)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
@@ -2915,7 +2915,7 @@ impl App {
             egui::Panel::right("side_collapsed")
                 .exact_size(46.0)
                 .show_separator_line(false)
-                .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(6, 8)))
+                .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(6, 4)))
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         if icons::icon_button(ui, Icon::PanelRight, 18, "Show Agents / Approvals / Activity panel", false).clicked() {
@@ -2971,7 +2971,7 @@ impl App {
             .min_size(280.0)
             .max_size(panel_max)
             .show_separator_line(false)
-            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 8)))
+            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(12, 4)))
             .show(ui, |ui| {
                 self.right_panel_contents(ui, ctx, data);
             });
@@ -3947,7 +3947,7 @@ impl eframe::App for App {
         // --- session tabs + active-session toolbar (main column) ---
         egui::Panel::top("tabs")
             .show_separator_line(false)
-            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(10, 5)))
+            .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(10, 1)))
             .show(ui, |ui| {
                 let mut close = None;
                 let mut pick = None;
@@ -3989,7 +3989,7 @@ impl eframe::App for App {
                                 };
                                 let text_col = if selected || in_other { pal().on } else { pal().on_var };
                                 let tab = Frame::new()
-                                    .inner_margin(Margin::symmetric(6, 4))
+                                    .inner_margin(Margin::symmetric(6, 2))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             dot(ui, dot_col);
