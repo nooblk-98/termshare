@@ -75,7 +75,7 @@ Click the gear to open Settings. The full-window settings page has seven section
 
 **Credits & version** shows the installed version and platform, the developer credit, links to the GitHub profile, source code and releases, and the main open-source projects termshare is built with.
 
-**About & diagnostics** shows file locations, **Copy diagnostics** (a bug-report summary that never includes the token), keyboard shortcuts and **Updates**. termshare checks GitHub on start; when a newer version is out, a quiet banner offers **Install update**, with **Later** to hide it for that version. Updates download and install the per-user installer with a restart — no browser and no admin prompt. Open sessions close during the restart. The repository is public, so updates need no account or token.
+**About & diagnostics** shows file locations, **Copy diagnostics** (a bug-report summary that never includes the token), keyboard shortcuts and **Updates**. termshare checks GitHub on start; when a newer version is out, a quiet banner offers **Install update**, with **Later** to hide it for that version. Updates download and install the per-user installer in the background — no browser, no admin prompt and no restart: your open sessions keep running. The new version starts the next time you open termshare. The repository is public, so updates need no account or token.
 
 ### Keyboard shortcuts
 
@@ -171,4 +171,4 @@ Dev options:
 - `run_command` assumes a POSIX shell (bash or sh) on the remote host and leaves a visible marker line in the terminal. For the local Windows PowerShell shell or other shells, use `send_input` and `read_screen`.
 - SSH sessions use the system `ssh.exe` through ConPTY; interactive password prompts and host-key prompts appear in the terminal for you to answer.
 - Installers and builds are provided for Windows x64 only.
-- In-app updates restart termshare and close open sessions.
+- In-app updates install in the background and keep open sessions running. The new version starts the next time you open termshare.

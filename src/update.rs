@@ -1,6 +1,8 @@
 //! In-app updates: ask GitHub for the latest release, download the per-user
-//! installer and start it. The installer closes the running app, replaces the
-//! files and opens the new version (`/RELAUNCH=1`).
+//! installer and start it. The running app renames its own exe (Windows lets a
+//! running exe be renamed), so Setup can write the new `termshare.exe` while
+//! the current process keeps running with its live sessions. The new version
+//! starts the next time the user opens termshare.
 //!
 //! HTTP goes through `curl` (bundled with Windows 10 and later), so the app
 //! does not need a TLS stack of its own.
@@ -22,6 +24,8 @@ pub enum Phase {
     Downloading { version: String },
     Ready { version: String, path: PathBuf },
     Installing { version: String },
+    /// Installed in the background; the new version starts on the next launch.
+    Installed { version: String },
     Failed(String),
 }
 
@@ -81,8 +85,8 @@ impl Updater {
         });
     }
 
-    /// Start the downloaded installer in the background. Once it starts, poll()
-    /// returns true and the app closes so the installer can replace it.
+    /// Start the downloaded installer in the background. The app keeps running
+    /// with its sessions; the new exe starts on the next launch.
     pub fn install(&mut self, version: &str, path: &Path) {
         if self.busy() {
             return;
@@ -96,8 +100,7 @@ impl Updater {
         });
     }
 
-    /// Poll background work. Returns true when the app must close now so the
-    /// installer can update it.
+    /// Poll background work. Returns true when the update was just installed.
     pub fn poll(&mut self) -> bool {
         let Some(rx) = &self.rx else { return false };
         match rx.try_recv() {
@@ -123,7 +126,17 @@ impl Updater {
             Msg::Checked(Err(e)) => self.phase = Phase::Failed(e),
             Msg::Downloaded(Ok((version, path))) => self.phase = Phase::Ready { version, path },
             Msg::Downloaded(Err(e)) => self.phase = Phase::Failed(e),
-            Msg::Installing(Ok(())) => return true,
+            Msg::Installing(Ok(())) => {
+                let version = match std::mem::take(&mut self.phase) {
+                    Phase::Installing { version } => version,
+                    other => {
+                        self.phase = other;
+                        String::new()
+                    }
+                };
+                self.phase = Phase::Installed { version };
+                return true;
+            }
             Msg::Installing(Err(e)) => self.phase = Phase::Failed(e),
         }
         false
@@ -307,18 +320,27 @@ pub fn setup_is_closing_apps() -> bool {
 }
 
 fn run_installer(path: &Path) -> Result<(), String> {
+    // Windows lets a running exe be renamed. Move the running app aside so
+    // Setup can write the new termshare.exe while this process keeps running
+    // with its live sessions. The old file is removed on the next launch.
+    let exe = std::env::current_exe().map_err(|e| format!("Could not find the running app: {e}"))?;
+    let old = exe.with_file_name(format!("termshare.old.{}.exe", std::process::id()));
+    if let Err(e) = std::fs::rename(&exe, &old) {
+        return Err(format!("Could not prepare the app for the update: {e}"));
+    }
     let mut cmd = Command::new(path);
-    // Per-user silent install. RELAUNCH opens termshare again; FORCECLOSEAPPLICATIONS
-    // is a fallback in case the running app does not exit on Setup's close request.
-    cmd.args([
-        "/VERYSILENT",
-        "/SUPPRESSMSGBOXES",
-        "/NORESTART",
-        "/RELAUNCH=1",
-        "/FORCECLOSEAPPLICATIONS",
-    ]);
+    // Per-user silent install. No RELAUNCH: the running app stays alive and the
+    // new version starts the next time the user opens termshare.
+    cmd.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/FORCECLOSEAPPLICATIONS"]);
     hide_console(&mut cmd);
-    cmd.spawn().map(|_| ()).map_err(|e| format!("Could not start the installer: {e}"))
+    match cmd.spawn() {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            // Put the app back if Setup could not start.
+            let _ = std::fs::rename(&old, &exe);
+            Err(format!("Could not start the installer: {e}"))
+        }
+    }
 }
 
 #[cfg(test)]

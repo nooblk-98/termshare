@@ -202,7 +202,7 @@ fn update_banner_visible(phase: &crate::update::Phase, dismissed: &str) -> bool 
     use crate::update::Phase;
     match phase {
         Phase::Available { version, .. } | Phase::Ready { version, .. } => version != dismissed,
-        Phase::Downloading { .. } | Phase::Installing { .. } => true,
+        Phase::Downloading { .. } | Phase::Installing { .. } | Phase::Installed { .. } => true,
         _ => false,
     }
 }
@@ -832,10 +832,10 @@ impl App {
                     }
                     Phase::Ready { version, .. } => {
                         ui.label(small(
-                            format!("termshare {version} is ready to install. The app restarts; open sessions close."),
+                            format!("termshare {version} is ready to install. Your sessions keep running; the new version starts the next time you open termshare."),
                             pal().on,
                         ));
-                        if primary_btn(ui, "Restart and install", false).clicked() {
+                        if primary_btn(ui, "Install update", false).clicked() {
                             act = Some(1);
                         }
                         if secondary_btn(ui, "Later", false).clicked() {
@@ -845,13 +845,22 @@ impl App {
                     Phase::Installing { version } => {
                         ui.label(small(format!("Installing termshare {version}…"), pal().on_var));
                     }
+                    Phase::Installed { version } => {
+                        ui.label(small(
+                            format!("termshare {version} is installed. Your sessions keep running; the new version starts the next time you open termshare."),
+                            pal().on,
+                        ));
+                        if secondary_btn(ui, "OK", false).clicked() {
+                            act = Some(3);
+                        }
+                    }
                     _ => {}
                 });
             });
         match (act, phase) {
             (Some(0), Phase::Available { version, url }) => self.updater.download(&version, &url),
             (Some(1), Phase::Ready { version, path }) => self.updater.install(&version, &path),
-            (Some(3), Phase::Available { version, .. } | Phase::Ready { version, .. }) => {
+            (Some(3), Phase::Available { version, .. } | Phase::Ready { version, .. } | Phase::Installed { version }) => {
                 self.hub.update_settings(|s| s.dismissed_update = version);
                 self.updater.reset();
             }
@@ -3896,10 +3905,15 @@ impl eframe::App for App {
             }
         }
         if self.updater.poll() {
-            // The installer has started; close so it can replace the exe and open the new version.
-            self.save_window_geometry();
-            self.hub.quit_requested.store(true, Ordering::SeqCst);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            // The update is installed in the background; this process keeps its
+            // live sessions. The new version starts on the next launch.
+            let version = match self.updater.phase() {
+                crate::update::Phase::Installed { version } => version.clone(),
+                _ => String::new(),
+            };
+            self.toast(format!(
+                "termshare {version} installed — the new version starts the next time you open termshare"
+            ));
         }
         if self.updater.busy() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -4788,17 +4802,23 @@ impl App {
                     Phase::Ready { version, .. } => {
                         ui.label(small(
                             format!(
-                                "Version {version} is downloaded. termshare closes and opens again to finish. Open sessions close."
+                                "Version {version} is downloaded. Install now: your open sessions keep running, and the new version starts the next time you open termshare."
                             ),
                             pal().on_var,
                         ));
                         ui.add_space(4.0);
-                        if primary_btn(ui, "Install and restart", false).clicked() {
+                        if primary_btn(ui, "Install update", false).clicked() {
                             act = Some(2);
                         }
                     }
                     Phase::Installing { version } => {
                         ui.label(small(format!("Installing termshare {version}…"), pal().on_var));
+                    }
+                    Phase::Installed { version } => {
+                        ui.label(small(
+                            format!("Version {version} is installed. It starts the next time you open termshare."),
+                            pal().on_var,
+                        ));
                     }
                     Phase::Failed(e) => {
                         ui.label(small(e.clone(), pal().error));

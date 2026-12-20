@@ -18,6 +18,19 @@ use std::sync::atomic::Ordering;
 
 fn main() -> eframe::Result {
     settings::install_panic_hook();
+    // Remove old exe files left behind by a background update.
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+        && let Ok(rd) = std::fs::read_dir(dir)
+    {
+        let me = exe.file_name().map(|n| n.to_os_string());
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with("termshare.old.") && name.ends_with(".exe") && Some(e.file_name()) != me {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
     let crashed = settings::take_crash_flag();
     let cfg = settings::Settings::load();
     let saved_pos = cfg.window_pos;
