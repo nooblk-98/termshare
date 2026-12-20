@@ -30,28 +30,6 @@ pub fn paths(icon: Icon) -> &'static [&'static str] {
             "M13 17H20",
             "M5 7L10 12L5 17",
         ],
-        // Sidebar with an arrow: left side (Iconoir sidebar-collapse / sidebar-expand).
-        Icon::SidebarLeftClose => &[
-            "M19 21L5 21C3.89543 21 3 20.1046 3 19L3 5C3 3.89543 3.89543 3 5 3L19 3C20.1046 3 21 3.89543 21 5L21 19C21 20.1046 20.1046 21 19 21Z",
-            "M9.5 21V3",
-            "M7.25 10L5.5 12L7.25 14",
-        ],
-        Icon::SidebarLeftOpen => &[
-            "M19 21L5 21C3.89543 21 3 20.1046 3 19L3 5C3 3.89543 3.89543 3 5 3L19 3C20.1046 3 21 3.89543 21 5L21 19C21 20.1046 20.1046 21 19 21Z",
-            "M9.5 21V3",
-            "M5.5 10L7.25 12L5.5 14",
-        ],
-        // Mirrored variants for the right panel.
-        Icon::SidebarRightClose => &[
-            "M19 21L5 21C3.89543 21 3 20.1046 3 19L3 5C3 3.89543 3.89543 3 5 3L19 3C20.1046 3 21 3.89543 21 5L21 19C21 20.1046 20.1046 21 19 21Z",
-            "M14.5 21V3",
-            "M16.75 10L18.5 12L16.75 14",
-        ],
-        Icon::SidebarRightOpen => &[
-            "M19 21L5 21C3.89543 21 3 20.1046 3 19L3 5C3 3.89543 3.89543 3 5 3L19 3C20.1046 3 21 3.89543 21 5L21 19C21 20.1046 20.1046 21 19 21Z",
-            "M14.5 21V3",
-            "M18.5 10L16.75 12L18.5 14",
-        ],
         Icon::ChevronLeft => &[
             "M15 6L9 12L15 18",
         ],
