@@ -7,7 +7,7 @@ use crate::hub::{
 };
 use crate::icons::{self, Icon};
 use crate::safety::Class;
-use crate::settings::{SavedHost, grouped_hosts};
+use crate::settings::{SavedHost, grouped_hosts_with};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2,
 };
@@ -335,8 +335,13 @@ impl SettingsSection {
 #[derive(Clone, Debug)]
 enum HostDialog {
     Add { name: String, args: String, group: String },
+    Edit { idx: usize, name: String, args: String, group: String },
     Rename { idx: usize, name: String },
     Group { idx: usize, group: String },
+    Delete { idx: usize, name: String },
+    NewGroup { name: String },
+    RenameGroup { from: String, name: String },
+    DeleteGroup { name: String },
 }
 
 // ---------- terminal search / links / paste helpers (PR 3) ----------
@@ -505,6 +510,8 @@ pub struct App {
     split_vertical: bool,
     /// Rename-session dialog data (session id, proposed name).
     renaming: Option<(u32, String)>,
+    /// Focus the rename-session text field on its first frame.
+    rename_focus: bool,
     show_settings: bool,
     settings_section: SettingsSection,
     /// Bumped whenever the settings page opens or the category changes, so the
@@ -658,6 +665,7 @@ impl App {
             active_second: false,
             split_vertical: true,
             renaming: None,
+            rename_focus: false,
             show_settings: false,
             settings_section: SettingsSection::Appearance,
             settings_scroll_epoch: 0,
@@ -1497,6 +1505,20 @@ fn primary_btn(ui: &mut egui::Ui, text: &str, full: bool) -> egui::Response {
     }
 }
 
+/// Destructive action button (red fill, light text).
+fn danger_btn(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let b = egui::Button::new(RichText::new(text).color(pal().on_primary))
+        .fill(pal().error)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(R_CTRL));
+    ui.add(b)
+}
+
+/// True on the frame the user presses Escape.
+fn cancel_pressed(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.key_pressed(Key::Escape))
+}
+
 fn secondary_btn(ui: &mut egui::Ui, text: &str, full: bool) -> egui::Response {
     let b = egui::Button::new(RichText::new(text).color(pal().on))
         .fill(pal().high)
@@ -1786,14 +1808,13 @@ impl App {
         }
 
         let sessions = hub.sessions();
-        let (hosts, collapsed_groups) = {
+        let (hosts, host_groups, collapsed_groups) = {
             let st = hub.settings.lock().unwrap_or_else(|e| e.into_inner());
-            (st.hosts.clone(), st.collapsed_host_groups.clone())
+            (st.hosts.clone(), st.host_groups.clone(), st.collapsed_host_groups.clone())
         };
         let mut host_move: Option<(usize, usize)> = None;
         let mut group_toggle: Option<String> = None;
         let mut open_args: Option<String> = None;
-        let mut forget_idx: Option<usize> = None;
         let mut bookmark_click: Option<(String, String, bool)> = None;
         let mut import_clicked = false;
         let mut add_clicked = false;
@@ -1909,7 +1930,14 @@ impl App {
                     ui.add_space(2.0);
                 }
                 ui.add_space(10.0);
-                ui.label(small("Saved hosts", pal().on_var));
+                ui.horizontal(|ui| {
+                    ui.label(small("Saved hosts", pal().on_var));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.link(RichText::new("New group").size(11.5)).clicked() {
+                            new_dialog = Some(HostDialog::NewGroup { name: String::new() });
+                        }
+                    });
+                });
                 let field_w = ui.available_width();
                 Frame::new()
                     .fill(pal().lowest)
@@ -1937,7 +1965,7 @@ impl App {
                     });
                 ui.add_space(2.0);
 
-                let groups = grouped_hosts(&hosts, &self.host_search);
+                let groups = grouped_hosts_with(&hosts, &host_groups, &self.host_search);
                 let list_h = (ui.available_height() - 34.0).max(48.0);
                 egui::ScrollArea::vertical()
                     .id_salt("hosts_scroll")
@@ -1986,6 +2014,35 @@ impl App {
                             if gresp.clicked() {
                                 group_toggle = Some(group.clone());
                             }
+                            if group != "Ungrouped" {
+                                let mrect = Rect::from_center_size(
+                                    Pos2::new(grect.right() - 10.0, grect.center().y),
+                                    Vec2::splat(18.0),
+                                );
+                                let mresp = ui.interact(mrect, ui.scope_id().with(("group_menu", group)), Sense::click());
+                                let mcol = if mresp.hovered() { pal().on } else { pal().outline };
+                                icons::paint_icon(
+                                    ui.painter(),
+                                    Rect::from_center_size(mrect.center(), Vec2::splat(13.0)),
+                                    Icon::Ellipsis,
+                                    mcol,
+                                );
+                                let mresp = mresp.on_hover_text("Group actions: rename, delete");
+                                egui::Popup::menu(&mresp).show(|ui| {
+                                    ui.set_min_width(160.0);
+                                    if ui.button("Rename group…").clicked() {
+                                        new_dialog = Some(HostDialog::RenameGroup {
+                                            from: group.clone(),
+                                            name: group.clone(),
+                                        });
+                                        ui.close();
+                                    }
+                                    if ui.button("Delete group").clicked() {
+                                        new_dialog = Some(HostDialog::DeleteGroup { name: group.clone() });
+                                        ui.close();
+                                    }
+                                });
+                            }
                             if collapsed {
                                 continue;
                             }
@@ -2004,12 +2061,55 @@ impl App {
                                 ui.painter().text(
                                     Pos2::new(rect.left() + 20.0, rect.center().y),
                                     egui::Align2::LEFT_CENTER,
-                                    shorten(&h.name, 22),
+                                    shorten(&h.name, 18),
                                     FontId::proportional(14.0),
                                     pal().on,
                                 );
+                                let mrect = Rect::from_center_size(
+                                    Pos2::new(rect.right() - 10.0, rect.center().y),
+                                    Vec2::splat(18.0),
+                                );
+                                let mresp = ui.interact(mrect, ui.scope_id().with(("host_menu", idx)), Sense::click());
+                                let mcol = if mresp.hovered() { pal().on } else { pal().outline };
+                                icons::paint_icon(
+                                    ui.painter(),
+                                    Rect::from_center_size(mrect.center(), Vec2::splat(13.0)),
+                                    Icon::Ellipsis,
+                                    mcol,
+                                );
+                                let mresp = mresp.on_hover_text("Host actions: edit, rename, group, delete");
+                                egui::Popup::menu(&mresp).show(|ui| {
+                                    ui.set_min_width(170.0);
+                                    if ui.button("Open in new session").clicked() {
+                                        open_args = Some(h.args.clone());
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button("Edit…").clicked() {
+                                        new_dialog = Some(HostDialog::Edit {
+                                            idx,
+                                            name: h.name.clone(),
+                                            args: h.args.clone(),
+                                            group: h.group.clone(),
+                                        });
+                                        ui.close();
+                                    }
+                                    if ui.button("Rename…").clicked() {
+                                        new_dialog = Some(HostDialog::Rename { idx, name: h.name.clone() });
+                                        ui.close();
+                                    }
+                                    if ui.button("Group…").clicked() {
+                                        new_dialog = Some(HostDialog::Group { idx, group: h.group.clone() });
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button("Delete").clicked() {
+                                        new_dialog = Some(HostDialog::Delete { idx, name: h.name.clone() });
+                                        ui.close();
+                                    }
+                                });
                                 let resp = resp.on_hover_text(format!(
-                                    "ssh {}\n{} · Click to open · Drag to reorder · Right-click for more",
+                                    "ssh {}\n{} · Click to open · Drag to reorder · Right-click for edit, rename, group, delete",
                                     h.args,
                                     if open { "open in a session" } else { "no open session" }
                                 ));
@@ -2031,12 +2131,23 @@ impl App {
                                 {
                                     host_move = Some((*src, idx));
                                 }
-                                if resp.clicked() {
+                                let over_menu = ui.ctx().pointer_interact_pos().is_some_and(|p| mrect.contains(p));
+                                if resp.clicked() && !over_menu {
                                     open_args = Some(h.args.clone());
                                 }
                                 resp.context_menu(|ui| {
                                     if ui.button("Open in new session").clicked() {
                                         open_args = Some(h.args.clone());
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button("Edit…").clicked() {
+                                        new_dialog = Some(HostDialog::Edit {
+                                            idx,
+                                            name: h.name.clone(),
+                                            args: h.args.clone(),
+                                            group: h.group.clone(),
+                                        });
                                         ui.close();
                                     }
                                     if ui.button("Rename…").clicked() {
@@ -2048,8 +2159,8 @@ impl App {
                                         ui.close();
                                     }
                                     ui.separator();
-                                    if ui.button("Forget").clicked() {
-                                        forget_idx = Some(idx);
+                                    if ui.button("Delete").clicked() {
+                                        new_dialog = Some(HostDialog::Delete { idx, name: h.name.clone() });
                                         ui.close();
                                     }
                                 });
@@ -2112,13 +2223,6 @@ impl App {
         }
         if let Some(args) = open_args {
             self.connect_ssh(&args);
-        }
-        if let Some(idx) = forget_idx {
-            hub.update_settings(|st| {
-                if idx < st.hosts.len() {
-                    st.hosts.remove(idx);
-                }
-            });
         }
         if let Some((args, name, saved)) = bookmark_click {
             if saved {
@@ -2850,6 +2954,7 @@ impl App {
         }
         if do_rename {
             self.renaming = Some((cur.id, cur.name()));
+            self.rename_focus = true;
         }
         if do_share {
             set_session_mode(&hub, cur, SessionMode::Auto);
@@ -2886,9 +2991,11 @@ impl App {
         let mut open = true;
         let mut save = false;
         let mut cancel = false;
+        let editing = matches!(dlg, HostDialog::Edit { .. });
         match &mut dlg {
-            HostDialog::Add { name, args, group } => {
-                egui::Window::new("Add host")
+            HostDialog::Add { name, args, group } | HostDialog::Edit { name, args, group, .. } => {
+                let title = if editing { "Edit host" } else { "Add host" };
+                egui::Window::new(title)
                     .open(&mut open)
                     .collapsible(false)
                     .resizable(false)
@@ -2896,11 +3003,14 @@ impl App {
                     .frame(window_frame())
                     .show(ctx, |ui| {
                         ui.label(small("Name", pal().on_var));
-                        ui.add(egui::TextEdit::singleline(name).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
+                        let r = ui.add(egui::TextEdit::singleline(name).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
                         ui.label(small("ssh arguments (e.g. user@host -p 2222)", pal().on_var));
                         ui.add(egui::TextEdit::singleline(args).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
                         ui.label(small("Group (optional)", pal().on_var));
                         ui.add(egui::TextEdit::singleline(group).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
+                        if editing && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            save = true;
+                        }
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if primary_btn(ui, "Save", false).clicked() {
@@ -2921,7 +3031,10 @@ impl App {
                     .frame(window_frame())
                     .show(ctx, |ui| {
                         ui.label(small("Host name", pal().on_var));
-                        ui.add(egui::TextEdit::singleline(name).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
+                        let r = ui.add(egui::TextEdit::singleline(name).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            save = true;
+                        }
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if primary_btn(ui, "Save", false).clicked() {
@@ -2933,7 +3046,7 @@ impl App {
                         });
                     });
             }
-            HostDialog::Group { idx, group } => {
+            HostDialog::Group { group, .. } => {
                 egui::Window::new("Move host to group")
                     .open(&mut open)
                     .collapsible(false)
@@ -2941,12 +3054,105 @@ impl App {
                     .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                     .frame(window_frame())
                     .show(ctx, |ui| {
-                        let _ = idx;
                         ui.label(small("Group name (empty = Ungrouped)", pal().on_var));
-                        ui.add(egui::TextEdit::singleline(group).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
+                        let r = ui.add(egui::TextEdit::singleline(group).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            save = true;
+                        }
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             if primary_btn(ui, "Save", false).clicked() {
+                                save = true;
+                            }
+                            if secondary_btn(ui, "Cancel", false).clicked() {
+                                cancel = true;
+                            }
+                        });
+                    });
+            }
+            HostDialog::NewGroup { name } => {
+                egui::Window::new("New group")
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .frame(window_frame())
+                    .show(ctx, |ui| {
+                        ui.label(small("Group name", pal().on_var));
+                        let r = ui.add(egui::TextEdit::singleline(name).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            save = true;
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if primary_btn(ui, "Create", false).clicked() {
+                                save = true;
+                            }
+                            if secondary_btn(ui, "Cancel", false).clicked() {
+                                cancel = true;
+                            }
+                        });
+                    });
+            }
+            HostDialog::RenameGroup { name, .. } => {
+                egui::Window::new("Rename group")
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .frame(window_frame())
+                    .show(ctx, |ui| {
+                        ui.label(small("Group name", pal().on_var));
+                        let r = ui.add(egui::TextEdit::singleline(name).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            save = true;
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if primary_btn(ui, "Save", false).clicked() {
+                                save = true;
+                            }
+                            if secondary_btn(ui, "Cancel", false).clicked() {
+                                cancel = true;
+                            }
+                        });
+                    });
+            }
+            HostDialog::Delete { name, .. } => {
+                egui::Window::new("Delete host")
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .frame(window_frame())
+                    .show(ctx, |ui| {
+                        ui.label(small(format!("Delete \"{name}\" from saved hosts?"), pal().on));
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if danger_btn(ui, "Delete").clicked() {
+                                save = true;
+                            }
+                            if secondary_btn(ui, "Cancel", false).clicked() {
+                                cancel = true;
+                            }
+                        });
+                    });
+            }
+            HostDialog::DeleteGroup { name } => {
+                egui::Window::new("Delete group")
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                    .frame(window_frame())
+                    .show(ctx, |ui| {
+                        ui.label(small(
+                            format!("Delete group \"{name}\"? Its hosts move to Ungrouped."),
+                            pal().on,
+                        ));
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if danger_btn(ui, "Delete group").clicked() {
                                 save = true;
                             }
                             if secondary_btn(ui, "Cancel", false).clicked() {
@@ -2956,6 +3162,9 @@ impl App {
                     });
             }
         }
+        if open && cancel_pressed(ctx) {
+            cancel = true;
+        }
         if save {
             open = false;
             let hub = self.hub.clone();
@@ -2964,7 +3173,29 @@ impl App {
                     let (name, args, group) = (name.trim().to_string(), args.trim().to_string(), group.trim().to_string());
                     if !name.is_empty() && !args.is_empty() {
                         hub.update_settings(|st| {
+                            if !group.is_empty() && !st.host_groups.iter().any(|g| g == &group) {
+                                st.host_groups.push(group.clone());
+                            }
                             st.hosts.push(SavedHost { name, args, group, last_used: None, order: None });
+                        });
+                    }
+                }
+                HostDialog::Edit { idx, name, args, group } => {
+                    let idx = *idx;
+                    let (name, args, group) = (name.trim().to_string(), args.trim().to_string(), group.trim().to_string());
+                    if !name.is_empty() && !args.is_empty() {
+                        hub.update_settings(|st| {
+                            if let Some(h) = st.hosts.get_mut(idx) {
+                                if h.group.trim() != group {
+                                    h.order = None;
+                                }
+                                h.name = name.clone();
+                                h.args = args.clone();
+                                h.group = group.clone();
+                            }
+                            if !group.is_empty() && !st.host_groups.iter().any(|g| g == &group) {
+                                st.host_groups.push(group.clone());
+                            }
                         });
                     }
                 }
@@ -2984,14 +3215,123 @@ impl App {
                     let group = group.trim().to_string();
                     hub.update_settings(|st| {
                         if let Some(h) = st.hosts.get_mut(idx) {
-                            h.group = group;
+                            if h.group.trim() != group {
+                                h.order = None;
+                            }
+                            h.group = group.clone();
                         }
+                        if !group.is_empty() && !st.host_groups.iter().any(|g| g == &group) {
+                            st.host_groups.push(group.clone());
+                        }
+                    });
+                }
+                HostDialog::Delete { idx, .. } => {
+                    let idx = *idx;
+                    hub.update_settings(|st| {
+                        if idx < st.hosts.len() {
+                            st.hosts.remove(idx);
+                        }
+                    });
+                }
+                HostDialog::NewGroup { name } => {
+                    let name = name.trim().to_string();
+                    if !name.is_empty() && name != "Ungrouped" {
+                        hub.update_settings(|st| {
+                            if !st.host_groups.iter().any(|g| g == &name) {
+                                st.host_groups.push(name.clone());
+                            }
+                        });
+                    }
+                }
+                HostDialog::RenameGroup { from, name } => {
+                    let from = from.trim().to_string();
+                    let name = name.trim().to_string();
+                    if !name.is_empty() && name != "Ungrouped" && name != from {
+                        hub.update_settings(|st| {
+                            for h in st.hosts.iter_mut() {
+                                if h.group.trim() == from {
+                                    h.group = name.clone();
+                                }
+                            }
+                            if let Some(pos) = st.host_groups.iter().position(|g| *g == from) {
+                                st.host_groups[pos] = name.clone();
+                            } else {
+                                st.host_groups.push(name.clone());
+                            }
+                            let mut seen = std::collections::HashSet::new();
+                            st.host_groups.retain(|g| seen.insert(g.clone()));
+                            if let Some(pos) = st.collapsed_host_groups.iter().position(|g| *g == from) {
+                                st.collapsed_host_groups[pos] = name.clone();
+                            }
+                        });
+                    }
+                }
+                HostDialog::DeleteGroup { name } => {
+                    let name = name.trim().to_string();
+                    hub.update_settings(|st| {
+                        for h in st.hosts.iter_mut() {
+                            if h.group.trim() == name {
+                                h.group.clear();
+                                h.order = None;
+                            }
+                        }
+                        st.host_groups.retain(|g| *g != name);
+                        st.collapsed_host_groups.retain(|g| *g != name);
                     });
                 }
             }
         }
         if open && !cancel && !save {
             self.host_dialog = Some(dlg);
+        }
+    }
+
+    /// Rename-session prompt. Applies on Enter or Save, cancels on Esc or Cancel.
+    fn rename_window(&mut self, ctx: &egui::Context) {
+        let Some((id, mut name)) = self.renaming.clone() else { return };
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        egui::Window::new("Rename session")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(window_frame())
+            .show(ctx, |ui| {
+                ui.label(small("Session name", pal().on_var));
+                let r = ui.add(egui::TextEdit::singleline(&mut name).align(egui::Align2::LEFT_CENTER).desired_width(280.0));
+                if self.rename_focus {
+                    r.request_focus();
+                    self.rename_focus = false;
+                }
+                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    save = true;
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if primary_btn(ui, "Save", false).clicked() {
+                        save = true;
+                    }
+                    if secondary_btn(ui, "Cancel", false).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel_pressed(ctx) {
+            cancel = true;
+        }
+        if save {
+            if !name.trim().is_empty() {
+                self.hub.rename(id, &name);
+            }
+            self.renaming = None;
+            self.rename_focus = false;
+        } else if cancel || !open {
+            self.renaming = None;
+            self.rename_focus = false;
+        } else {
+            self.renaming = Some((id, name));
         }
     }
 
@@ -3564,7 +3904,6 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 let mut close = None;
                 let mut pick = None;
-                let mut commit_rename: Option<(u32, String)> = None;
                 let mut new_local = false;
                 let mut selected_drawn = false;
                 let selected_tab_changed = self.tabs_scroll_selected != self.selected;
@@ -3606,36 +3945,19 @@ impl eframe::App for App {
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             dot(ui, dot_col);
-                                            let renaming_this = self.renaming.as_ref().is_some_and(|(id, _)| *id == s.id);
-                                            if renaming_this {
-                                                let buf = &mut self.renaming.as_mut().unwrap().1;
-                                                let r = ui.add(
-                                                    egui::TextEdit::singleline(buf)
-                                                        .align(egui::Align2::LEFT_CENTER)
-                                                        .font(egui::TextStyle::Monospace)
-                                                        .desired_width(120.0),
-                                                );
-                                                r.request_focus();
-                                                let esc = ui.input(|i| i.key_pressed(Key::Escape));
-                                                if r.lost_focus() && !esc {
-                                                    commit_rename = Some((s.id, buf.clone()));
-                                                } else if esc {
-                                                    commit_rename = Some((s.id, String::new()));
-                                                }
-                                            } else {
-                                                let lbl = ui
-                                                    .add(
-                                                        egui::Label::new(
-                                                            mono(format!("{} {}", s.id, shorten(&s.name(), 18))).color(text_col),
-                                                        )
-                                                        .sense(Sense::click()),
+                                            let lbl = ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        mono(format!("{} {}", s.id, shorten(&s.name(), 18))).color(text_col),
                                                     )
-                                                    .on_hover_text(format!("{}\nDouble-click to rename", s.name()));
-                                                if lbl.double_clicked() {
-                                                    self.renaming = Some((s.id, s.name()));
-                                                } else if lbl.clicked() {
-                                                    pick = Some(s.id);
-                                                }
+                                                    .sense(Sense::click()),
+                                                )
+                                                .on_hover_text(format!("{}\nDouble-click to rename", s.name()));
+                                            if lbl.double_clicked() {
+                                                self.renaming = Some((s.id, s.name()));
+                                                self.rename_focus = true;
+                                            } else if lbl.clicked() {
+                                                pick = Some(s.id);
                                             }
                                             if icons::icon_button(ui, Icon::Close, 11, "Close session", false).clicked() {
                                                 close = Some(s.id);
@@ -3666,12 +3988,6 @@ impl eframe::App for App {
                 }
                 if let Some(id) = pick {
                     self.select(id);
-                }
-                if let Some((id, name)) = commit_rename {
-                    if !name.trim().is_empty() {
-                        self.hub.rename(id, &name);
-                    }
-                    self.renaming = None;
                 }
                 if let Some(id) = close {
                     self.hub.remove(id);
@@ -3892,7 +4208,9 @@ impl eframe::App for App {
                 let other = self.other.and_then(|o| self.hub.get(o));
                 let block_input = self.show_settings
                     || search_modal
-                    || self.paste_confirm.is_some();
+                    || self.paste_confirm.is_some()
+                    || self.host_dialog.is_some()
+                    || self.renaming.is_some();
                 let theme = *theme_preset(&self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).theme);
                 match other {
                     None => {
@@ -3945,6 +4263,7 @@ impl eframe::App for App {
         // --- windows: replay, host dialogs ---
         self.replay_window(&ctx);
         self.host_dialogs(&ctx);
+        self.rename_window(&ctx);
         self.paste_confirm_window(&ctx);
 
         let need_tick = !self.hub.clients.lock().unwrap_or_else(|e| e.into_inner()).is_empty()

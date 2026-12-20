@@ -47,6 +47,8 @@ pub struct Settings {
     pub record_sessions: bool,
     pub notifications: bool,
     pub hosts: Vec<SavedHost>,
+    /// Named host groups that exist even when they hold no host yet.
+    pub host_groups: Vec<String>,
     pub last_sessions: Vec<SavedSession>,
     /// Width of the right-hand Agents/Approvals/Activity panel.
     pub panel_width: f32,
@@ -90,6 +92,7 @@ impl Default for Settings {
             record_sessions: false,
             notifications: true,
             hosts: vec![],
+            host_groups: vec![],
             last_sessions: vec![],
             panel_width: 340.0,
             panel_collapsed: false,
@@ -245,6 +248,11 @@ pub fn host_matches(h: &SavedHost, query: &str) -> bool {
 /// Filter saved hosts and group them for the left sidebar. Groups are sorted
 /// by name with "Ungrouped" last; within a group, most recently used first.
 pub fn grouped_hosts(hosts: &[SavedHost], query: &str) -> Vec<(String, Vec<usize>)> {
+    grouped_hosts_with(hosts, &[], query)
+}
+
+/// Like [`grouped_hosts`], and also lists saved groups that have no host yet.
+pub fn grouped_hosts_with(hosts: &[SavedHost], group_names: &[String], query: &str) -> Vec<(String, Vec<usize>)> {
     let mut groups: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
     for (i, h) in hosts.iter().enumerate() {
         if !host_matches(h, query) {
@@ -253,6 +261,15 @@ pub fn grouped_hosts(hosts: &[SavedHost], query: &str) -> Vec<(String, Vec<usize
         let g = h.group.trim();
         let key = if g.is_empty() { "Ungrouped".to_string() } else { g.to_string() };
         groups.entry(key).or_default().push(i);
+    }
+    // Empty groups stay visible until the user deletes them.
+    if query.trim().is_empty() {
+        for g in group_names {
+            let name = g.trim();
+            if !name.is_empty() && name != "Ungrouped" {
+                groups.entry(name.to_string()).or_default();
+            }
+        }
     }
     let sort_group = |idxs: &mut Vec<usize>| {
         idxs.sort_by(|&a, &b| {
