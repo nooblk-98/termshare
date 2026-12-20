@@ -1438,6 +1438,13 @@ fn shorten(s: &str, max: usize) -> String {
     }
 }
 
+/// Show the ssh arguments as a subtitle only when they add information the
+/// session name does not already show. Unnamed ssh sessions use the arguments
+/// as their title, so repeating them just duplicates the path.
+fn show_session_addr(name: &str, addr: &str) -> bool {
+    name.trim() != addr.trim()
+}
+
 fn mono(t: impl Into<String>) -> RichText {
     RichText::new(t.into()).monospace().size(12.0)
 }
@@ -2111,6 +2118,7 @@ impl App {
                     let alive = s.alive.load(Ordering::SeqCst);
                     let picked = self.selected == Some(s.id);
                     let ssh_args = s.ssh_args.clone();
+                    let name = s.name();
                     let mut bookmark_rect: Option<Rect> = None;
                     let row = Frame::new()
                         .fill(if picked { pal().high } else { Color32::TRANSPARENT })
@@ -2125,7 +2133,7 @@ impl App {
                                     ui.spacing_mut().item_spacing.y = 2.0;
                                     ui.horizontal(|ui| {
                                         let name_max = if ssh_args.is_some() { 18 } else { 22 };
-                                        ui.label(RichText::new(shorten(&s.name(), name_max)).size(14.0));
+                                        ui.label(RichText::new(shorten(&name, name_max)).size(14.0));
                                         if let Some(args) = &ssh_args {
                                             let saved = hosts.iter().any(|h| h.args == *args);
                                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2139,7 +2147,7 @@ impl App {
                                                 if resp.clicked() {
                                                     bookmark_click = Some((
                                                         args.clone(),
-                                                        crate::settings::default_host_name(&s.name(), args),
+                                                        crate::settings::default_host_name(&name, args),
                                                         saved,
                                                     ));
                                                 }
@@ -2147,8 +2155,10 @@ impl App {
                                         }
                                     });
                                     let addr = ssh_args.clone().unwrap_or_else(|| "local shell".to_string());
-                                    let addr_max = if ssh_args.is_some() { 22 } else { 26 };
-                                    ui.label(mono(shorten(&addr, addr_max)).color(pal().on_var));
+                                    if show_session_addr(&name, &addr) {
+                                        let addr_max = if ssh_args.is_some() { 22 } else { 26 };
+                                        ui.label(mono(shorten(&addr, addr_max)).color(pal().on_var));
+                                    }
                                 });
                             });
                         });
@@ -3005,9 +3015,12 @@ impl App {
         let mut do_reconnect = false;
         let mut do_close = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(shorten(&cur.name(), 28)).strong().size(16.0));
+            let name = cur.name();
             let addr = cur.ssh_args.clone().unwrap_or_else(|| "local shell".to_string());
-            ui.label(small(shorten(&addr, 32), pal().on_var));
+            ui.label(RichText::new(shorten(&name, 28)).strong().size(16.0));
+            if show_session_addr(&name, &addr) {
+                ui.label(small(shorten(&addr, 32), pal().on_var));
+            }
                                     ui.label(small(format!("up {}", fmt_elapsed(cur.uptime())), pal().on_var));
             let (r, c) = cur.parser.lock().unwrap_or_else(|e| e.into_inner()).screen().size();
             ui.label(small(format!("{} × {}", c.get(), r.get()), pal().on_var));
