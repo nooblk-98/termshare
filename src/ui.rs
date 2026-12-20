@@ -4870,7 +4870,7 @@ impl App {
                 ui.add_space(4.0);
                 settings_row(ui, "Font size", "", |ui| {
                     ui.spacing_mut().slider_width = 220.0;
-                    ui.add(egui::Slider::new(&mut st.font_size, 10.0..=26.0).step_by(1.0));
+                    styled_slider(ui, egui::Slider::new(&mut st.font_size, 10.0..=26.0).step_by(1.0));
                 });
                 ui.add_space(6.0);
                 Frame::new()
@@ -5070,7 +5070,7 @@ impl App {
                     }
                     let mut t = r.t;
                     ui.spacing_mut().slider_width = (ui.available_width() - 120.0).max(80.0);
-                    if ui.add(egui::Slider::new(&mut t, 0.0..=r.total.max(0.1)).show_value(false)).changed() {
+                    if styled_slider(ui, egui::Slider::new(&mut t, 0.0..=r.total.max(0.1)).show_value(false)).changed() {
                         r.seek(t);
                         r.last = Instant::now();
                     }
@@ -5539,6 +5539,26 @@ fn credit_link(ui: &mut egui::Ui, text: &str, url: &str) {
 }
 
 /// On/off switch. Returns the response; `.changed()` is true when clicked.
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+/// Slider with a visible track. egui paints the rail with the inactive widget
+/// fill, which matches the page background in the light theme, so the rail now
+/// uses the darker `highest` tone and an accent fill up to the handle.
+fn styled_slider(ui: &mut egui::Ui, slider: egui::Slider) -> egui::Response {
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        v.widgets.inactive.bg_fill = pal().highest;
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0, pal().on);
+        v.slider_trailing_fill = true;
+        v.selection.bg_fill = mix(pal().bg, pal().primary, 0.55);
+        ui.add(slider)
+    })
+    .inner
+}
+
 fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
     resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
