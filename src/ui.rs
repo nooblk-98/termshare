@@ -2927,6 +2927,11 @@ impl App {
                 .show_separator_line(false)
                 .frame(Frame::new().fill(pal().low).inner_margin(Margin::symmetric(6, 4)))
                 .show(ui, |ui| {
+                    // Centre the icon column vertically in the rail.
+                    // Heights match the 26 px buttons and 6 px item spacing below:
+                    // 316 px with the AI mode group, 166 px without it.
+                    let column_h = if cur_mode.is_some() { 316.0 } else { 166.0 };
+                    ui.add_space(((ui.available_height() - column_h) * 0.5).max(0.0));
                     ui.vertical_centered(|ui| {
                         if icons::icon_button(ui, Icon::ChevronLeft, 18, "Expand Agents / Approvals / Activity panel", false).clicked() {
                             expand = Some(RightTab::Agents);
