@@ -238,6 +238,18 @@ impl IconSize for i32 {
 
 /// Clickable square icon button with hover/active background and tooltip.
 pub fn icon_button(ui: &mut Ui, icon: Icon, size: impl IconSize, tooltip: &str, active: bool) -> Response {
+    icon_button_badged(ui, icon, size, tooltip, active, None)
+}
+
+/// Icon button with an optional count badge in the top-right corner.
+pub fn icon_button_badged(
+    ui: &mut Ui,
+    icon: Icon,
+    size: impl IconSize,
+    tooltip: &str,
+    active: bool,
+    badge: Option<&str>,
+) -> Response {
     let size = size.px();
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size + 8.0), Sense::click());
     let fill = if active {
@@ -258,6 +270,16 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: impl IconSize, tooltip: &str, 
         pal().on_var
     };
     paint_icon(ui.painter(), rect.shrink(6.0), icon, color);
+    if let Some(txt) = badge {
+        let font = FontId::proportional(10.0);
+        let tw = ui
+            .ctx()
+            .fonts_mut(|f| f.layout_no_wrap(txt.to_string(), font.clone(), pal().on_primary).size().x);
+        let w = (tw + 8.0).max(15.0);
+        let r = Rect::from_min_size(Pos2::new(rect.right() - w - 1.0, rect.top() + 1.0), Vec2::new(w, 14.0));
+        ui.painter().rect_filled(r, CornerRadius::same(7), pal().tertiary);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, txt, font, pal().on_primary);
+    }
     resp.on_hover_text(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

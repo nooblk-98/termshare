@@ -498,6 +498,10 @@ pub struct App {
     confirm_regen: bool,
     /// Approval card that was clicked to receive Enter/Esc shortcuts.
     approval_focus: Option<u32>,
+    /// Approval ids already seen, so a new request triggers the alert once.
+    seen_approvals: std::collections::HashSet<u32>,
+    /// Approval ids the user dismissed from the in-window alert.
+    dismissed_approvals: std::collections::HashSet<u32>,
     copied: Option<(&'static str, Instant)>,
     act_agent: Option<String>,
     act_session: Option<u32>,
@@ -709,6 +713,8 @@ impl App {
             conn_test_started: None,
             confirm_regen: false,
             approval_focus: None,
+            seen_approvals: std::collections::HashSet::new(),
+            dismissed_approvals: std::collections::HashSet::new(),
             copied: None,
             act_agent: None,
             act_session: None,
@@ -1667,6 +1673,86 @@ struct RightPanelData<'a> {
 }
 
 impl App {
+    /// Alert the user when an approval is waiting: flash the taskbar when the
+    /// window is not focused, and show an in-window popup when the approvals are
+    /// not on screen (panel collapsed, another tab, or the settings page).
+    fn approval_alerts(&mut self, ctx: &egui::Context, pending_all: &[(u32, Option<u32>, String, String, Class)]) {
+        let live: Vec<u32> = pending_all.iter().map(|p| p.0).collect();
+        self.seen_approvals.retain(|id| live.contains(id));
+        self.dismissed_approvals.retain(|id| live.contains(id));
+        if pending_all.iter().any(|p| !self.seen_approvals.contains(&p.0)) {
+            for p in pending_all {
+                self.seen_approvals.insert(p.0);
+            }
+            // A new request always brings the alert back.
+            self.dismissed_approvals.clear();
+            if !self.hub.window_focused.load(Ordering::SeqCst) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                    egui::UserAttentionType::Critical,
+                ));
+            }
+        }
+        if pending_all.is_empty() {
+            return;
+        }
+        let on_screen = !self.panel_collapsed
+            && !self.show_settings
+            && self.current().is_some()
+            && matches!(self.right_tab, RightTab::Approvals | RightTab::Overview);
+        if on_screen || pending_all.iter().all(|p| self.dismissed_approvals.contains(&p.0)) {
+            return;
+        }
+        let mut review = false;
+        let mut dismiss = false;
+        egui::Area::new(egui::Id::unique("approval_popup"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 58.0))
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(pal().cont)
+                    .stroke(Stroke::new(1.0, pal().tertiary))
+                    .corner_radius(CornerRadius::same(R_CARD))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            dot(ui, pal().tertiary);
+                            let who = shorten(&pending_all[0].2, 20);
+                            let text = if pending_all.len() == 1 {
+                                format!("{who} is waiting for approval")
+                            } else {
+                                format!("{} approvals waiting ({who} and more)", pending_all.len())
+                            };
+                            ui.label(RichText::new(text).size(12.0).color(pal().on));
+                            if ui.small_button("Review").clicked() {
+                                review = true;
+                            }
+                            if ui.small_button("Dismiss").clicked() {
+                                dismiss = true;
+                            }
+                        });
+                    });
+            });
+        if review {
+            self.show_settings = false;
+            self.right_tab = RightTab::Approvals;
+            if self.panel_collapsed {
+                self.panel_collapsed = false;
+                self.hub.update_settings(|s| s.panel_collapsed = false);
+            }
+            if let Some(id) = pending_all[0].1
+                && self.hub.get(id).is_some()
+            {
+                self.select(id);
+            }
+            self.dismissed_approvals.clear();
+        }
+        if dismiss {
+            for p in pending_all {
+                self.dismissed_approvals.insert(p.0);
+            }
+        }
+    }
+
     fn toggle_pause(&mut self) {
         let hub = self.hub.clone();
         let paused = hub.paused.load(Ordering::SeqCst);
@@ -2443,6 +2529,7 @@ impl App {
         }
 
         // Plain text tabs with a short underline on the active one.
+        let pending_count = pending_all.len();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             for (tab, label) in [
@@ -2456,7 +2543,17 @@ impl App {
                 let tw = ui
                     .ctx()
                     .fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), pal().on).size().x);
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(tw + 2.0, 28.0), Sense::click());
+                let badge = if tab == RightTab::Approvals && pending_count > 0 {
+                    let txt = pending_count.to_string();
+                    let bw = ui.ctx().fonts_mut(|f| {
+                        f.layout_no_wrap(txt.clone(), FontId::proportional(10.0), pal().on_primary).size().x
+                    });
+                    Some((txt, (bw + 8.0).max(15.0)))
+                } else {
+                    None
+                };
+                let extra = badge.as_ref().map_or(0.0, |(_, w)| w + 5.0);
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(tw + 2.0 + extra, 28.0), Sense::click());
                 let col = if selected || resp.hovered() { pal().on } else { pal().on_var };
                 let p = ui.painter();
                 p.text(
@@ -2466,6 +2563,20 @@ impl App {
                     font,
                     col,
                 );
+                if let Some((txt, bw)) = badge {
+                    let br = Rect::from_min_size(
+                        Pos2::new(rect.left() + 1.0 + tw + 5.0, rect.center().y - 7.5),
+                        Vec2::new(bw, 14.0),
+                    );
+                    p.rect_filled(br, CornerRadius::same(7), pal().tertiary);
+                    p.text(
+                        br.center(),
+                        Align2::CENTER_CENTER,
+                        txt,
+                        FontId::proportional(10.0),
+                        pal().on_primary,
+                    );
+                }
                 if selected {
                     p.line_segment(
                         [Pos2::new(rect.left(), rect.bottom() - 2.0), Pos2::new(rect.right() - 2.0, rect.bottom() - 2.0)],
@@ -2801,12 +2912,14 @@ impl App {
                         if icons::icon_button(ui, Icon::Robot, 18, "Agents", self.right_tab == RightTab::Agents).clicked() {
                             expand = Some(RightTab::Agents);
                         }
-                        let shield = icons::icon_button(
+                        let badge = (pending_count > 0).then(|| pending_count.to_string());
+                        let shield = icons::icon_button_badged(
                             ui,
                             Icon::Shield,
                             18,
                             &format!("Approvals{}", if pending_count > 0 { format!(" ({pending_count} pending)") } else { String::new() }),
                             self.right_tab == RightTab::Approvals,
+                            badge.as_deref(),
                         );
                         if shield.clicked() {
                             expand = Some(RightTab::Approvals);
@@ -3812,6 +3925,7 @@ impl eframe::App for App {
         if self.approval_focus.is_some_and(|fid| !pending_all.iter().any(|(id, ..)| *id == fid)) {
             self.approval_focus = None;
         }
+        self.approval_alerts(&ctx, &pending_all);
         let paused = self.hub.paused.load(Ordering::SeqCst);
 
         // --- Ctrl+Shift+F scrollback search shortcut (plain Ctrl keys are untouched) ---
@@ -4457,7 +4571,7 @@ impl App {
                                             switch(ui, &mut st.auto_reconnect);
                                         });
                                         ui.separator();
-                                        settings_row(ui, "Notifications", "Show a Windows notification when an approval is waiting and the window is not focused.", |ui| {
+                                        settings_row(ui, "Notifications", "Show a Windows notification (plus a taskbar flash) when an approval is waiting and the window is not focused. Inside termshare, a popup and a count badge always show waiting approvals.", |ui| {
                                             switch(ui, &mut st.notifications);
                                         });
                                     });
