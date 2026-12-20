@@ -1908,7 +1908,10 @@ impl App {
                                             });
                                         }
                                     });
-                                    let addr = ssh_args.clone().unwrap_or_else(|| "local shell".to_string());
+                                    let addr = ssh_args
+                                        .as_deref()
+                                        .map(|a| crate::settings::default_host_name("", a))
+                                        .unwrap_or_else(|| "local shell".to_string());
                                     if show_session_addr(&name, &addr) {
                                         let addr_max = if ssh_args.is_some() { 22 } else { 26 };
                                         ui.label(mono(shorten(&addr, addr_max)).color(pal().on_var));
@@ -2881,7 +2884,11 @@ impl App {
         let mut do_close = false;
         ui.horizontal(|ui| {
             let name = cur.name();
-            let addr = cur.ssh_args.clone().unwrap_or_else(|| "local shell".to_string());
+            let addr = cur
+                .ssh_args
+                .as_deref()
+                .map(|a| crate::settings::default_host_name("", a))
+                .unwrap_or_else(|| "local shell".to_string());
             ui.label(RichText::new(shorten(&name, 28)).strong().size(16.0));
             if show_session_addr(&name, &addr) {
                 ui.label(small(shorten(&addr, 32), pal().on_var));

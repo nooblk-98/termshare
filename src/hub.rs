@@ -681,7 +681,13 @@ impl Hub {
         let list = self.settings.lock().unwrap_or_else(|e| e.into_inner()).last_sessions.clone();
         self.restoring.store(true, Ordering::SeqCst);
         for s in list {
-            let _ = self.spawn_titled(s.args.as_deref(), s.title, false);
+            // Older builds saved the raw ssh arguments as the title; treat that as
+            // "no custom name" so the session gets the readable default name.
+            let custom = s.title.filter(|t| {
+                let t = t.trim();
+                !t.is_empty() && Some(t) != s.args.as_deref().map(str::trim)
+            });
+            let _ = self.spawn_titled(s.args.as_deref(), custom, false);
         }
         self.restoring.store(false, Ordering::SeqCst);
         self.persist();
@@ -708,7 +714,12 @@ impl Hub {
             Shell::Posix
         };
         let default_title = match (&ssh_args, &override_shell) {
-            (Some(a), _) => a.clone(),
+            (Some(a), _) => {
+                // Name the session after the ssh destination (user@host), not the raw
+                // arguments with key paths such as -i C:\Users\...\.ssh\key.
+                let dest = crate::settings::default_host_name("", a);
+                if dest.is_empty() { a.clone() } else { dest }
+            }
             (None, Some(sh)) => format!(
                 "local · {}",
                 std::path::Path::new(sh).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| sh.clone())
