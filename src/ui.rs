@@ -1865,21 +1865,23 @@ impl App {
                         let open = self.hosts_effective_collapsed;
                         self.set_hosts_sidebar(open);
                     }
-                    let (panel_icon, panel_tip) = if self.panel_collapsed {
-                        (Icon::SidebarRightOpen, "Expand Agents / Approvals / Activity panel")
-                    } else {
-                        (Icon::SidebarRightClose, "Collapse Agents / Approvals / Activity panel")
-                    };
-                    if icons::icon_button(ui, panel_icon, 17, panel_tip, !self.panel_collapsed).clicked() {
-                        self.panel_collapsed = !self.panel_collapsed;
-                        let v = self.panel_collapsed;
-                        self.hub.update_settings(|s| s.panel_collapsed = v);
-                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if icons::icon_button(ui, Icon::Gear, 18, "Settings", false).clicked() {
                             self.show_settings = true;
                             self.settings_scroll_epoch = self.settings_scroll_epoch.wrapping_add(1);
                             self.recordings = list_recordings();
+                        }
+                        // The right-panel toggle sits at the right end of the bar,
+                        // above the right rail, away from the hosts toggle on the left.
+                        let (panel_icon, panel_tip) = if self.panel_collapsed {
+                            (Icon::SidebarRightOpen, "Expand Agents / Approvals / Activity panel")
+                        } else {
+                            (Icon::SidebarRightClose, "Collapse Agents / Approvals / Activity panel")
+                        };
+                        if icons::icon_button(ui, panel_icon, 17, panel_tip, !self.panel_collapsed).clicked() {
+                            self.panel_collapsed = !self.panel_collapsed;
+                            let v = self.panel_collapsed;
+                            self.hub.update_settings(|s| s.panel_collapsed = v);
                         }
                     });
                 });
