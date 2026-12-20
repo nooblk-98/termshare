@@ -15,6 +15,16 @@
 
 termshare is a native Windows desktop app (Rust and egui) built around one idea: you should see everything an AI agent does in your terminal, live, and stay in control of it. Open an SSH session or a local shell. Share it with Claude Code, Codex, OpenCode or any other MCP client. Both you and the agent type in the same live shell, like a shared tmux session, and every agent action is visible on screen and in the Activity log.
 
+## Screenshots
+
+![termshare in the dark theme: Claude Code asks for approval before it runs a command](assets/screenshots/approval-dark.png)
+
+*Dark theme: an AI agent is connected to the shared session and waits for your OK before a command runs.*
+
+![termshare in the default light theme: hosts sidebar, local PowerShell session and the right panel](assets/screenshots/main-light.png)
+
+*Default light theme: hosts sidebar, local PowerShell session and the Overview panel.*
+
 - **One shared terminal.** You and the agent use the same shell, the same screen and the same scrollback.
 - **You choose the access level.** Each session has its own AI mode (Private, Read-only, Type-only, Auto). Read-only and Type-only keep approvals in the loop; Auto gives the AI full access and runs any command without asking.
 - **Local only.** The built-in MCP server listens on `127.0.0.1` and requires a bearer token.
