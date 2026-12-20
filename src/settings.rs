@@ -285,6 +285,33 @@ pub fn grouped_hosts(hosts: &[SavedHost], query: &str) -> Vec<(String, Vec<usize
     out
 }
 
+/// Name for a saved host: the custom session name when the user set one, else
+/// the ssh destination (the first non-option argument of the ssh arguments,
+/// skipping the values of options such as `-i` and `-p`).
+pub fn default_host_name(session_name: &str, args: &str) -> String {
+    let title = session_name.trim();
+    if !title.is_empty() && title != args.trim() {
+        return title.chars().take(40).collect();
+    }
+    const VALUE_OPTS: [&str; 21] = [
+        "-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w",
+    ];
+    let mut skip_value = false;
+    for tok in crate::hub::split_args(args) {
+        if skip_value {
+            skip_value = false;
+            continue;
+        }
+        if tok.starts_with('-') {
+            skip_value = VALUE_OPTS.contains(&tok.as_str());
+            continue;
+        }
+        return tok.chars().take(40).collect();
+    }
+    let fallback = if title.is_empty() { args.trim() } else { title };
+    fallback.chars().take(40).collect()
+}
+
 pub fn import_ssh_config() -> Vec<SavedHost> {
     let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
     std::fs::read_to_string(PathBuf::from(home).join(".ssh").join("config"))
@@ -375,6 +402,16 @@ pub fn serve_instance(listener: TcpListener, on_show: impl Fn() + Send + 'static
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_host_name_uses_custom_title_or_ssh_destination() {
+        let args = "-i C:\\Users\\ASUS\\.ssh\\sludi_key ubuntu@sludi-prod-wireguard-1";
+        assert_eq!(default_host_name(args, args), "ubuntu@sludi-prod-wireguard-1");
+        assert_eq!(default_host_name("prod wg", args), "prod wg");
+        assert_eq!(default_host_name("user@host -p 2222", "user@host -p 2222"), "user@host");
+        assert_eq!(default_host_name("", "-J jump -p 22 'my host'"), "my host");
+        assert_eq!(default_host_name("", "\"my host\" -o StrictHostKeyChecking=no"), "my host");
+    }
 
     #[test]
     fn settings_roundtrip_and_defaults() {

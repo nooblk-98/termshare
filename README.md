@@ -104,9 +104,11 @@ termshare hosts a local HTTP MCP server for AI agents.
 
 | Tool | Purpose |
 | --- | --- |
-| `list_sessions` | List shared sessions (id, name, alive, read-only) |
+| `list_sessions` | List shared sessions (id, name, alive, read-only, ssh args) |
 | `join_session` | Attach to a session by its join code |
-| `connect` | Open a new SSH session (or a local shell) |
+| `list_hosts` | List saved hosts (name, ssh args, group, open) |
+| `save_host` | Save an SSH host to Saved hosts, or update an existing host; pass `session` to save an open SSH session |
+| `connect` | Open a new SSH session from a saved host (`host`) or ssh args, or a local shell |
 | `run_command` | Run a command and wait; returns output and exit code |
 | `send_input` | Send raw keys (`\r` Enter, `\u0003` Ctrl-C) for interactive programs |
 | `read_screen` | Current visible screen as text |

@@ -1407,7 +1407,10 @@ Call a tool with an HTTP POST, for example (use curl.exe on Windows):
   curl -s -X POST @URL@ -H \"Authorization: Bearer @TOKEN@\" -H \"Content-Type: application/json\" -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"read_screen\",\"arguments\":{\"session\":@SID@}}}'
 
 Tools (all via method \"tools/call\"):
-  list_sessions            - shared sessions
+  list_sessions            - shared sessions (with ssh arguments)
+  list_hosts               - saved hosts: name, ssh arguments, group, open
+  save_host(ssh_args, name, group) - save an ssh host to Saved hosts; pass session to save an open ssh session
+  connect(host | ssh_args) - open a new session from a saved host name or ssh arguments (omit both for a local shell)
   read_screen(session)     - what is on screen right now
   read_output(session, since) - raw output since a byte cursor (returns the next cursor)
   run_command(session, command, timeout_secs) - run a command and get output + exit code (needs a POSIX shell)
@@ -1696,32 +1699,6 @@ fn host_is_open(host: &SavedHost, sessions: &[Arc<Session>]) -> bool {
         s.alive.load(Ordering::SeqCst)
             && (s.ssh_args.as_deref() == Some(host.args.as_str()) || s.name() == host.name)
     })
-}
-
-/// Name for a host saved from an open session: the custom session name when the
-/// user set one, else the ssh destination (the first non-option argument of the
-/// ssh arguments, skipping the values of options such as `-i` and `-p`).
-fn bookmark_host_name(session_name: &str, args: &str) -> String {
-    let title = session_name.trim();
-    if !title.is_empty() && title != args.trim() {
-        return title.chars().take(40).collect();
-    }
-    const VALUE_OPTS: [&str; 21] = [
-        "-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w",
-    ];
-    let mut skip_value = false;
-    for tok in crate::hub::split_args(args) {
-        if skip_value {
-            skip_value = false;
-            continue;
-        }
-        if tok.starts_with('-') {
-            skip_value = VALUE_OPTS.contains(&tok.as_str());
-            continue;
-        }
-        return tok.chars().take(40).collect();
-    }
-    shorten(if title.is_empty() { args.trim() } else { title }, 40)
 }
 
 fn build_palette_items(
@@ -2157,7 +2134,7 @@ impl App {
                                                 if resp.clicked() {
                                                     bookmark_click = Some((
                                                         args.clone(),
-                                                        bookmark_host_name(&s.name(), args),
+                                                        crate::settings::default_host_name(&s.name(), args),
                                                         saved,
                                                     ));
                                                 }
@@ -5735,16 +5712,6 @@ mod tests {
         assert_eq!(ssh[0].title, "Connect bob@example.com");
         let shortcuts = filter_palette(&items, "shortcuts");
         assert!(shortcuts.iter().any(|i| i.action == PaletteAction::OpenShortcuts));
-    }
-
-    #[test]
-    fn bookmark_name_uses_custom_title_or_ssh_destination() {
-        let args = "-i C:\\Users\\ASUS\\.ssh\\sludi_key ubuntu@sludi-prod-wireguard-1";
-        assert_eq!(bookmark_host_name(args, args), "ubuntu@sludi-prod-wireguard-1");
-        assert_eq!(bookmark_host_name("prod wg", args), "prod wg");
-        assert_eq!(bookmark_host_name("user@host -p 2222", "user@host -p 2222"), "user@host");
-        assert_eq!(bookmark_host_name("", "-J jump -p 22 'my host'"), "my host");
-        assert_eq!(bookmark_host_name("", "\"my host\" -o StrictHostKeyChecking=no"), "my host");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! Protected by a bearer token and an Origin check.
 
 use crate::hub::{ClientAccess, Hub, SessionMode, Source, clean};
+use crate::settings::{SavedHost, default_host_name};
 use crate::safety::{self, Class};
 use axum::{
     Router,
@@ -243,8 +244,14 @@ fn tools(bound: Option<u32>) -> Value {
           "inputSchema": { "type": "object", "properties": {} } },
         { "name": "join_session", "description": "Attach to the terminal session whose join code the user gave you (shown on its tab in termshare, e.g. K7QX2M). Returns the session id; this also shares that session with you. Use this first when the user pastes a code.",
           "inputSchema": { "type": "object", "required": ["code"], "properties": { "code": { "type": "string" } } } },
-        { "name": "connect", "description": "Open a new session. ssh_args are passed to ssh (e.g. \"user@host -p 22\"); omit for a local shell. The user may need to approve and type passwords themselves.",
-          "inputSchema": { "type": "object", "properties": { "ssh_args": { "type": "string" } } } },
+        { "name": "list_hosts", "description": "List the user's saved hosts (name, ssh arguments, group, and whether the host is open in a live session).",
+          "inputSchema": { "type": "object", "properties": {} } },
+        { "name": "save_host", "description": "Save an ssh host to the user's Saved hosts list. Give ssh_args, or pass session to save an open ssh session. name and group are optional; a host with the same ssh arguments is updated, not duplicated.",
+          "inputSchema": { "type": "object", "properties": {
+            "ssh_args": { "type": "string", "description": "ssh arguments, e.g. \"user@host -p 2222\"" },
+            "session": sid, "name": { "type": "string" }, "group": { "type": "string" } } } },
+        { "name": "connect", "description": "Open a new session. Pass host to open a saved host by name, or ssh_args to pass to ssh directly (e.g. \"user@host -p 22\"); omit both for a local shell. The user may need to approve this and type passwords themselves.",
+          "inputSchema": { "type": "object", "properties": { "ssh_args": { "type": "string" }, "host": { "type": "string", "description": "Saved host name (or ssh arguments) from list_hosts" } } } },
         { "name": "run_command", "description": "Run a command in the shared shell and wait for it to finish. Returns output and exit code. Assumes a POSIX shell (bash/sh) on the remote.",
           "inputSchema": { "type": "object", "required": ["session", "command"], "properties": {
             "session": sid, "command": { "type": "string" },
@@ -292,6 +299,50 @@ fn skips_approval(mode: SessionMode, class: &Class) -> bool {
     }
 }
 
+/// Find a saved host by name (case-insensitive), or by its exact ssh arguments.
+fn find_saved_host<'a>(hosts: &'a [SavedHost], key: &str) -> Option<&'a SavedHost> {
+    let k = key.trim();
+    if k.is_empty() {
+        return None;
+    }
+    hosts
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case(k))
+        .or_else(|| hosts.iter().find(|h| h.args == k))
+}
+
+/// Add a saved host, or update the existing one with the same ssh arguments.
+/// Returns `(name, updated_existing)`.
+fn save_host_in(
+    hosts: &mut Vec<SavedHost>,
+    ssh_args: &str,
+    name: Option<&str>,
+    group: Option<&str>,
+    session_title: &str,
+) -> (String, bool) {
+    if let Some(h) = hosts.iter_mut().find(|h| h.args == ssh_args) {
+        if let Some(n) = name.filter(|n| !n.trim().is_empty()) {
+            h.name = n.trim().chars().take(60).collect();
+        }
+        if let Some(g) = group {
+            h.group = g.trim().chars().take(40).collect();
+        }
+        return (h.name.clone(), true);
+    }
+    let n: String = match name.filter(|n| !n.trim().is_empty()) {
+        Some(n) => n.trim().chars().take(60).collect(),
+        None => default_host_name(session_title, ssh_args),
+    };
+    hosts.push(SavedHost {
+        name: n.clone(),
+        args: ssh_args.to_string(),
+        group: group.map(|g| g.trim().chars().take(40).collect()).unwrap_or_default(),
+        last_used: None,
+        order: None,
+    });
+    (n, false)
+}
+
 async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &str) -> Value {
     let name = params["name"].as_str().unwrap_or("");
     let args = &params["arguments"];
@@ -326,11 +377,74 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                 .map(|s| {
                     json!({
                         "id": s.id, "name": s.name(), "alive": s.alive.load(Ordering::SeqCst),
-                        "read_only": s.read_only.load(Ordering::SeqCst)
+                        "read_only": s.read_only.load(Ordering::SeqCst), "ssh_args": s.ssh_args
                     })
                 })
                 .collect();
             text(serde_json::to_string_pretty(&list).unwrap(), false)
+        }
+        "list_hosts" => {
+            let hosts = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).hosts.clone();
+            let sessions = hub.sessions();
+            let list: Vec<Value> = hosts
+                .iter()
+                .map(|h| {
+                    let open = sessions
+                        .iter()
+                        .any(|s| s.alive.load(Ordering::SeqCst) && s.ssh_args.as_deref() == Some(h.args.as_str()));
+                    json!({ "name": h.name, "ssh_args": h.args, "group": h.group, "open": open })
+                })
+                .collect();
+            text(serde_json::to_string_pretty(&list).unwrap(), false)
+        }
+        "save_host" => {
+            let raw_args = args["ssh_args"].as_str().map(str::trim).unwrap_or("");
+            let (ssh_args, title) = if !raw_args.is_empty() {
+                (raw_args.to_string(), String::new())
+            } else if let Some(s) = &session {
+                match &s.ssh_args {
+                    Some(a) => (a.clone(), s.name()),
+                    None => {
+                        return text(
+                            "That session is a local shell, not an ssh session. Give ssh_args to save an ssh host.",
+                            true,
+                        );
+                    }
+                }
+            } else if sid.is_some() {
+                return text("unknown session, or it is not shared with AI", true);
+            } else {
+                return text(
+                    "Give ssh_args (for example \"user@host -p 22\"), or pass session to save an open ssh session.",
+                    true,
+                );
+            };
+            let name = args["name"].as_str();
+            let group = args["group"].as_str();
+            let mut saved_name = String::new();
+            let mut updated = false;
+            hub.update_settings(|st| {
+                let (n, u) = save_host_in(&mut st.hosts, &ssh_args, name, group, &title);
+                saved_name = n;
+                updated = u;
+            });
+            hub.log(
+                Source::Ai,
+                agent,
+                sid.unwrap_or(0),
+                format!("{} saved host \"{saved_name}\" (ssh {ssh_args})", if updated { "updated" } else { "added" }),
+            );
+            hub.wake();
+            text(
+                format!(
+                    "{} host \"{}\" (ssh {}). Open it with connect(host = \"{}\").",
+                    if updated { "Updated" } else { "Saved" },
+                    saved_name,
+                    ssh_args,
+                    saved_name
+                ),
+                false,
+            )
         }
         "join_session" => {
             if bound.is_some() {
@@ -348,7 +462,22 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
             if bound.is_some() {
                 return text("connect is not available on a session-bound endpoint", true);
             }
-            let ssh = args["ssh_args"].as_str().filter(|s| !s.trim().is_empty());
+            let host_key = args["host"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            let ssh_owned: Option<String> = if let Some(key) = host_key {
+                let hosts = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).hosts.clone();
+                match find_saved_host(&hosts, key) {
+                    Some(h) => Some(h.args.clone()),
+                    None => {
+                        return text(
+                            format!("Unknown saved host \"{key}\". Call list_hosts to see saved hosts, or pass ssh_args."),
+                            true,
+                        );
+                    }
+                }
+            } else {
+                args["ssh_args"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+            };
+            let ssh = ssh_owned.as_deref();
             let what = match ssh {
                 Some(a) => format!("ssh {a}"),
                 None => "open a local shell".to_string(),
@@ -358,6 +487,19 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
             }
             match hub.spawn(ssh, true) {
                 Ok(s) => {
+                    if let Some(a) = ssh {
+                        let now = chrono::Local::now().to_rfc3339();
+                        hub.update_settings(|st| {
+                            st.recent_hosts.retain(|x| x != a);
+                            st.recent_hosts.insert(0, a.to_string());
+                            st.recent_hosts.truncate(6);
+                            for h in st.hosts.iter_mut() {
+                                if h.args == a {
+                                    h.last_used = Some(now.clone());
+                                }
+                            }
+                        });
+                    }
                     hub.log(Source::Ai, agent, s.id, format!("opened {}", s.name()));
                     text(format!("Opened session {} ({}). If ssh asks for a password, ask the user to type it in the app.", s.id, s.name()), false)
                 }
@@ -452,6 +594,57 @@ mod tests {
         assert!(!skips_approval(SessionMode::TypeOnly, &danger));
         assert!(!skips_approval(SessionMode::ReadOnly, &read));
         assert!(!skips_approval(SessionMode::Private, &normal));
+    }
+
+    fn host(name: &str, args: &str, group: &str) -> SavedHost {
+        SavedHost { name: name.into(), args: args.into(), group: group.into(), last_used: None, order: None }
+    }
+
+    #[test]
+    fn saved_host_lookup_matches_name_or_arguments() {
+        let hosts = vec![host("prod wg", "-i key ubuntu@prod", "work"), host("box", "me@box", "")];
+        assert_eq!(find_saved_host(&hosts, "PROD WG").map(|h| h.args.as_str()), Some("-i key ubuntu@prod"));
+        assert_eq!(find_saved_host(&hosts, " me@box ").map(|h| h.name.as_str()), Some("box"));
+        assert!(find_saved_host(&hosts, "missing").is_none());
+        assert!(find_saved_host(&hosts, "  ").is_none());
+    }
+
+    #[test]
+    fn save_host_adds_then_updates_without_duplicates() {
+        let mut hosts = vec![];
+        let (name, updated) = save_host_in(&mut hosts, "-i key ubuntu@prod", None, Some("work"), "-i key ubuntu@prod");
+        assert_eq!(name, "ubuntu@prod");
+        assert!(!updated);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].group, "work");
+        // Same ssh arguments: update the name and group instead of adding a second host.
+        let (name, updated) = save_host_in(&mut hosts, "-i key ubuntu@prod", Some("Prod WG"), Some(""), "ignored");
+        assert_eq!(name, "Prod WG");
+        assert!(updated);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].name, "Prod WG");
+        assert_eq!(hosts[0].group, "");
+        // A new host keeps its custom name and gets the requested group.
+        let (name, updated) = save_host_in(&mut hosts, "me@box", Some("Box"), None, "");
+        assert_eq!(name, "Box");
+        assert!(!updated);
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(hosts[1].args, "me@box");
+    }
+
+    #[test]
+    fn tools_include_saved_host_tools_and_bound_endpoints_skip_connect() {
+        let all = tools(None);
+        let names: Vec<&str> = all.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        for want in ["list_hosts", "save_host", "connect", "list_sessions"] {
+            assert!(names.contains(&want), "missing tool {want}");
+        }
+        let connect = all.as_array().unwrap().iter().find(|t| t["name"] == "connect").unwrap();
+        assert!(connect["inputSchema"]["properties"]["host"].is_object());
+        let bound = tools(Some(1));
+        let names: Vec<&str> = bound.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert!(!names.contains(&"connect") && !names.contains(&"join_session"));
+        assert!(names.contains(&"list_hosts") && names.contains(&"save_host"));
     }
 
     #[test]

@@ -27,14 +27,18 @@ Every tab has a random **join code** (for example `K7QX2M`) and a **Code** butto
 2. Use that id (or the code itself) as `session` in every other tool.
 3. With no code, call `list_sessions`. It lists only sessions the user shared.
 4. `connect` opens a new session (`ssh_args` like `user@host -p 22`, omit for a local shell). The user may have to approve it and type passwords themselves; never ask for or type passwords.
-5. A per-session endpoint `/mcp/session/<id>` needs no code or id: it is bound to one session.
+5. `list_hosts` shows the user's saved hosts. `connect(host = name)` opens a saved host. `save_host` saves an ssh host (`ssh_args`, optional `name` and `group`), or saves an open ssh session when you pass `session`.
+6. A per-session endpoint `/mcp/session/<id>` needs no code or id: it is bound to one session.
 
 ## Tools
 
 | Tool | Use |
 |---|---|
 | `join_session(code)` | Attach by join code |
-| `list_sessions` | Shared sessions, `alive`, `read_only` |
+| `list_sessions` | Shared sessions, `alive`, `read_only`, `ssh_args` |
+| `list_hosts` | Saved hosts: `name`, `ssh_args`, `group`, `open` |
+| `save_host(ssh_args, name, group, session)` | Save an ssh host, or save an open ssh session |
+| `connect(host, ssh_args)` | Open a saved host or a new ssh session (or a local shell) |
 | `read_screen(session)` | Current screen as text. Do this first. |
 | `run_command(session, command, timeout_secs)` | Run and wait; returns output and exit code |
 | `send_input(session, text)` | Raw keys: `\r` Enter, `\u0003` Ctrl-C. For prompts, editors, REPLs |
