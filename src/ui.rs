@@ -968,7 +968,7 @@ fn session_mode_control(ui: &mut egui::Ui, current: SessionMode) -> Option<Sessi
     let mut picked = None;
     Frame::new().inner_margin(Margin::same(0)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let font = FontId::proportional(12.0);
             for m in SessionMode::ALL {
                 let selected = m == current;
@@ -976,7 +976,7 @@ fn session_mode_control(ui: &mut egui::Ui, current: SessionMode) -> Option<Sessi
                 let text_w = ui
                     .ctx()
                     .fonts_mut(|f| f.layout_no_wrap(m.label().to_string(), font.clone(), fg).size().x);
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(10.0 + 14.0 + 6.0 + text_w + 10.0, 26.0), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(8.0 + 13.0 + 5.0 + text_w + 8.0, 26.0), Sense::click());
                 let fill = if selected {
                     pal().high
                 } else if resp.hovered() {
@@ -986,10 +986,10 @@ fn session_mode_control(ui: &mut egui::Ui, current: SessionMode) -> Option<Sessi
                 };
                 let fg = if !selected && resp.hovered() { pal().on } else { fg };
                 ui.painter().rect_filled(rect, CornerRadius::same(R_SM), fill);
-                    let icon_rect = Rect::from_center_size(Pos2::new(rect.left() + 17.0, rect.center().y), Vec2::splat(14.0));
+                    let icon_rect = Rect::from_center_size(Pos2::new(rect.left() + 15.0, rect.center().y), Vec2::splat(13.0));
                     icons::paint_icon(ui.painter(), icon_rect, mode_icon(m), fg);
                     ui.painter().text(
-                        Pos2::new(rect.left() + 30.0, rect.center().y),
+                        Pos2::new(rect.left() + 27.0, rect.center().y),
                         Align2::LEFT_CENTER,
                         m.label(),
                         font.clone(),
@@ -2430,6 +2430,15 @@ impl App {
         let mut collapse = false;
         let mut toggle_pause = false;
 
+        // AI mode for the current session (moved here from the session toolbar).
+        if let Some(cur) = self.current() {
+            ui.label(small("AI mode", pal().on_var));
+            if let Some(m) = session_mode_control(ui, cur.mode()) {
+                set_session_mode(&hub, &cur, m);
+            }
+            ui.add_space(6.0);
+        }
+
         // Plain text tabs with a short underline on the active one.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
@@ -2761,9 +2770,11 @@ impl App {
         let paused = data.paused;
         let hub = self.hub.clone();
         let pending_count = pending_all.len();
+        let cur_mode = self.current().map(|c| c.mode());
         if self.panel_collapsed {
             let mut expand: Option<RightTab> = None;
             let mut toggle_pause = false;
+            let mut pick_mode: Option<SessionMode> = None;
             egui::Panel::right("side_collapsed")
                 .exact_size(46.0)
                 .show_separator_line(false)
@@ -2802,10 +2813,27 @@ impl App {
                         {
                             toggle_pause = true;
                         }
+                        // AI mode for the current session (moved here from the session toolbar).
+                        if let Some(mode) = cur_mode {
+                            ui.add_space(8.0);
+                            ui.separator();
+                            ui.add_space(2.0);
+                            for m in SessionMode::ALL {
+                                let tip = format!("AI mode: {} · {}", m.label(), mode_description(m));
+                                if icons::icon_button(ui, mode_icon(m), 18, &tip, m == mode).clicked() {
+                                    pick_mode = Some(m);
+                                }
+                            }
+                        }
                     });
                 });
             if toggle_pause {
                 self.toggle_pause();
+            }
+            if let Some(m) = pick_mode
+                && let Some(cur) = self.current()
+            {
+                set_session_mode(&hub, &cur, m);
             }
             if let Some(tab) = expand {
                 self.right_tab = tab;
@@ -2864,19 +2892,6 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 // this row is laid out right to left, so add the pieces in reverse
-                if ui.link("Copy").clicked() {
-                    do_copy_code = true;
-                }
-                ui.label(mono(cur.code.clone()));
-                ui.label(small("Join code", pal().on_var));
-            });
-        });
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            if let Some(m) = session_mode_control(ui, cur.mode()) {
-                set_session_mode(&hub, cur, m);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let resp = icons::icon_button(ui, Icon::Ellipsis, 17, "Session actions: share, rename, split, reconnect, close", false);
                 egui::Popup::menu(&resp).show(|ui| {
                     ui.set_min_width(190.0);
@@ -2924,6 +2939,11 @@ impl App {
                         ui.close();
                     }
                 });
+                if ui.link("Copy").clicked() {
+                    do_copy_code = true;
+                }
+                ui.label(mono(cur.code.clone()));
+                ui.label(small("Join code", pal().on_var));
             });
         });
         if cur.ai_waiting.load(Ordering::SeqCst) {
