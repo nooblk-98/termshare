@@ -75,7 +75,7 @@ Click the gear to open Settings. The full-window settings page has seven section
 
 **Credits & version** shows the installed version and platform, the developer credit, links to the GitHub profile, source code and releases, and the main open-source projects termshare is built with.
 
-**About & diagnostics** shows the version, file locations, **Copy diagnostics** (a bug-report summary that never includes the token), keyboard shortcuts and **Updates**. termshare checks GitHub on start; when a newer version is out, a quiet banner offers **Install update**, with **Later** to hide it for that version. Updates download and install the per-user installer with a restart — no browser and no admin prompt. Open sessions close during the restart. The repository is public, so updates need no account or token.
+**About & diagnostics** shows file locations, **Copy diagnostics** (a bug-report summary that never includes the token), keyboard shortcuts and **Updates**. termshare checks GitHub on start; when a newer version is out, a quiet banner offers **Install update**, with **Later** to hide it for that version. Updates download and install the per-user installer with a restart — no browser and no admin prompt. Open sessions close during the restart. The repository is public, so updates need no account or token.
 
 ### Keyboard shortcuts
 

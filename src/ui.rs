@@ -315,7 +315,7 @@ impl SettingsSection {
             SettingsSection::App => "Window behaviour, startup and session restore.",
             SettingsSection::Recordings => "Record session output and replay it later.",
             SettingsSection::Credits => "App version, developer credits and project links.",
-            SettingsSection::About => "Version, file locations, diagnostics and keyboard shortcuts.",
+            SettingsSection::About => "File locations, updates, diagnostics and keyboard shortcuts.",
         }
     }
 
@@ -1603,20 +1603,23 @@ fn snippet(
         .fill(pal().lowest)
         .stroke(Stroke::new(1.0, pal().outline_var))
         .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::same(8))
+        .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let just = copied.is_some_and(|(k, t)| k == id && t.elapsed() < Duration::from_millis(1800));
+                // Copy button on the right, value on the left, all on one row.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.small_button(if just { "Copied" } else { "Copy" }).clicked() {
                         ui.ctx().copy_text(full.to_string());
                         *copied = Some((id, Instant::now()));
                         ui.ctx().request_repaint_after(Duration::from_millis(1900));
                     }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(mono(shown)).wrap());
+                    });
                 });
             });
-            ui.add(egui::Label::new(mono(shown)).wrap());
         });
 }
 
@@ -2600,13 +2603,17 @@ impl App {
             }
             RightTab::Approvals => {
                 let mut req = hub.require_approval.load(Ordering::SeqCst);
-                if ui
-                    .checkbox(&mut req, "Require approval")
-                    .on_hover_text("Ask before AI actions outside Auto sessions. Closing a session always asks.")
-                    .changed()
-                {
-                    hub.set_require_approval(req);
-                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Require approval").size(14.0).color(pal().on));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if switch(ui, &mut req)
+                            .on_hover_text("Ask before AI actions outside Auto sessions. Closing a session always asks.")
+                            .changed()
+                        {
+                            hub.set_require_approval(req);
+                        }
+                    });
+                });
                 ui.add_space(2.0);
                 egui::ScrollArea::vertical()
                     .id_salt("approvals_scroll")
@@ -2656,21 +2663,22 @@ impl App {
                 let mut sess_ids: Vec<u32> = activity.iter().map(|e| e.session).filter(|n| *n > 0).collect();
                 sess_ids.sort_unstable();
                 sess_ids.dedup();
-                ui.horizontal_wrapped(|ui| {
+                let filter_w = ((ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0).max(60.0);
+                ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("act_agent")
-                        .selected_text(self.act_agent.clone().unwrap_or_else(|| "All agents".into()))
-                        .width(84.0)
+                        .selected_text(self.act_agent.clone().unwrap_or_else(|| "Any agent".into()))
+                        .width(filter_w)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.act_agent, None, "All agents");
+                            ui.selectable_value(&mut self.act_agent, None, "Any agent");
                             for a in &agents {
                                 ui.selectable_value(&mut self.act_agent, Some(a.clone()), a);
                             }
                         });
                     egui::ComboBox::from_id_salt("act_session")
-                        .selected_text(self.act_session.map(|s| format!("#{s}")).unwrap_or_else(|| "All sessions".into()))
-                        .width(78.0)
+                        .selected_text(self.act_session.map(|s| format!("#{s}")).unwrap_or_else(|| "Any session".into()))
+                        .width(filter_w)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.act_session, None, "All sessions");
+                            ui.selectable_value(&mut self.act_session, None, "Any session");
                             for s in &sess_ids {
                                 ui.selectable_value(&mut self.act_session, Some(*s), format!("#{s}"));
                             }
@@ -4446,9 +4454,6 @@ impl App {
                                             switch(ui, &mut st.notifications);
                                         });
                                     });
-                                    settings_group(ui, "Sessions", "Each open session keeps its own AI mode in its toolbar and in the Agents panel.", |ui| {
-                                        ui.label(small("Private: agents cannot see the session. Read-only: agents may look and run read-only commands. Type-only: agents type commands and you press Enter. Auto: full access; agents run any command and type input without asking. Closing a session always asks.", pal().on_var));
-                                    });
                                 }
                                 SettingsSection::Recordings => {
                                     settings_group(ui, "Recording", "Sessions record output only (your keystrokes are never recorded).", |ui| {
@@ -4497,7 +4502,6 @@ impl App {
                                     settings_group(ui, "Version", "The release of termshare installed on this PC.", |ui| {
                                         ui.label(RichText::new(format!("termshare {}", env!("CARGO_PKG_VERSION"))).strong().size(18.0));
                                         ui.add_space(6.0);
-                                        info_row(ui, "Version", env!("CARGO_PKG_VERSION"));
                                         info_row(ui, "Platform", &format!("{} {}", std::env::consts::OS, std::env::consts::ARCH));
                                     });
                                     settings_group(ui, "Developer credits", "The developer and the source behind termshare.", |ui| {
@@ -4526,14 +4530,7 @@ impl App {
                                 }
                                 SettingsSection::About => {
                                     self.settings_updates(ui);
-                                    let status = self.hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                                    let port = std::fs::read_to_string(crate::settings::port_file()).unwrap_or_else(|_| "unknown".into());
-                                    settings_group(ui, "About", "", |ui| {
-                                        ui.label(RichText::new(format!("termshare {}", env!("CARGO_PKG_VERSION"))).size(14.0));
-                                        ui.add_space(4.0);
-                                        info_row(ui, "Platform", &format!("{} {}", std::env::consts::OS, std::env::consts::ARCH));
-                                        info_row(ui, "MCP server", &status);
-                                        info_row(ui, "MCP port", port.trim());
+                                    settings_group(ui, "File locations", "Where termshare keeps its data on this PC.", |ui| {
                                         info_row(ui, "Data folder", &crate::settings::data_dir().display().to_string());
                                         info_row(ui, "Token file", &crate::mcp::token_path().display().to_string());
                                     });
@@ -4737,7 +4734,10 @@ impl App {
             "Terminal font",
             "Font choices fall back to your system monospace if the selected font is not installed.",
             |ui| {
-                settings_row(ui, "Font", "", |ui| {
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(Vec2::new(90.0, 20.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(RichText::new("Font").size(14.0).color(pal().on));
+                    });
                     egui::ComboBox::from_id_salt("settings_font")
                         .selected_text(font_preset(&st.font_family).label)
                         .width(230.0)
@@ -4748,7 +4748,10 @@ impl App {
                         });
                 });
                 ui.add_space(4.0);
-                settings_row(ui, "Font size", "", |ui| {
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(Vec2::new(90.0, 20.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(RichText::new("Font size").size(14.0).color(pal().on));
+                    });
                     ui.spacing_mut().slider_width = 220.0;
                     styled_slider(ui, egui::Slider::new(&mut st.font_size, 10.0..=26.0).step_by(1.0));
                 });
@@ -4838,7 +4841,7 @@ impl App {
         settings_group(
             ui,
             "Session modes",
-            "Each session has its own AI mode in its toolbar and in the Agents panel.",
+            "Each open session keeps its own AI mode in its toolbar and in the Agents panel. Closing a session always asks.",
             |ui| {
                 for (mode, desc) in [
                     (SessionMode::Private, "Agents cannot see the session."),
@@ -4871,17 +4874,12 @@ impl App {
             "Server",
             "Agents connect on the loopback address only. The token is required for every call.",
             |ui| {
-                ui.horizontal(|ui| {
-                    if listening {
-                        pill(ui, pal().success, "Listening", pal().success);
-                    } else {
-                        pill(ui, pal().error, "Not listening", pal().error);
-                    }
-                    ui.label(mono(status.clone()));
-                });
+                if listening {
+                    pill(ui, pal().success, "Listening", pal().success);
+                } else {
+                    pill(ui, pal().error, "Not listening", pal().error);
+                }
                 ui.add_space(6.0);
-                snippet(ui, "settings_url", "Endpoint", &status, &status, &mut self.copied);
-                ui.add_space(4.0);
                 snippet(
                     ui,
                     "settings_tok",
@@ -4890,11 +4888,6 @@ impl App {
                     &format!("Authorization: Bearer {token}"),
                     &mut self.copied,
                 );
-                ui.add_space(8.0);
-                if secondary_btn(ui, "Copy endpoint", false).clicked() {
-                    ui.ctx().copy_text(status.clone());
-                    self.toast("Endpoint copied");
-                }
             },
         );
         settings_group(
@@ -5507,7 +5500,7 @@ fn theme_card(ui: &mut egui::Ui, th: &TerminalTheme, selected: bool) -> egui::Re
         let stroke = if selected { Stroke::new(2.0, pal().primary) } else { Stroke::new(1.0, pal().outline_var) };
         p.rect_stroke(rect, CornerRadius::same(R_CTRL), stroke, egui::StrokeKind::Inside);
         p.text(
-            Pos2::new(rect.left() + 10.0, rect.top() + 9.0),
+            Pos2::new(rect.left() + 14.0, rect.top() + 12.0),
             Align2::LEFT_TOP,
             "user@host:~$ ls",
             FontId::monospace(12.0),
@@ -5517,10 +5510,10 @@ fn theme_card(ui: &mut egui::Ui, th: &TerminalTheme, selected: bool) -> egui::Re
             .iter()
             .enumerate()
         {
-            p.circle_filled(Pos2::new(rect.left() + 14.0 + i as f32 * 14.0, rect.top() + 40.0), 4.5, *col);
+            p.circle_filled(Pos2::new(rect.left() + 18.0 + i as f32 * 14.0, rect.top() + 44.0), 4.5, *col);
         }
         p.text(
-            Pos2::new(rect.left() + 10.0, rect.bottom() - 8.0),
+            Pos2::new(rect.left() + 14.0, rect.bottom() - 10.0),
             Align2::LEFT_BOTTOM,
             th.name,
             FontId::proportional(12.0),
