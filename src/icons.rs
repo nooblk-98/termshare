@@ -199,8 +199,17 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         if sp.dot {
             painter.circle_filled(map(&sp.pts[0]), cap.max(0.55), color);
         } else if sp.closed {
-            let pts: Vec<Pos2> = sp.pts.iter().map(map).collect();
-            painter.add(egui::Shape::closed_line(pts, stroke));
+            // Closed outlines are drawn as open polylines with a round cap at the seam:
+            // egui's closed-line miter join explodes on sharp cusps (e.g. the Robot star).
+            let mut pts: Vec<Pos2> = sp.pts.iter().map(map).collect();
+            pts.dedup_by(|a, b| a.distance(*b) < 0.01);
+            if pts.len() >= 2 {
+                if pts[0].distance(*pts.last().unwrap()) > 0.01 {
+                    pts.push(pts[0]);
+                }
+                painter.circle_filled(pts[0], cap, color);
+                painter.add(egui::Shape::line(pts, stroke));
+            }
         } else {
             let pts: Vec<Pos2> = sp.pts.iter().map(map).collect();
             if let (Some(first), Some(last)) = (pts.first(), pts.last()) {
