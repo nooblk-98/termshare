@@ -15,7 +15,15 @@
 
 termshare is a Windows app for SSH and local terminals. Open a session, hand it to an AI agent such as Claude Code, Codex or OpenCode, and both of you work in the same live shell. You see every command the agent types as it happens, and nothing risky runs without your OK.
 
-![termshare in dark theme: an AI agent asks for approval before running a command](assets/screenshots/approval-dark.png)
+## Screenshots
+
+![Light theme: hosts sidebar, a local PowerShell session and the Overview panel](assets/screenshots/main-light.png)
+
+*Light theme: saved hosts on the left, your terminal in the middle, agent controls on the right.*
+
+![Dark theme: an AI agent asks for approval before running a command](assets/screenshots/approval-dark.png)
+
+*Dark theme: the agent waits for your OK before a command runs.*
 
 ## Why termshare
 
@@ -75,8 +83,6 @@ Closing a session always asks, in every mode. **Pause AI** stops all agents at o
 - **Themes.** Light or dark interface, four terminal themes and several fonts.
 - **Notifications and tray.** Get a Windows notification when an approval is waiting, and keep termshare running in the tray.
 - **Automatic updates.** New versions install in the background without closing your sessions.
-
-![termshare in light theme with the hosts sidebar, a local PowerShell session and the Overview panel](assets/screenshots/main-light.png)
 
 ### Keyboard shortcuts
 
