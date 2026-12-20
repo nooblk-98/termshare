@@ -283,7 +283,29 @@ pub fn icon_link_button(ui: &mut Ui, icon: Icon, text: &str) -> Response {
 
 /// Pill/button with a painted icon and text (used instead of ad-hoc glyphs).
 pub fn icon_text_button(ui: &mut Ui, icon: Icon, text: &str, primary: bool, full: bool) -> Response {
-    let font = FontId::proportional(13.5);
+    icon_text_button_with(ui, icon, text, primary, full, 13.5, 28.0, 16.0, 6.0, 8.0, 60.0)
+}
+
+/// Compact pill/button for dense status rows: small font, low height.
+pub fn icon_text_button_small(ui: &mut Ui, icon: Icon, text: &str, primary: bool) -> Response {
+    icon_text_button_with(ui, icon, text, primary, false, 11.5, 22.0, 12.0, 4.0, 6.0, 0.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn icon_text_button_with(
+    ui: &mut Ui,
+    icon: Icon,
+    text: &str,
+    primary: bool,
+    full: bool,
+    font_size: f32,
+    height: f32,
+    icon_size: f32,
+    gap: f32,
+    pad_x: f32,
+    min_w: f32,
+) -> Response {
+    let font = FontId::proportional(font_size);
     let text_color = if primary { pal().on_primary } else { pal().on };
     let text_w = ui
         .ctx()
@@ -291,9 +313,9 @@ pub fn icon_text_button(ui: &mut Ui, icon: Icon, text: &str, primary: bool, full
     let w = if full {
         ui.available_width()
     } else {
-        (text_w + 16.0 + 6.0 + 20.0).max(60.0)
+        (text_w + icon_size + gap + pad_x * 2.0).max(min_w)
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, height), Sense::click());
     let fill = if primary {
         if resp.hovered() { pal().primary.linear_multiply(0.88) } else { pal().primary }
     } else if resp.hovered() {
@@ -306,12 +328,12 @@ pub fn icon_text_button(ui: &mut Ui, icon: Icon, text: &str, primary: bool, full
     if !primary {
         ui.painter().rect_stroke(rect, corner, Stroke::new(1.0, pal().outline_var), egui::StrokeKind::Inside);
     }
-    let group_w = 16.0 + 6.0 + text_w;
+    let group_w = icon_size + gap + text_w;
     let start_x = rect.center().x - group_w * 0.5;
-    let icon_rect = Rect::from_center_size(Pos2::new(start_x + 8.0, rect.center().y), Vec2::splat(16.0));
+    let icon_rect = Rect::from_center_size(Pos2::new(start_x + icon_size * 0.5, rect.center().y), Vec2::splat(icon_size));
     paint_icon(ui.painter(), icon_rect, icon, text_color);
     ui.painter().text(
-        Pos2::new(start_x + 22.0, rect.center().y),
+        Pos2::new(start_x + icon_size + gap, rect.center().y),
         Align2::LEFT_CENTER,
         text,
         font,

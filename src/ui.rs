@@ -2978,7 +2978,7 @@ impl App {
                     pal().on,
                 ));
                 ui.label(mono(fmt_elapsed(r.started.elapsed())).color(col));
-                if icons::icon_text_button(ui, Icon::Stop, "Stop", false, false)
+                if icons::icon_text_button_small(ui, Icon::Stop, "Stop", false)
                     .on_hover_text("Send Ctrl-C to stop this command")
                     .clicked()
                 {
