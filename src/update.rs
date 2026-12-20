@@ -46,7 +46,7 @@ impl Updater {
         matches!(self.phase, Phase::Checking | Phase::Downloading { .. } | Phase::Installing { .. })
     }
 
-    /// Back to Idle, so the About page checks again (used after the token changes).
+    /// Back to Idle, so the About page can check again.
     pub fn reset(&mut self) {
         if !self.busy() {
             self.phase = Phase::Idle;
@@ -145,46 +145,6 @@ fn hide_console(cmd: &mut Command) {
 #[cfg(not(windows))]
 fn hide_console(_cmd: &mut Command) {}
 
-/// Path of the saved GitHub token (only needed while the repository is private).
-pub fn token_path() -> PathBuf {
-    crate::settings::data_dir().join("github_token")
-}
-
-/// Token from TERMSHARE_GITHUB_TOKEN or the saved token file.
-pub fn load_token() -> Option<String> {
-    if let Ok(t) = std::env::var("TERMSHARE_GITHUB_TOKEN") {
-        let t = t.trim().to_string();
-        if !t.is_empty() {
-            return Some(t);
-        }
-    }
-    let t = std::fs::read_to_string(token_path()).ok()?.trim().to_string();
-    if t.is_empty() { None } else { Some(t) }
-}
-
-pub fn has_token() -> bool {
-    load_token().is_some()
-}
-
-/// Save a token, or remove the saved token when `token` is empty.
-pub fn save_token(token: &str) -> Result<(), String> {
-    let path = token_path();
-    let token = token.trim();
-    if token.is_empty() {
-        if path.exists() {
-            std::fs::remove_file(&path).map_err(|e| format!("Could not remove the token: {e}"))?;
-        }
-        return Ok(());
-    }
-    crate::settings::write_atomic(&path, token.as_bytes()).map_err(|e| format!("Could not save the token: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
-}
-
 fn curl_error(out: &std::process::Output) -> String {
     let err = String::from_utf8_lossy(&out.stderr);
     let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("network error").trim();
@@ -192,13 +152,10 @@ fn curl_error(out: &std::process::Output) -> String {
 }
 
 /// GET a text URL. Returns (HTTP status, body).
-fn http_get(url: &str, token: Option<&str>) -> Result<(u16, Vec<u8>), String> {
+fn http_get(url: &str) -> Result<(u16, Vec<u8>), String> {
     let ua = format!("termshare/{CURRENT}");
     let mut cmd = Command::new(CURL);
     cmd.args(["-sS", "--max-time", "30", "-H", &ua, "-H", "Accept: application/vnd.github+json", "-w", "\n%{http_code}"]);
-    if let Some(t) = token {
-        cmd.args(["-H", &format!("Authorization: Bearer {t}")]);
-    }
     cmd.arg(url);
     hide_console(&mut cmd);
     let out = cmd.output().map_err(|e| format!("Could not run curl: {e}"))?;
@@ -216,15 +173,11 @@ fn http_get(url: &str, token: Option<&str>) -> Result<(u16, Vec<u8>), String> {
 
 fn fetch_latest() -> Result<Option<(String, String)>, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let token = load_token();
-    let (status, body) = http_get(&url, token.as_deref())?;
+    let (status, body) = http_get(&url)?;
     match status {
         200 => parse_release(&body, CURRENT),
-        404 if token.is_none() => Err(
-            "GitHub returned 404. If the repository is private, add a read-only GitHub token below.".into(),
-        ),
-        404 => Err("GitHub returned 404. Check that the token can read nooblk-98/termshare.".into()),
-        401 | 403 => Err(format!("GitHub refused the token (HTTP {status}). Check that it can read the repository.")),
+        404 => Err("GitHub returned 404. The release feed was not found.".into()),
+        401 | 403 => Err(format!("GitHub refused the request (HTTP {status}).")),
         other => Err(format!("GitHub returned HTTP {other}.")),
     }
 }
@@ -307,16 +260,13 @@ fn download_installer(version: &str, url: &str) -> Result<PathBuf, String> {
     let dest = path.to_string_lossy().to_string();
     let mut cmd = Command::new(CURL);
     cmd.args(["-fL", "-sS", "--retry", "2", "--max-time", "600", "-o", &dest, "-w", "%{http_code}"]);
-    if let Some(t) = load_token() {
-        cmd.args(["-H", &format!("Authorization: Bearer {t}")]);
-    }
     cmd.arg(url);
     hide_console(&mut cmd);
     let out = cmd.output().map_err(|e| format!("Could not run curl: {e}"))?;
     if !out.status.success() {
         let code = String::from_utf8_lossy(&out.stdout).trim().to_string();
         return Err(if code == "404" {
-            "Download failed (HTTP 404). Check the GitHub token in Settings.".into()
+            "Download failed (HTTP 404). The release asset was not found.".into()
         } else {
             format!("Download failed: {}", curl_error(&out))
         });

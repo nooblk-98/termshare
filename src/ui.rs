@@ -546,8 +546,6 @@ pub struct App {
     narrow_hosts_override: bool,
     hosts_effective_collapsed: bool,
     updater: crate::update::Updater,
-    /// Text typed into the GitHub token field in Settings → About (never filled from disk).
-    gh_token_edit: String,
     /// Last known normal window geometry: outer position, inner size, maximized.
     window_geom: (Option<[f32; 2]>, Option<[f32; 2]>, bool),
     window_geom_dirty: Option<Instant>,
@@ -695,7 +693,6 @@ impl App {
             narrow_hosts_override: false,
             hosts_effective_collapsed: false,
             updater: Default::default(),
-            gh_token_edit: String::new(),
             window_geom: (window_pos, window_size, window_maximized),
             window_geom_dirty: None,
             tabs_scroll_selected: None,
@@ -4635,9 +4632,7 @@ impl App {
     fn settings_updates(&mut self, ui: &mut egui::Ui) {
         use crate::update::Phase;
         let phase = self.updater.phase().clone();
-        let has_token = crate::update::has_token();
-        let mut token_edit = std::mem::take(&mut self.gh_token_edit);
-        let mut act: Option<u8> = None; // 0 = check, 1 = download, 2 = install, 3 = save token, 4 = remove token
+        let mut act: Option<u8> = None; // 0 = check, 1 = download, 2 = install
         settings_group(
             ui,
             "Updates",
@@ -4695,63 +4690,12 @@ impl App {
                         }
                     }
                 }
-                ui.add_space(12.0);
-                ui.label(small(
-                    if has_token {
-                        "GitHub token: saved in the app data folder."
-                    } else {
-                        "GitHub token: not set (not needed while the repository is public)."
-                    },
-                    pal().on_var,
-                ));
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut token_edit)
-                            .align(egui::Align2::LEFT_CENTER)
-                            .password(true)
-                            .desired_width(300.0)
-                            .hint_text("github_pat_…"),
-                    );
-                    if secondary_btn(ui, "Save token", false).clicked() {
-                        act = Some(3);
-                    }
-                    if has_token && secondary_btn(ui, "Remove token", false).clicked() {
-                        act = Some(4);
-                    }
-                });
-                ui.label(small(
-                    "Only needed if the repository becomes private: a fine-grained token for nooblk-98/termshare with Contents: Read-only.",
-                    pal().on_var,
-                ));
             },
         );
-        self.gh_token_edit = token_edit;
         match (act, phase) {
             (Some(0), _) => self.updater.check(),
             (Some(1), Phase::Available { version, url }) => self.updater.download(&version, &url),
             (Some(2), Phase::Ready { version, path }) => self.updater.install(&version, &path),
-            (Some(3), _) => {
-                if self.gh_token_edit.trim().is_empty() {
-                    self.toast("Paste a GitHub token first");
-                } else {
-                    match crate::update::save_token(&self.gh_token_edit) {
-                        Ok(()) => {
-                            self.gh_token_edit.clear();
-                            self.updater.reset();
-                            self.toast("GitHub token saved");
-                        }
-                        Err(e) => self.toast(e),
-                    }
-                }
-            }
-            (Some(4), _) => match crate::update::save_token("") {
-                Ok(()) => {
-                    self.updater.reset();
-                    self.toast("GitHub token removed");
-                }
-                Err(e) => self.toast(e),
-            },
             _ => {}
         }
     }

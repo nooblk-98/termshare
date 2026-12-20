@@ -127,7 +127,7 @@ termshare hosts a local HTTP MCP server for AI agents.
 - **Passwords stay yours.** termshare never gives credentials to the AI. You type SSH passwords in the terminal.
 - **Visible actions.** Agent actions and your control changes are logged in **Activity**; your own terminal keystrokes are never logged or recorded.
 - **Revoke access.** Use **Pause**, **Disconnect**, **Regenerate token** or **Pause AI** at any time. The token masks itself in the UI and is never included in diagnostics.
-- **Files.** Everything lives in `%APPDATA%\termshare`: `settings.json`, `token` (owner-only permissions on Unix), `port`, `error.log`, `recordings\` and an optional `github_token` for updates. Settings and token writes are atomic; write errors go to `error.log`.
+- **Files.** Everything lives in `%APPDATA%\termshare`: `settings.json`, `token` (owner-only permissions on Unix), `port`, `error.log` and `recordings\`. Settings and token writes are atomic; write errors go to `error.log`.
 
 ## Build from source
 
@@ -165,7 +165,6 @@ Dev options:
 | `TERMSHARE_PORT` | Use a different MCP port |
 | `TERMSHARE_SHELL`, `TERMSHARE_SHELL_ARGS` | Choose the local shell program, e.g. Git Bash or `wsl.exe` |
 | `TERMSHARE_DATA` | Use a separate folder for settings, token, logs and recordings |
-| `TERMSHARE_GITHUB_TOKEN` | Override the saved updater token |
 
 ## Known limits
 
