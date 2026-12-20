@@ -97,6 +97,9 @@ pub fn paths(icon: Icon) -> &'static [&'static str] {
         Icon::ArrowLeft => &[
             "M21 12L3 12M3 12L11.5 3.5M3 12L11.5 20.5",
         ],
+        Icon::Bookmark => &[
+            "M5 3H19V21L12 16L5 21V3Z",
+        ],
         Icon::Folders => &[
             "M6 18.01L6.01 17.9989",
             "M6 6.01L6.01 5.99889",

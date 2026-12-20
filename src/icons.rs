@@ -39,9 +39,10 @@ pub enum Icon {
     SunLight,
     HalfMoon,
     ArrowLeft,
+    Bookmark,
 }
 
-const ICON_COUNT: usize = 32;
+const ICON_COUNT: usize = 33;
 static CACHE: [OnceLock<Vec<Subpath>>; ICON_COUNT] = [const { OnceLock::new() }; ICON_COUNT];
 
 /// One SVG subpath, flattened to points in the 24x24 view box.
@@ -348,6 +349,7 @@ mod tests {
             Icon::SunLight,
             Icon::HalfMoon,
             Icon::ArrowLeft,
+            Icon::Bookmark,
         ] {
             let sp = subpaths(icon);
             assert!(!sp.is_empty(), "{icon:?} has no subpaths");

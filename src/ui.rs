@@ -1698,6 +1698,32 @@ fn host_is_open(host: &SavedHost, sessions: &[Arc<Session>]) -> bool {
     })
 }
 
+/// Name for a host saved from an open session: the custom session name when the
+/// user set one, else the ssh destination (the first non-option argument of the
+/// ssh arguments, skipping the values of options such as `-i` and `-p`).
+fn bookmark_host_name(session_name: &str, args: &str) -> String {
+    let title = session_name.trim();
+    if !title.is_empty() && title != args.trim() {
+        return title.chars().take(40).collect();
+    }
+    const VALUE_OPTS: [&str; 21] = [
+        "-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w",
+    ];
+    let mut skip_value = false;
+    for tok in crate::hub::split_args(args) {
+        if skip_value {
+            skip_value = false;
+            continue;
+        }
+        if tok.starts_with('-') {
+            skip_value = VALUE_OPTS.contains(&tok.as_str());
+            continue;
+        }
+        return tok.chars().take(40).collect();
+    }
+    shorten(if title.is_empty() { args.trim() } else { title }, 40)
+}
+
 fn build_palette_items(
     sessions: &[Arc<Session>],
     hosts: &[SavedHost],
@@ -2046,6 +2072,7 @@ impl App {
         let mut group_toggle: Option<String> = None;
         let mut open_args: Option<String> = None;
         let mut forget_idx: Option<usize> = None;
+        let mut bookmark_click: Option<(String, String, bool)> = None;
         let mut import_clicked = false;
         let mut add_clicked = false;
         let mut spawn_local = false;
@@ -2101,6 +2128,8 @@ impl App {
                 for s in &sessions {
                     let alive = s.alive.load(Ordering::SeqCst);
                     let picked = self.selected == Some(s.id);
+                    let ssh_args = s.ssh_args.clone();
+                    let mut bookmark_rect: Option<Rect> = None;
                     let row = Frame::new()
                         .fill(if picked { pal().high } else { Color32::TRANSPARENT })
                         .stroke(Stroke::NONE)
@@ -2112,13 +2141,44 @@ impl App {
                                 dot(ui, if alive { pal().success } else { pal().error });
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 2.0;
-                                    ui.label(RichText::new(shorten(&s.name(), 22)).size(14.0));
-                                    let addr = s.ssh_args.clone().unwrap_or_else(|| "local shell".to_string());
-                                    ui.label(mono(shorten(&addr, 26)).color(pal().on_var));
+                                    ui.horizontal(|ui| {
+                                        let name_max = if ssh_args.is_some() { 18 } else { 22 };
+                                        ui.label(RichText::new(shorten(&s.name(), name_max)).size(14.0));
+                                        if let Some(args) = &ssh_args {
+                                            let saved = hosts.iter().any(|h| h.args == *args);
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                let tip = if saved {
+                                                    "Saved in hosts · Click to remove"
+                                                } else {
+                                                    "Bookmark this host · Save it to Saved hosts"
+                                                };
+                                                let resp = icons::icon_button(ui, Icon::Bookmark, 12, tip, saved);
+                                                bookmark_rect = Some(resp.rect);
+                                                if resp.clicked() {
+                                                    bookmark_click = Some((
+                                                        args.clone(),
+                                                        bookmark_host_name(&s.name(), args),
+                                                        saved,
+                                                    ));
+                                                }
+                                            });
+                                        }
+                                    });
+                                    let addr = ssh_args.clone().unwrap_or_else(|| "local shell".to_string());
+                                    let addr_max = if ssh_args.is_some() { 22 } else { 26 };
+                                    ui.label(mono(shorten(&addr, addr_max)).color(pal().on_var));
                                 });
                             });
                         });
-                    if row.response.interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    // The click area stops before the bookmark button, so a bookmark click never selects the row.
+                    let mut click_rect = row.response.rect;
+                    if let Some(br) = bookmark_rect {
+                        click_rect.max.x = br.left() - 2.0;
+                    }
+                    let resp = ui
+                        .interact(click_rect, ui.scope_id().with(("open_session", s.id)), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.clicked() {
                         self.selected = Some(s.id);
                     }
                     ui.add_space(2.0);
@@ -2334,6 +2394,36 @@ impl App {
                     st.hosts.remove(idx);
                 }
             });
+        }
+        if let Some((args, name, saved)) = bookmark_click {
+            if saved {
+                let mut removed = String::new();
+                hub.update_settings(|st| {
+                    if let Some(pos) = st.hosts.iter().position(|h| h.args == args) {
+                        removed = st.hosts.remove(pos).name;
+                    }
+                });
+                if !removed.is_empty() {
+                    self.toast(format!("Removed {removed} from saved hosts"));
+                }
+            } else {
+                let mut added = String::new();
+                hub.update_settings(|st| {
+                    if !st.hosts.iter().any(|h| h.args == args) {
+                        st.hosts.push(SavedHost {
+                            name: name.clone(),
+                            args: args.clone(),
+                            group: String::new(),
+                            last_used: None,
+                            order: None,
+                        });
+                        added = name.clone();
+                    }
+                });
+                if !added.is_empty() {
+                    self.toast(format!("Saved {added} to saved hosts"));
+                }
+            }
         }
         if import_clicked {
             let found = crate::settings::import_ssh_config();
@@ -5649,6 +5739,16 @@ mod tests {
         assert_eq!(ssh[0].title, "Connect bob@example.com");
         let shortcuts = filter_palette(&items, "shortcuts");
         assert!(shortcuts.iter().any(|i| i.action == PaletteAction::OpenShortcuts));
+    }
+
+    #[test]
+    fn bookmark_name_uses_custom_title_or_ssh_destination() {
+        let args = "-i C:\\Users\\ASUS\\.ssh\\sludi_key ubuntu@sludi-prod-wireguard-1";
+        assert_eq!(bookmark_host_name(args, args), "ubuntu@sludi-prod-wireguard-1");
+        assert_eq!(bookmark_host_name("prod wg", args), "prod wg");
+        assert_eq!(bookmark_host_name("user@host -p 2222", "user@host -p 2222"), "user@host");
+        assert_eq!(bookmark_host_name("", "-J jump -p 22 'my host'"), "my host");
+        assert_eq!(bookmark_host_name("", "\"my host\" -o StrictHostKeyChecking=no"), "my host");
     }
 
     #[test]

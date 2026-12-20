@@ -42,7 +42,7 @@ If an older all-users copy exists in `C:\Program Files\termshare`, remove it onc
 
 ### Session workspace
 
-- **Hosts sidebar.** Quick connect, saved hosts with search and groups, and **Import ~/.ssh/config**. Click a group header to fold or open the group; folded groups stay folded. Drag a host onto another host in its group to change the order. Right-click a saved host to open it in a new session, rename it, set its group or forget it.
+- **Hosts sidebar.** Quick connect, saved hosts with search and groups, and **Import ~/.ssh/config**. Each open ssh session in **Open now** has a bookmark button: click it to save the host to **Saved hosts**, and click it again to remove the host. Click a group header to fold or open the group; folded groups stay folded. Drag a host onto another host in its group to change the order. Right-click a saved host to open it in a new session, rename it, set its group or forget it.
 - **Layout.** Collapsible hosts sidebar on the left, the terminal in the middle, and a resizable right panel with tabs **Overview**, **Agents**, **Approvals** and **Activity**. Panel width, collapse state, window size and window position are remembered. In narrow windows the sidebar auto-collapses and the right panel shrinks so the terminal keeps usable columns.
 - **Session tabs.** Open sessions sit in a tab strip that scrolls sideways when there are many tabs and keeps the active tab in view. The tab dot shows an agent at work: amber while an approval waits, and the agent colour while it runs or types.
 - **Session toolbar.** Session name, host, uptime, terminal size, join code with copy button, and the AI mode control. While an agent command runs, the tab shows the command, elapsed time and a **Stop** button (sends Ctrl-C).

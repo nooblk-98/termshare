@@ -1189,7 +1189,7 @@ impl Hub {
 
 /// Split an argument string like a shell does: spaces separate words, and
 /// single or double quotes keep spaces inside one word.
-fn split_args(s: &str) -> Vec<String> {
+pub(crate) fn split_args(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
