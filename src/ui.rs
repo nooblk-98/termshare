@@ -5245,27 +5245,6 @@ impl App {
                     }
                 });
         }
-        let shared = s.shared.load(Ordering::SeqCst);
-        if shared {
-            // Coloured border per agent: running agent, else typing agent, else the
-            // agent that last touched this session.
-            let typing = {
-                let who = s.typing_agent.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                if s.ai_typing.load(Ordering::SeqCst) && !who.is_empty() { Some(who) } else { None }
-            };
-            let agent = s
-                .running()
-                .map(|r| r.agent)
-                .or(typing)
-                .or_else(|| s.marks.lock().unwrap_or_else(|e| e.into_inner()).last().map(|m| m.agent.clone()))
-                .unwrap_or_else(|| "AI".to_string());
-            painter.rect_stroke(
-                full,
-                4.0,
-                Stroke::new(1.5, agent_color(&agent)),
-                egui::StrokeKind::Inside,
-            );
-        }
         let mut url_to_open: Option<String> = None;
         if let Some((cr, cc)) = ctrl_click_cell
             && let Some(line) = screen.rows(0, scols).nth(cr as usize)

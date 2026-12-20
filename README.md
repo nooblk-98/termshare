@@ -59,7 +59,7 @@ If an older all-users copy exists in `C:\Program Files\termshare`, remove it onc
 - **Connected agents.** See each live MCP client, its first and last activity, call count and the sessions it touched. **Pause** refuses that agent's tool calls; **Resume** lifts the pause; **Disconnect** revokes its `Mcp-Session-Id` until it re-initializes.
 - **Approvals.** Pending commands appear inline in the terminal where they would run, and at the top of **Overview** and **Approvals**. Each card shows the agent, session, command and a risk label (Read-only, Normal or Dangerous with the reason). Click a card header to give it keyboard focus, then press **Enter** to allow once or **Esc** to deny. Approvals wait for Allow or Deny when **Require my approval** is on; you can optionally skip approval for clearly read-only commands.
 - **Hard stops.** **Dangerous commands** (`rm -rf`, `dd`, `shutdown`, `curl | sh`, `sudo -i`, force pushes and similar) always ask for approval. Closing a session also always asks. Global **Pause AI** and **Regenerate token** stop every agent.
-- **Shared session markers.** Shared sessions get a coloured border per agent, an "AI is typing…" hint, and every action in the **Activity** tab (filterable by agent, session and status, exportable as JSONL or a Markdown runbook).
+- **Shared session markers.** Shared sessions show an "AI is typing…" hint, and every action appears in the **Activity** tab (filterable by agent, session and status, exportable as JSONL or a Markdown runbook).
 
 ### Terminal
 
