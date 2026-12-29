@@ -32,7 +32,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build release
-        run: cargo build --release --locked
+        run: cargo test && cargo build --release
 
       - name: Install Inno Setup if missing
         shell: pwsh
@@ -64,7 +64,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: termshare-windows
-          path: dist/*
+          path: |
+            dist/*
+            Cargo.lock
 
       - name: Publish GitHub release
         if: github.ref_type == 'tag'
