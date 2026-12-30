@@ -7,6 +7,7 @@ mod icon_svg;
 mod icons;
 mod mcp;
 mod notify;
+mod reuse;
 mod safety;
 mod settings;
 mod timeline;

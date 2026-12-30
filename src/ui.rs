@@ -1358,7 +1358,7 @@ Tools (all via method \"tools/call\"):
   list_sessions            - shared sessions (with ssh arguments)
   list_hosts               - saved hosts: name, ssh arguments, group, open
   save_host(ssh_args, name, group) - save an ssh host to Saved hosts; pass session to save an open ssh session
-  connect(host | ssh_args) - open a new session from a saved host name or ssh arguments (omit both for a local shell)
+  connect(host | ssh_args, new_session) - get a session from a saved host name or ssh arguments (omit both for a local shell); returns one that is already open there when it is free, new_session=true always opens another
   read_screen(session)     - what is on screen right now
   read_output(session, since) - raw output since a byte cursor (returns the next cursor)
   run_command(session, command, timeout_secs) - run a command and get output + exit code (needs a POSIX shell)
@@ -2634,16 +2634,19 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Connected agents").size(14.0).color(pal().on_var))
                         .on_hover_text(session_hint);
-                    ui.label(small(format!("{} live", clients.len()), pal().on_var));
+                    let idle = clients.iter().filter(|(_, c)| c.is_idle()).count();
+                    let count = format!("{} live", clients.len() - idle);
+                    ui.label(small(if idle > 0 { format!("{count} · {idle} idle") } else { count }, pal().on_var))
+                        .on_hover_text("Idle: no call for 10 minutes. Idle agents are not listed; they come back when they call again.");
                 });
                 egui::ScrollArea::vertical()
                     .id_salt("agents_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        if clients.is_empty() {
-                            ui.label(small("No agents connected.", pal().on_var));
+                        if clients.iter().all(|(_, c)| c.is_idle() && !c.paused) {
+                            ui.label(small("No active agents.", pal().on_var));
                         }
-                        for (sid, info) in &clients {
+                        for (sid, info) in clients.iter().filter(|(_, c)| !c.is_idle() || c.paused) {
                             let col = agent_color(&info.name);
                             let mut toggle_pause_client: Option<bool> = None;
                             let mut disconnect = false;

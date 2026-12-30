@@ -77,6 +77,7 @@ Closing a session always asks, in every mode. **Pause AI** stops all agents at o
 - **Saved servers.** Keep hosts in groups, import them from `~/.ssh/config`, reorder by dragging.
 - **Tabs.** Run several sessions at once. A coloured dot shows when an agent is working or waiting for you.
 - **Activity log.** See everything the agent did, filter it, and export it as a Markdown runbook.
+- **One terminal per server.** When an agent connects to a server that already has an open, idle session, it continues there instead of opening another tab.
 - **Control agents.** Pause, resume or disconnect any connected agent, or regenerate the access token.
 - **Search and copy.** Search scrollback with `Ctrl+Shift+F`, `Ctrl+click` links to open them, confirm before pasting multi-line text.
 - **Recordings.** Optionally record session output and replay it later. Your keystrokes are never recorded.

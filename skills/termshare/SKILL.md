@@ -26,19 +26,20 @@ Every tab has a random **join code** (for example `K7QX2M`) and a **Code** butto
 1. When the user gives you a code, call `join_session` with `code`. It returns the numeric session id and shares that session with you.
 2. Use that id (or the code itself) as `session` in every other tool.
 3. With no code, call `list_sessions`. It lists only sessions the user shared.
-4. `connect` opens a new session (`ssh_args` like `user@host -p 22`, omit for a local shell). The user may have to approve it and type passwords themselves; never ask for or type passwords.
-5. `list_hosts` shows the user's saved hosts. `connect(host = name)` opens a saved host. `save_host` saves an ssh host (`ssh_args`, optional `name` and `group`), or saves an open ssh session when you pass `session`.
-6. A per-session endpoint `/mcp/session/<id>` needs no code or id: it is bound to one session.
+4. **Use what is open.** Before you connect, look in `list_sessions` for a session already on that server (`ssh_args`, or `prompt` when ssh was started inside a local shell). `connect` also does this: it returns an open session on the same server when that is idle and no other agent used it in the last 2 minutes. Pass `new_session: true` only when you need two terminals at once. In a reused session, run `hostname; pwd` first.
+5. `connect` opens a new session when none is free (`ssh_args` like `user@host -p 22`, omit for a local shell). The user may have to approve it and type passwords themselves; never ask for or type passwords.
+6. `list_hosts` shows the user's saved hosts. `connect(host = name)` opens a saved host. `save_host` saves an ssh host (`ssh_args`, optional `name` and `group`), or saves an open ssh session when you pass `session`.
+7. A per-session endpoint `/mcp/session/<id>` needs no code or id: it is bound to one session.
 
 ## Tools
 
 | Tool | Use |
 |---|---|
 | `join_session(code)` | Attach by join code |
-| `list_sessions` | Shared sessions, `alive`, `read_only`, `ssh_args` |
+| `list_sessions` | Shared sessions, `alive`, `read_only`, `ssh_args`, `idle`, `in_use_by_other_agent`, `prompt` |
 | `list_hosts` | Saved hosts: `name`, `ssh_args`, `group`, `open` |
 | `save_host(ssh_args, name, group, session)` | Save an ssh host, or save an open ssh session |
-| `connect(host, ssh_args)` | Open a saved host or a new ssh session (or a local shell) |
+| `connect(host, ssh_args, new_session)` | Get a session on a saved host, ssh server or local shell; reuses an open one when free |
 | `read_screen(session)` | Current screen as text. Do this first. |
 | `run_command(session, command, timeout_secs)` | Run and wait; returns output and exit code |
 | `send_input(session, text)` | Raw keys: `\r` Enter, `\u0003` Ctrl-C. For prompts, editors, REPLs |
