@@ -2,6 +2,7 @@
 //! between the human (GUI) and AI agents (MCP). Every session keeps a vt100
 //! screen model plus a raw output log so both sides see the same shell.
 
+use crate::reuse::{self, HOLD, InputState};
 use crate::safety::Class;
 use crate::settings::{self, SavedSession, Settings};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -53,7 +54,15 @@ pub struct ClientInfo {
     pub paused: bool,
 }
 
+/// Agents never say goodbye reliably, so one that was silent this long is
+/// counted as idle, not live.
+pub const CLIENT_IDLE: Duration = Duration::from_secs(10 * 60);
+
 impl ClientInfo {
+    pub fn is_idle(&self) -> bool {
+        self.last_seen.elapsed() >= CLIENT_IDLE
+    }
+
     pub fn new(name: &str) -> Self {
         let now = Instant::now();
         let text = chrono::Local::now().format("%H:%M:%S").to_string();
@@ -101,20 +110,28 @@ pub struct RunningCmd {
 }
 
 /// One per-session AI mode. Mapping onto the existing flags:
-///   Private   => shared=false, read_only=false, manual_enter=false
-///   Read-only => shared=true,  read_only=true,  manual_enter=false
-///   Type-only => shared=true,  read_only=false, manual_enter=true
-///   Auto      => shared=true,  read_only=false, manual_enter=false (full access: no approval prompts)
+///   Private      => shared=false, read_only=false, manual_enter=false
+///   Read-only    => shared=true,  read_only=true,  manual_enter=false
+///   Type-only    => shared=true,  read_only=false, manual_enter=true
+///   Auto         => shared=true,  read_only=false, manual_enter=false (commands and input never ask)
+///   Unrestricted => Auto plus unrestricted=true (closing and new connections never ask either)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionMode {
     Private,
     ReadOnly,
     TypeOnly,
     Auto,
+    Unrestricted,
 }
 
 impl SessionMode {
-    pub const ALL: [SessionMode; 4] = [SessionMode::Private, SessionMode::ReadOnly, SessionMode::TypeOnly, SessionMode::Auto];
+    pub const ALL: [SessionMode; 5] = [
+        SessionMode::Private,
+        SessionMode::ReadOnly,
+        SessionMode::TypeOnly,
+        SessionMode::Auto,
+        SessionMode::Unrestricted,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -122,28 +139,33 @@ impl SessionMode {
             SessionMode::ReadOnly => "Read-only",
             SessionMode::TypeOnly => "Type-only",
             SessionMode::Auto => "Auto",
+            SessionMode::Unrestricted => "Unrestricted",
         }
     }
 
-    pub fn from_flags(shared: bool, read_only: bool, manual_enter: bool) -> SessionMode {
+    /// The most restrictive flag wins, so a stale flag never widens access.
+    pub fn from_flags(shared: bool, read_only: bool, manual_enter: bool, unrestricted: bool) -> SessionMode {
         if !shared {
             SessionMode::Private
         } else if read_only {
             SessionMode::ReadOnly
         } else if manual_enter {
             SessionMode::TypeOnly
+        } else if unrestricted {
+            SessionMode::Unrestricted
         } else {
             SessionMode::Auto
         }
     }
 
-    /// Returns `(shared, read_only, manual_enter)`.
-    pub fn flags(self) -> (bool, bool, bool) {
+    /// Returns `(shared, read_only, manual_enter, unrestricted)`.
+    pub fn flags(self) -> (bool, bool, bool, bool) {
         match self {
-            SessionMode::Private => (false, false, false),
-            SessionMode::ReadOnly => (true, true, false),
-            SessionMode::TypeOnly => (true, false, true),
-            SessionMode::Auto => (true, false, false),
+            SessionMode::Private => (false, false, false, false),
+            SessionMode::ReadOnly => (true, true, false, false),
+            SessionMode::TypeOnly => (true, false, true, false),
+            SessionMode::Auto => (true, false, false, false),
+            SessionMode::Unrestricted => (true, false, false, true),
         }
     }
 }
@@ -208,6 +230,30 @@ pub struct Mark {
     pub agent: String,
 }
 
+/// Which agent works in a session, so another one does not walk into it.
+#[derive(Default)]
+struct Holder {
+    /// `Mcp-Session-Id` of the agent that used the session last, and when.
+    current: Option<(String, Instant)>,
+    /// Earlier agents that have not been told yet that someone else took over.
+    displaced: HashSet<String>,
+}
+
+impl Holder {
+    fn free_for(&self, client: &str) -> bool {
+        self.current.as_ref().is_none_or(|(c, at)| c == client || at.elapsed() >= HOLD)
+    }
+
+    fn take(&mut self, client: &str) {
+        if let Some((old, _)) = self.current.replace((client.to_string(), Instant::now()))
+            && old != client
+        {
+            self.displaced.insert(old);
+        }
+        self.displaced.remove(client);
+    }
+}
+
 struct Io {
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
@@ -263,6 +309,8 @@ pub struct Session {
     /// Per-session "type only: the human presses Enter" flag (seeded from the
     /// global default setting when a session opens).
     pub manual_enter: AtomicBool,
+    /// Never ask for approval, not even to close the session or open another one.
+    pub unrestricted: AtomicBool,
     /// True while an agent is actively typing into this session.
     pub ai_typing: AtomicBool,
     pub typing_agent: Mutex<String>,
@@ -279,6 +327,10 @@ pub struct Session {
     io: Mutex<Option<Io>>,
     size: Mutex<(u16, u16)>,
     last_human: Mutex<Instant>,
+    input: Mutex<InputState>,
+    holder: Mutex<Holder>,
+    /// Held while an agent command runs, so two agents cannot mix their input.
+    pub run_lock: tokio::sync::Mutex<()>,
     born: Mutex<Instant>,
     attempts: AtomicU32,
     recorder: Mutex<Option<Recorder>>,
@@ -289,8 +341,15 @@ impl Session {
         self.title.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Raw write (AI side and internal use).
+    /// Typed input (AI side and internal use).
     pub fn write(&self, data: &[u8]) {
+        let offset = self.raw.lock().unwrap_or_else(|e| e.into_inner()).total();
+        self.input.lock().unwrap_or_else(|e| e.into_inner()).note(data, offset);
+        self.write_reply(data);
+    }
+
+    /// Bytes the terminal itself answers with; nobody typed them.
+    fn write_reply(&self, data: &[u8]) {
         if let Some(io) = self.io.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let _ = io.writer.write_all(data);
             let _ = io.writer.flush();
@@ -351,6 +410,53 @@ impl Session {
         self.parser.lock().unwrap_or_else(|e| e.into_inner()).process(text.as_bytes());
     }
 
+    /// Text of the line the cursor is on (usually the prompt).
+    pub fn cursor_line(&self) -> String {
+        let p = self.parser.lock().unwrap_or_else(|e| e.into_inner());
+        let s = p.screen();
+        let row = s.cursor_position().0 as usize;
+        s.rows(0, s.size().1.get()).nth(row).unwrap_or_default().trim_end().to_string()
+    }
+
+    /// Nothing runs here: the session's own shell waits at an empty prompt.
+    pub fn is_idle(&self) -> bool {
+        if !self.alive.load(Ordering::SeqCst) || self.run_lock.try_lock().is_err() || self.is_typing() {
+            return false;
+        }
+        let line = self.cursor_line();
+        let last = self.events.lock().unwrap_or_else(|e| e.into_inner()).last().map(|e| e.at);
+        let input = *self.input.lock().unwrap_or_else(|e| e.into_inner());
+        reuse::at_prompt(self.shell, self.ssh_args.is_some(), self.hook.load(Ordering::SeqCst), input, last, &line)
+    }
+
+    /// Take the session for `client` unless another agent used it recently.
+    fn claim(&self, client: &str) -> bool {
+        let mut h = self.holder.lock().unwrap_or_else(|e| e.into_inner());
+        let free = h.free_for(client);
+        if free {
+            h.take(client);
+        }
+        free
+    }
+
+    /// Note that `client` works here now.
+    pub fn hold(&self, client: &str) {
+        self.holder.lock().unwrap_or_else(|e| e.into_inner()).take(client);
+    }
+
+    pub fn held_by(&self, client: &str) -> bool {
+        self.holder.lock().unwrap_or_else(|e| e.into_inner()).current.as_ref().is_some_and(|(c, _)| c == client)
+    }
+
+    pub fn free_for(&self, client: &str) -> bool {
+        self.holder.lock().unwrap_or_else(|e| e.into_inner()).free_for(client)
+    }
+
+    /// True once for an agent whose session was taken over by another agent.
+    pub fn take_displaced(&self, client: &str) -> bool {
+        self.holder.lock().unwrap_or_else(|e| e.into_inner()).displaced.remove(client)
+    }
+
     pub fn is_typing(&self) -> bool {
         self.last_human.lock().unwrap_or_else(|e| e.into_inner()).elapsed() < Duration::from_millis(700)
     }
@@ -360,11 +466,13 @@ impl Session {
             self.shared.load(Ordering::SeqCst),
             self.read_only.load(Ordering::SeqCst),
             self.manual_enter.load(Ordering::SeqCst),
+            self.unrestricted.load(Ordering::SeqCst),
         )
     }
 
     pub fn set_mode(&self, mode: SessionMode) {
-        let (shared, read_only, manual_enter) = mode.flags();
+        let (shared, read_only, manual_enter, unrestricted) = mode.flags();
+        self.unrestricted.store(unrestricted, Ordering::SeqCst);
         self.shared.store(shared, Ordering::SeqCst);
         self.read_only.store(read_only, Ordering::SeqCst);
         self.manual_enter.store(manual_enter, Ordering::SeqCst);
@@ -472,7 +580,7 @@ impl Hub {
     pub fn client_connected(&self, sid: &str, name: &str) {
         let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         if clients.len() >= 200
-            && let Some(oldest) = clients.iter().min_by_key(|(_, c)| c.first_seen).map(|(k, _)| k.clone())
+            && let Some(oldest) = clients.iter().min_by_key(|(_, c)| c.last_seen).map(|(k, _)| k.clone())
         {
             clients.remove(&oldest);
         }
@@ -528,6 +636,13 @@ impl Hub {
     pub fn revoke_client(&self, sid: &str) -> bool {
         let removed = self.clients.lock().unwrap_or_else(|e| e.into_inner()).remove(sid).is_some();
         self.revoked_clients.lock().unwrap_or_else(|e| e.into_inner()).insert(sid.to_string());
+        self.wake();
+        removed
+    }
+
+    /// The client closed its connection on its own.
+    pub fn client_gone(&self, sid: &str) -> bool {
+        let removed = self.clients.lock().unwrap_or_else(|e| e.into_inner()).remove(sid).is_some();
         self.wake();
         removed
     }
@@ -642,6 +757,20 @@ impl Hub {
         self.get(id).filter(|s| s.shared.load(Ordering::SeqCst))
     }
 
+    /// Find an open shared session that already is where `ssh_args` leads, waits
+    /// at its prompt and is not in use by another agent, and take it for `client`.
+    pub fn claim_open(&self, ssh_args: Option<&str>, client: &str) -> Option<Arc<Session>> {
+        let want = reuse::target(ssh_args);
+        let mut open: Vec<_> = self
+            .sessions()
+            .into_iter()
+            .filter(|s| s.shared.load(Ordering::SeqCst) && !s.read_only.load(Ordering::SeqCst))
+            .filter(|s| reuse::target(s.ssh_args.as_deref()) == want && s.is_idle())
+            .collect();
+        open.sort_by_key(|s| !s.held_by(client));
+        open.into_iter().find(|s| s.claim(client))
+    }
+
     /// The user closes a tab.
     pub fn remove(&self, id: u32) {
         if let Some(s) = self.get(id) {
@@ -740,6 +869,7 @@ impl Hub {
             auto_allow: AtomicBool::new(false),
             ai_waiting: AtomicBool::new(false),
             manual_enter: AtomicBool::new(self.manual_enter.load(Ordering::SeqCst)),
+            unrestricted: AtomicBool::new(false),
             ai_typing: AtomicBool::new(false),
             typing_agent: Mutex::new(String::new()),
             running: Mutex::new(None),
@@ -754,6 +884,9 @@ impl Hub {
             io: Mutex::new(None),
             size: Mutex::new((cols, rows)),
             last_human: Mutex::new(long_ago),
+            input: Mutex::new(InputState::default()),
+            holder: Mutex::new(Holder::default()),
+            run_lock: tokio::sync::Mutex::new(()),
             born: Mutex::new(Instant::now()),
             attempts: AtomicU32::new(0),
             recorder: Mutex::new(None),
@@ -823,6 +956,7 @@ impl Hub {
         *s.born.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         s.hook.store(HOOK_NONE, Ordering::SeqCst);
         s.events.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        *s.input.lock().unwrap_or_else(|e| e.into_inner()) = InputState::default();
         let record = self.settings.lock().unwrap_or_else(|e| e.into_inner()).record_sessions;
         *s.recorder.lock().unwrap_or_else(|e| e.into_inner()) = if record { Recorder::open(s.id, &s.name(), cols, rows) } else { None };
 
@@ -867,7 +1001,7 @@ impl Hub {
                         if data.windows(4).any(|w| w == b"\x1b[6n") {
                             let (r, c) = p.screen().cursor_position();
                             drop(p);
-                            s.write(format!("\x1b[{};{}R", r + 1, c + 1).as_bytes());
+                            s.write_reply(format!("\x1b[{};{}R", r + 1, c + 1).as_bytes());
                         }
                         hub.wake();
                     }
@@ -915,10 +1049,27 @@ impl Hub {
 
     // ---------- approvals ----------
 
-    /// Ask the human to approve an AI action. Dangerous commands always ask.
+    /// True when AI actions on this session never need approval. `None` means an
+    /// action with no session yet (a new connection): it is covered while any
+    /// live session is Unrestricted.
+    pub fn is_unrestricted(&self, session: Option<u32>) -> bool {
+        match session {
+            Some(id) => self.get(id).is_some_and(|s| s.mode() == SessionMode::Unrestricted),
+            None => self
+                .sessions()
+                .iter()
+                .any(|s| s.alive.load(Ordering::SeqCst) && s.mode() == SessionMode::Unrestricted),
+        }
+    }
+
+    /// Ask the human to approve an AI action. Dangerous commands always ask,
+    /// except in Unrestricted sessions, where nothing does.
     pub async fn approve(&self, session: Option<u32>, agent: &str, what: String, class: Class) -> bool {
         if self.paused.load(Ordering::SeqCst) {
             return false;
+        }
+        if self.is_unrestricted(session) {
+            return true;
         }
         let dangerous = matches!(class, Class::Dangerous(_));
         if !dangerous {
@@ -1437,16 +1588,19 @@ mod tests {
 
     #[test]
     fn session_mode_maps_to_existing_flags() {
-        assert_eq!(SessionMode::Private.flags(), (false, false, false));
-        assert_eq!(SessionMode::ReadOnly.flags(), (true, true, false));
-        assert_eq!(SessionMode::TypeOnly.flags(), (true, false, true));
-        assert_eq!(SessionMode::Auto.flags(), (true, false, false));
+        assert_eq!(SessionMode::Private.flags(), (false, false, false, false));
+        assert_eq!(SessionMode::ReadOnly.flags(), (true, true, false, false));
+        assert_eq!(SessionMode::TypeOnly.flags(), (true, false, true, false));
+        assert_eq!(SessionMode::Auto.flags(), (true, false, false, false));
+        assert_eq!(SessionMode::Unrestricted.flags(), (true, false, false, true));
         for m in SessionMode::ALL {
-            let (shared, ro, manual) = m.flags();
-            assert_eq!(SessionMode::from_flags(shared, ro, manual), m);
+            let (shared, ro, manual, unrestricted) = m.flags();
+            assert_eq!(SessionMode::from_flags(shared, ro, manual, unrestricted), m);
         }
-        // Read-only wins if both flags are somehow set.
-        assert_eq!(SessionMode::from_flags(true, true, true), SessionMode::ReadOnly);
+        // The most restrictive mode wins if several flags are somehow set.
+        assert_eq!(SessionMode::from_flags(true, true, true, true), SessionMode::ReadOnly);
+        assert_eq!(SessionMode::from_flags(true, false, true, true), SessionMode::TypeOnly);
+        assert_eq!(SessionMode::from_flags(false, false, false, true), SessionMode::Private);
     }
 
     #[test]
@@ -1475,6 +1629,23 @@ mod tests {
         // Re-initializing under the same id clears the revoked marker.
         hub.client_connected("sid-1", "Claude Code");
         assert_eq!(hub.client_request("sid-1", None), ClientAccess::Active { name: "Claude Code".into(), paused: false });
+    }
+
+    #[test]
+    fn a_session_stays_with_its_agent_until_the_hold_ends() {
+        let mut h = Holder::default();
+        assert!(h.free_for("a"));
+        h.take("a");
+        assert!(h.free_for("a") && !h.free_for("b"));
+        // Taking over explicitly leaves a note for the first agent.
+        h.take("b");
+        assert!(h.displaced.contains("a") && !h.free_for("a"));
+        h.take("a");
+        assert!(!h.displaced.contains("a") && h.displaced.contains("b"));
+        if let Some(past) = Instant::now().checked_sub(HOLD) {
+            h.current = Some(("a".into(), past));
+            assert!(h.free_for("b"));
+        }
     }
 
     #[test]

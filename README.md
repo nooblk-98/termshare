@@ -66,17 +66,19 @@ Each session has its own mode. New sessions start **Private**.
 | **Private** | Nothing. It can't see the session. |
 | **Read-only** | Look around and run harmless commands such as `ls` or `cat`. |
 | **Type-only** | Type commands for you. You press Enter. |
-| **Auto** | Full access. Runs commands without asking. |
+| **Auto** | Full access. Runs commands without asking. Closing the session still asks. |
+| **Unrestricted** | Never asks for anything, including closing the session. |
 
-Outside Auto mode, you approve each command in a card showing who asked, what it does and how risky it is. Press **Enter** to allow or **Esc** to deny.
+Outside Auto and Unrestricted, you approve each command in a card showing who asked, what it does and how risky it is. Press **Enter** to allow or **Esc** to deny.
 
-Closing a session always asks, in every mode. **Pause AI** stops all agents at once.
+Closing a session asks in every mode except Unrestricted. While an Unrestricted session is open, agents can also open new sessions without asking, and those start Unrestricted. Use it only where a mistake is acceptable. **Pause AI** stops all agents at once.
 
 ## What you can do
 
 - **Saved servers.** Keep hosts in groups, import them from `~/.ssh/config`, reorder by dragging.
 - **Tabs.** Run several sessions at once. A coloured dot shows when an agent is working or waiting for you.
 - **Activity log.** See everything the agent did, filter it, and export it as a Markdown runbook.
+- **One terminal per server.** When an agent connects to a server that already has an open, idle session, it continues there instead of opening another tab.
 - **Control agents.** Pause, resume or disconnect any connected agent, or regenerate the access token.
 - **Search and copy.** Search scrollback with `Ctrl+Shift+F`, `Ctrl+click` links to open them, confirm before pasting multi-line text.
 - **Recordings.** Optionally record session output and replay it later. Your keystrokes are never recorded.

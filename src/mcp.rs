@@ -103,8 +103,8 @@ pub fn origin_allowed(origin: &str) -> bool {
 pub async fn serve(hub: Arc<Hub>, port: u16) {
     let state = AppState { hub: hub.clone() };
     let app = Router::new()
-        .route("/mcp", post(handle_all).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
-        .route("/mcp/session/{id}", post(handle_bound).get(|| async { StatusCode::METHOD_NOT_ALLOWED }))
+        .route("/mcp", post(handle_all).get(|| async { StatusCode::METHOD_NOT_ALLOWED }).delete(handle_delete))
+        .route("/mcp/session/{id}", post(handle_bound).get(|| async { StatusCode::METHOD_NOT_ALLOWED }).delete(handle_delete))
         .with_state(state);
     let mut last_err = String::new();
     for p in port..=port.saturating_add(20) {
@@ -133,6 +133,19 @@ async fn handle_all(State(st): State<AppState>, headers: HeaderMap, body: String
 /// Endpoint bound to one session: tools default to it and nothing else is reachable.
 async fn handle_bound(State(st): State<AppState>, Path(id): Path<u32>, headers: HeaderMap, body: String) -> Response {
     handle(st, headers, body, Some(id)).await
+}
+
+/// A client that shuts down cleanly ends its MCP session with DELETE.
+async fn handle_delete(State(st): State<AppState>, headers: HeaderMap) -> StatusCode {
+    let get = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if headers.contains_key("origin") && !origin_allowed(get("origin")) {
+        return StatusCode::FORBIDDEN;
+    }
+    let token = st.hub.token.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if !auth_ok(get("authorization"), &token) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    if st.hub.client_gone(get("mcp-session-id")) { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND }
 }
 
 fn touched_session(hub: &Arc<Hub>, bound: Option<u32>, req: &Value) -> Option<u32> {
@@ -216,11 +229,11 @@ async fn handle_inner(st: AppState, headers: HeaderMap, body: String, bound: Opt
                 "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2025-03-26"),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "termshare", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Shared terminal: the human sees everything you run, live, and can type in the same shell. Use run_command for normal commands; send_input for interactive programs."
+                "instructions": "Shared terminal: the human sees everything you run, live, and can type in the same shell. Use run_command for normal commands; send_input for interactive programs. Work in a session that is already open on the server you need: connect returns one when it is free, so do not ask for a new session unless you need two at once."
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools(bound) })),
-            "tools/call" => Ok(call_tool(&st.hub, &req["params"], bound, &agent).await),
+            "tools/call" => Ok(call_tool(&st.hub, &req["params"], bound, &agent, &sid_header).await),
             _ => Err(json!({ "code": -32601, "message": "method not found" })),
         }
     };
@@ -240,7 +253,7 @@ async fn handle_inner(st: AppState, headers: HeaderMap, body: String, bound: Opt
 fn tools(bound: Option<u32>) -> Value {
     let sid = json!({ "type": ["integer", "string"], "description": "Session id, or the join code the user gave you" });
     let mut list = json!([
-        { "name": "list_sessions", "description": "List open terminal sessions shared with the user.",
+        { "name": "list_sessions", "description": "List open terminal sessions shared with the user. Check this before connect and use a session that is already on the server you need. prompt is the line at the cursor: it shows where a local shell really is when ssh or wsl was started inside it. idle: nothing is running. in_use_by_other_agent: another agent worked there in the last 2 minutes.",
           "inputSchema": { "type": "object", "properties": {} } },
         { "name": "join_session", "description": "Attach to the terminal session whose join code the user gave you (shown on its tab in termshare, e.g. K7QX2M). Returns the session id; this also shares that session with you. Use this first when the user pastes a code.",
           "inputSchema": { "type": "object", "required": ["code"], "properties": { "code": { "type": "string" } } } },
@@ -250,8 +263,9 @@ fn tools(bound: Option<u32>) -> Value {
           "inputSchema": { "type": "object", "properties": {
             "ssh_args": { "type": "string", "description": "ssh arguments, e.g. \"user@host -p 2222\"" },
             "session": sid, "name": { "type": "string" }, "group": { "type": "string" } } } },
-        { "name": "connect", "description": "Open a new session. Pass host to open a saved host by name, or ssh_args to pass to ssh directly (e.g. \"user@host -p 22\"); omit both for a local shell. The user may need to approve this and type passwords themselves.",
-          "inputSchema": { "type": "object", "properties": { "ssh_args": { "type": "string" }, "host": { "type": "string", "description": "Saved host name (or ssh arguments) from list_hosts" } } } },
+        { "name": "connect", "description": "Get a session on a server. If one is already open there, idle and not in use by another agent, it is returned instead of opening another terminal. Pass host to open a saved host by name, or ssh_args to pass to ssh directly (e.g. \"user@host -p 22\"); omit both for a local shell. The user may need to approve this and type passwords themselves.",
+          "inputSchema": { "type": "object", "properties": { "ssh_args": { "type": "string" }, "host": { "type": "string", "description": "Saved host name (or ssh arguments) from list_hosts" },
+            "new_session": { "type": "boolean", "description": "Always open another terminal. Only for work that needs two at once. Default false" } } } },
         { "name": "run_command", "description": "Run a command in the shared shell and wait for it to finish. Returns output and exit code. Assumes a POSIX shell (bash/sh) on the remote.",
           "inputSchema": { "type": "object", "required": ["session", "command"], "properties": {
             "session": sid, "command": { "type": "string" },
@@ -291,9 +305,10 @@ fn text(t: impl Into<String>, is_error: bool) -> Value {
 
 /// Auto mode gives the AI full access: commands and input run without asking,
 /// even dangerous ones. Type-only skips approval only for non-dangerous input.
+/// Unrestricted also covers closing and connecting: see `Hub::approve`.
 fn skips_approval(mode: SessionMode, class: &Class) -> bool {
     match mode {
-        SessionMode::Auto => true,
+        SessionMode::Auto | SessionMode::Unrestricted => true,
         SessionMode::TypeOnly => !matches!(class, Class::Dangerous(_)),
         _ => false,
     }
@@ -343,7 +358,7 @@ fn save_host_in(
     (n, false)
 }
 
-async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &str) -> Value {
+async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &str, client: &str) -> Value {
     let name = params["name"].as_str().unwrap_or("");
     let args = &params["arguments"];
     // `session` may be a numeric id or the join code the user pasted
@@ -377,7 +392,8 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                 .map(|s| {
                     json!({
                         "id": s.id, "name": s.name(), "alive": s.alive.load(Ordering::SeqCst),
-                        "read_only": s.read_only.load(Ordering::SeqCst), "ssh_args": s.ssh_args
+                        "read_only": s.read_only.load(Ordering::SeqCst), "ssh_args": s.ssh_args,
+                        "idle": s.is_idle(), "in_use_by_other_agent": !s.free_for(client), "prompt": s.cursor_line()
                     })
                 })
                 .collect();
@@ -478,15 +494,35 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                 args["ssh_args"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
             };
             let ssh = ssh_owned.as_deref();
+            if !args["new_session"].as_bool().unwrap_or(false)
+                && let Some(s) = hub.claim_open(ssh, client)
+            {
+                hub.log(Source::Ai, agent, s.id, format!("reused open session {}", s.name()));
+                return text(
+                    format!(
+                        "Using session {} ({}), which was already open. Its prompt is: {}\nThe directory and variables of earlier work are still set, so check where you are (hostname, pwd) before you change anything. If it waits for a password, ask the user to type it in the app.",
+                        s.id,
+                        s.name(),
+                        s.cursor_line()
+                    ),
+                    false,
+                );
+            }
             let what = match ssh {
                 Some(a) => format!("ssh {a}"),
                 None => "open a local shell".to_string(),
             };
+            // Read before asking: only a connection that needed no approval inherits the mode.
+            let unrestricted = hub.is_unrestricted(None);
             if !hub.approve(None, agent, what, Class::Normal).await {
                 return denied();
             }
             match hub.spawn(ssh, true) {
                 Ok(s) => {
+                    s.hold(client);
+                    if unrestricted {
+                        s.set_mode(SessionMode::Unrestricted);
+                    }
                     if let Some(a) = ssh {
                         let now = chrono::Local::now().to_rfc3339();
                         hub.update_settings(|st| {
@@ -510,6 +546,13 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
             let Some(s) = session else {
                 return text("unknown session, or it is not shared with AI (the user can enable 'Share with AI' on its tab)", true);
             };
+            // Another agent worked here in between: say so once before typing.
+            if matches!(name, "run_command" | "send_input") && s.take_displaced(client) {
+                return text(
+                    "Not sent: another agent has used this session since your last command, so its directory or state may have changed. Read the screen and send this again to continue here, or call connect for another session.",
+                    true,
+                );
+            }
             match name {
                 "run_command" => {
                     let cmd = args["command"].as_str().unwrap_or("").to_string();
@@ -522,7 +565,12 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                     if !skips_approval(s.mode(), &class) && !hub.approve(Some(s.id), agent, what, class).await {
                         return denied();
                     }
+                    let Ok(_running) = s.run_lock.try_lock() else {
+                        return text("Not sent: another agent command is still running in this session. Wait for it, or call connect for another session.", true);
+                    };
+                    s.hold(client);
                     let r = hub.run_command(&s, agent, &cmd, Duration::from_secs(secs)).await;
+                    s.hold(client);
                     if r.stopped {
                         text(format!("{}\n[stopped by user (Ctrl-C)]", r.output), true)
                     } else if r.done {
@@ -545,6 +593,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                     if !skips_approval(s.mode(), &class) && !hub.approve(Some(s.id), agent, what, class).await {
                         return denied();
                     }
+                    s.hold(client);
                     hub.send_input(&s, agent, &t).await;
                     text("sent", false)
                 }
@@ -562,7 +611,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                     text(format!("{out}\n[{}]", if found { "pattern found" } else { "timed out" }), !found)
                 }
                 "close_session" => {
-                    // Closing is destructive: always ask the user, even when approvals are off.
+                    // Closing is destructive: ask the user even when approvals are off, except in Unrestricted.
                     let what = format!("close session {} ({})", s.id, s.name());
                     let class = Class::Dangerous("closes the terminal session".to_string());
                     if !hub.approve(Some(s.id), agent, what, class).await {
@@ -590,6 +639,7 @@ mod tests {
         assert!(skips_approval(SessionMode::Auto, &read));
         assert!(skips_approval(SessionMode::Auto, &normal));
         assert!(skips_approval(SessionMode::Auto, &danger));
+        assert!(skips_approval(SessionMode::Unrestricted, &danger));
         assert!(skips_approval(SessionMode::TypeOnly, &normal));
         assert!(!skips_approval(SessionMode::TypeOnly, &danger));
         assert!(!skips_approval(SessionMode::ReadOnly, &read));
@@ -641,10 +691,49 @@ mod tests {
         }
         let connect = all.as_array().unwrap().iter().find(|t| t["name"] == "connect").unwrap();
         assert!(connect["inputSchema"]["properties"]["host"].is_object());
+        assert!(connect["inputSchema"]["properties"]["new_session"].is_object());
         let bound = tools(Some(1));
         let names: Vec<&str> = bound.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert!(!names.contains(&"connect") && !names.contains(&"join_session"));
         assert!(names.contains(&"list_hosts") && names.contains(&"save_host"));
+    }
+
+    /// Starts real local shells: connect must hand back an open one when it can.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn connect_reuses_an_open_session() {
+        let hub = Hub::new(
+            crate::settings::Settings { require_approval: false, ..Default::default() },
+            "tok".into(),
+        );
+        let connect = |client: &'static str, new: bool| {
+            let hub = hub.clone();
+            async move {
+                let p = json!({ "name": "connect", "arguments": { "new_session": new } });
+                let r = call_tool(&hub, &p, None, "agent", client).await;
+                assert_eq!(r["isError"], false, "{r}");
+                hub.sessions().len()
+            }
+        };
+        assert_eq!(connect("a", false).await, 1);
+        assert_eq!(connect("a", false).await, 1, "the same agent gets its session back");
+        assert_eq!(connect("b", false).await, 2, "another agent does not walk into it");
+        assert_eq!(connect("a", true).await, 3, "new_session always opens one");
+        let first = hub.sessions()[0].clone();
+        first.shared.store(false, Ordering::SeqCst);
+        hub.sessions()[2].write(b"half a command");
+        assert_eq!(connect("a", false).await, 4, "private and half-typed sessions are left alone");
+        // An Unrestricted session does not raise the mode of a session that is
+        // reused, only of one that is newly opened.
+        hub.sessions()[2].set_mode(SessionMode::Unrestricted);
+        let auto = hub.sessions()[3].clone();
+        assert_eq!(connect("a", false).await, 4);
+        assert!(auto.held_by("a") && auto.mode() == SessionMode::Auto, "a reused session keeps its mode");
+        assert_eq!(connect("a", true).await, 5);
+        assert_eq!(hub.sessions()[4].mode(), SessionMode::Unrestricted);
+        for s in hub.sessions() {
+            s.closed.store(true, Ordering::SeqCst);
+            s.kill();
+        }
     }
 
     #[test]
