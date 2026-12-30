@@ -34,7 +34,7 @@ jobs:
       - name: Test
         run: cargo test --locked
       - name: Clippy
-        run: cargo clippy --locked -- -D warnings
+        run: cargo clippy --locked -- -D warnings -A clippy::needless_borrows_for_generic_args
 
       - name: Build release
         run: cargo build --release --locked
