@@ -44,7 +44,7 @@ Every tab has a random **join code** (for example `K7QX2M`) and a **Code** butto
 | `send_input(session, text)` | Raw keys: `\r` Enter, `\u0003` Ctrl-C. For prompts, editors, REPLs |
 | `read_output(session, since)` | Raw output since a cursor; returns the next cursor |
 | `wait_for(session, pattern, timeout_secs)` | Wait for text in new output |
-| `close_session(session)` | Close (always asks the user to approve) |
+| `close_session(session)` | Close (asks the user to approve, except in Unrestricted) |
 
 ## How to behave
 
@@ -57,9 +57,10 @@ Every tab has a random **join code** (for example `K7QX2M`) and a **Code** butto
 ## Modes and limits set by the user
 
 - **Auto (full access)**: the user gave you full access. `run_command` and `send_input` run directly with no approval prompt, even for dangerous commands. Still ask before anything destructive unless the user asked for it.
+- **Unrestricted**: like Auto, and `close_session` and `connect` do not ask either. Nothing stands between you and the server, so be more careful, not less.
 - **Type only: I press Enter**: your command is typed at the prompt and waits. `run_command` blocks until the user presses Enter (up to 3 minutes). Say what you typed and wait; do not retry.
 - **Approval required** (Read-only or Type-only with approvals on): the call waits for the user to Allow or Deny. "Denied by user (or timed out)" means do not retry the same action; ask what they want instead.
-- **Dangerous commands** (`rm -rf`, `dd`, `mkfs`, `shutdown`, force pushes, `curl | sh`, `sudo -i` and similar) need explicit approval outside Auto mode. Avoid them unless the user asked for exactly that. `close_session` always asks, in every mode.
+- **Dangerous commands** (`rm -rf`, `dd`, `mkfs`, `shutdown`, force pushes, `curl | sh`, `sudo -i` and similar) need explicit approval outside Auto and Unrestricted. Avoid them unless the user asked for exactly that. `close_session` asks in every mode except Unrestricted.
 - **AI read-only** on a session: you may only run read-only commands (`ls`, `cat`, `df`, `ps`, `git status`...). Typing is refused.
 - **Pause AI**: every call is refused until the user resumes. Stop and wait.
 - If the user is typing, your input waits for them to stop.

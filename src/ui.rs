@@ -964,6 +964,7 @@ fn mode_description(mode: SessionMode) -> &'static str {
         SessionMode::ReadOnly => "The AI reads the screen and runs read-only commands. It can't type.",
         SessionMode::TypeOnly => "The AI types at the prompt. You press Enter to run it.",
         SessionMode::Auto => "Full access: the AI runs any command and types input without asking. Closing the session still asks.",
+        SessionMode::Unrestricted => "Never asks: the AI runs, types, closes this session and opens new ones without approval.",
     }
 }
 
@@ -973,10 +974,11 @@ fn mode_icon(mode: SessionMode) -> Icon {
         SessionMode::ReadOnly => Icon::Eye,
         SessionMode::TypeOnly => Icon::Keyboard,
         SessionMode::Auto => Icon::Bolt,
+        SessionMode::Unrestricted => Icon::Infinite,
     }
 }
 
-/// Segmented control for the four per-session AI modes: icon + label per
+/// Segmented control for the per-session AI modes: icon + label per
 /// segment, the active one filled. Returns the clicked mode.
 fn session_mode_control(ui: &mut egui::Ui, current: SessionMode) -> Option<SessionMode> {
     let mut picked = None;
@@ -2726,7 +2728,7 @@ impl App {
                     ui.label(RichText::new("Require approval").size(14.0).color(pal().on));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if switch(ui, &mut req)
-                            .on_hover_text("Ask before AI actions outside Auto sessions. Closing a session always asks.")
+                            .on_hover_text("Ask before AI actions outside Auto sessions. Closing a session always asks. Unrestricted sessions never ask.")
                             .changed()
                         {
                             hub.set_require_approval(req);
@@ -2909,8 +2911,8 @@ impl App {
                 .show(ui, |ui| {
                     // Centre the icon column vertically in the rail.
                     // Heights match the 26 px buttons and 6 px item spacing below:
-                    // 316 px with the AI mode group, 166 px without it.
-                    let column_h = if cur_mode.is_some() { 316.0 } else { 166.0 };
+                    // 348 px with the AI mode group, 166 px without it.
+                    let column_h = if cur_mode.is_some() { 348.0 } else { 166.0 };
                     ui.add_space(((ui.available_height() - column_h) * 0.5).max(0.0));
                     ui.vertical_centered(|ui| {
                         if icons::icon_button(ui, Icon::ChevronLeft, 18, "Expand Agents / Approvals / Activity panel", false).clicked() {
@@ -3710,7 +3712,7 @@ impl App {
                     ));
                 } else {
                     ui.label(small(
-                        "Agents see only sessions whose AI mode is shared (Read-only, Type-only or Auto). Set it in the session toolbar or sidebar.",
+                        "Agents see only sessions whose AI mode is shared (Read-only, Type-only, Auto or Unrestricted). Set it in the session toolbar or sidebar.",
                         pal().on_var,
                     ));
                 }
@@ -4976,12 +4978,12 @@ impl App {
         settings_group(
             ui,
             "Approvals",
-            "You stay in control outside Auto sessions. Dangerous commands always ask there, even when approvals are off.",
+            "You stay in control outside Auto and Unrestricted sessions. Dangerous commands always ask there, even when approvals are off.",
             |ui| {
                 settings_row(
                     ui,
                     "Require my approval",
-                    "Every AI command, input and connection waits for Allow or Deny. Auto sessions run without asking.",
+                    "Every AI command, input and connection waits for Allow or Deny. Auto and Unrestricted sessions run without asking.",
                     |ui| {
                         if switch(ui, &mut req).changed() {
                             self.hub.set_require_approval(req);
@@ -4999,7 +5001,7 @@ impl App {
                 );
                 ui.add_space(2.0);
                 ui.label(small(
-                    "Dangerous commands (rm -rf, dd, shutdown…) always ask outside Auto mode. Closing a session always asks.",
+                    "Dangerous commands (rm -rf, dd, shutdown…) always ask outside Auto and Unrestricted. Closing a session asks in every mode except Unrestricted.",
                     pal().on_var,
                 ));
                 if self.hub.no_approval_flag.load(Ordering::SeqCst) {
@@ -5014,13 +5016,14 @@ impl App {
         settings_group(
             ui,
             "Session modes",
-            "Each open session keeps its own AI mode in its toolbar and in the Agents panel. Closing a session always asks.",
+            "Each open session keeps its own AI mode in its toolbar and in the Agents panel. While an Unrestricted session is open, agents can also open new sessions without asking, and those start Unrestricted.",
             |ui| {
                 for (mode, desc) in [
                     (SessionMode::Private, "Agents cannot see the session."),
                     (SessionMode::ReadOnly, "Agents can look and run read-only commands."),
                     (SessionMode::TypeOnly, "Agents type commands; you press Enter."),
-                    (SessionMode::Auto, "Full access: agents run any command and type input without asking."),
+                    (SessionMode::Auto, "Full access: agents run any command and type input without asking. Closing still asks."),
+                    (SessionMode::Unrestricted, "Nothing asks: not commands, closing or new connections."),
                 ] {
                     ui.horizontal(|ui| {
                         Frame::new()

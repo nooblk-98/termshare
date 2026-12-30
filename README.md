@@ -66,11 +66,12 @@ Each session has its own mode. New sessions start **Private**.
 | **Private** | Nothing. It can't see the session. |
 | **Read-only** | Look around and run harmless commands such as `ls` or `cat`. |
 | **Type-only** | Type commands for you. You press Enter. |
-| **Auto** | Full access. Runs commands without asking. |
+| **Auto** | Full access. Runs commands without asking. Closing the session still asks. |
+| **Unrestricted** | Never asks for anything, including closing the session. |
 
-Outside Auto mode, you approve each command in a card showing who asked, what it does and how risky it is. Press **Enter** to allow or **Esc** to deny.
+Outside Auto and Unrestricted, you approve each command in a card showing who asked, what it does and how risky it is. Press **Enter** to allow or **Esc** to deny.
 
-Closing a session always asks, in every mode. **Pause AI** stops all agents at once.
+Closing a session asks in every mode except Unrestricted. While an Unrestricted session is open, agents can also open new sessions without asking, and those start Unrestricted. Use it only where a mistake is acceptable. **Pause AI** stops all agents at once.
 
 ## What you can do
 
