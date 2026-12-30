@@ -305,9 +305,10 @@ fn text(t: impl Into<String>, is_error: bool) -> Value {
 
 /// Auto mode gives the AI full access: commands and input run without asking,
 /// even dangerous ones. Type-only skips approval only for non-dangerous input.
+/// Unrestricted also covers closing and connecting: see `Hub::approve`.
 fn skips_approval(mode: SessionMode, class: &Class) -> bool {
     match mode {
-        SessionMode::Auto => true,
+        SessionMode::Auto | SessionMode::Unrestricted => true,
         SessionMode::TypeOnly => !matches!(class, Class::Dangerous(_)),
         _ => false,
     }
@@ -511,12 +512,17 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                 Some(a) => format!("ssh {a}"),
                 None => "open a local shell".to_string(),
             };
+            // Read before asking: only a connection that needed no approval inherits the mode.
+            let unrestricted = hub.is_unrestricted(None);
             if !hub.approve(None, agent, what, Class::Normal).await {
                 return denied();
             }
             match hub.spawn(ssh, true) {
                 Ok(s) => {
                     s.hold(client);
+                    if unrestricted {
+                        s.set_mode(SessionMode::Unrestricted);
+                    }
                     if let Some(a) = ssh {
                         let now = chrono::Local::now().to_rfc3339();
                         hub.update_settings(|st| {
@@ -605,7 +611,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                     text(format!("{out}\n[{}]", if found { "pattern found" } else { "timed out" }), !found)
                 }
                 "close_session" => {
-                    // Closing is destructive: always ask the user, even when approvals are off.
+                    // Closing is destructive: ask the user even when approvals are off, except in Unrestricted.
                     let what = format!("close session {} ({})", s.id, s.name());
                     let class = Class::Dangerous("closes the terminal session".to_string());
                     if !hub.approve(Some(s.id), agent, what, class).await {
@@ -633,6 +639,7 @@ mod tests {
         assert!(skips_approval(SessionMode::Auto, &read));
         assert!(skips_approval(SessionMode::Auto, &normal));
         assert!(skips_approval(SessionMode::Auto, &danger));
+        assert!(skips_approval(SessionMode::Unrestricted, &danger));
         assert!(skips_approval(SessionMode::TypeOnly, &normal));
         assert!(!skips_approval(SessionMode::TypeOnly, &danger));
         assert!(!skips_approval(SessionMode::ReadOnly, &read));
@@ -715,6 +722,14 @@ mod tests {
         first.shared.store(false, Ordering::SeqCst);
         hub.sessions()[2].write(b"half a command");
         assert_eq!(connect("a", false).await, 4, "private and half-typed sessions are left alone");
+        // An Unrestricted session does not raise the mode of a session that is
+        // reused, only of one that is newly opened.
+        hub.sessions()[2].set_mode(SessionMode::Unrestricted);
+        let auto = hub.sessions()[3].clone();
+        assert_eq!(connect("a", false).await, 4);
+        assert!(auto.held_by("a") && auto.mode() == SessionMode::Auto, "a reused session keeps its mode");
+        assert_eq!(connect("a", true).await, 5);
+        assert_eq!(hub.sessions()[4].mode(), SessionMode::Unrestricted);
         for s in hub.sessions() {
             s.closed.store(true, Ordering::SeqCst);
             s.kill();

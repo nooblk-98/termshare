@@ -26,7 +26,7 @@ Every tab has a random **join code** (for example `K7QX2M`) and a **Code** butto
 1. When the user gives you a code, call `join_session` with `code`. It returns the numeric session id and shares that session with you.
 2. Use that id (or the code itself) as `session` in every other tool.
 3. With no code, call `list_sessions`. It lists only sessions the user shared.
-4. **Use what is open.** Before you connect, look in `list_sessions` for a session already on that server (`ssh_args`, or `prompt` when ssh was started inside a local shell). `connect` also does this: it returns an open session on the same server when that is idle and no other agent used it in the last 2 minutes. Pass `new_session: true` only when you need two terminals at once. In a reused session, run `hostname; pwd` first.
+4. **Use what is open.** Before you connect, look in `list_sessions` for a session already on that server (`ssh_args`, or `prompt` when ssh was started inside a local shell). `connect` also does this: it returns an open session on the same server when that is idle and no other agent used it in the last 2 minutes. Pass `new_session: true` only when you need two terminals at once. In a reused session, run `hostname; pwd` first. It keeps the mode the user gave it.
 5. `connect` opens a new session when none is free (`ssh_args` like `user@host -p 22`, omit for a local shell). The user may have to approve it and type passwords themselves; never ask for or type passwords.
 6. `list_hosts` shows the user's saved hosts. `connect(host = name)` opens a saved host. `save_host` saves an ssh host (`ssh_args`, optional `name` and `group`), or saves an open ssh session when you pass `session`.
 7. A per-session endpoint `/mcp/session/<id>` needs no code or id: it is bound to one session.
@@ -45,7 +45,7 @@ Every tab has a random **join code** (for example `K7QX2M`) and a **Code** butto
 | `send_input(session, text)` | Raw keys: `\r` Enter, `\u0003` Ctrl-C. For prompts, editors, REPLs |
 | `read_output(session, since)` | Raw output since a cursor; returns the next cursor |
 | `wait_for(session, pattern, timeout_secs)` | Wait for text in new output |
-| `close_session(session)` | Close (always asks the user to approve) |
+| `close_session(session)` | Close (asks the user to approve, except in Unrestricted) |
 
 ## How to behave
 
@@ -58,9 +58,10 @@ Every tab has a random **join code** (for example `K7QX2M`) and a **Code** butto
 ## Modes and limits set by the user
 
 - **Auto (full access)**: the user gave you full access. `run_command` and `send_input` run directly with no approval prompt, even for dangerous commands. Still ask before anything destructive unless the user asked for it.
+- **Unrestricted**: like Auto, and `close_session` and `connect` do not ask either. Nothing stands between you and the server, so be more careful, not less.
 - **Type only: I press Enter**: your command is typed at the prompt and waits. `run_command` blocks until the user presses Enter (up to 3 minutes). Say what you typed and wait; do not retry.
 - **Approval required** (Read-only or Type-only with approvals on): the call waits for the user to Allow or Deny. "Denied by user (or timed out)" means do not retry the same action; ask what they want instead.
-- **Dangerous commands** (`rm -rf`, `dd`, `mkfs`, `shutdown`, force pushes, `curl | sh`, `sudo -i` and similar) need explicit approval outside Auto mode. Avoid them unless the user asked for exactly that. `close_session` always asks, in every mode.
+- **Dangerous commands** (`rm -rf`, `dd`, `mkfs`, `shutdown`, force pushes, `curl | sh`, `sudo -i` and similar) need explicit approval outside Auto and Unrestricted. Avoid them unless the user asked for exactly that. `close_session` asks in every mode except Unrestricted.
 - **AI read-only** on a session: you may only run read-only commands (`ls`, `cat`, `df`, `ps`, `git status`...). Typing is refused.
 - **Pause AI**: every call is refused until the user resumes. Stop and wait.
 - If the user is typing, your input waits for them to stop.
