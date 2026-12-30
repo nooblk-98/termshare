@@ -95,14 +95,14 @@ fn parse(words: &[String]) -> Option<Target> {
                     let v = v.trim().to_string();
                     match k.trim().to_lowercase().as_str() {
                         "port" => {
-                    port.get_or_insert(v);
-                }
+                            port.get_or_insert(v);
+                        }
                         "user" => {
-                    user.get_or_insert(v);
-                }
+                            user.get_or_insert(v);
+                        }
                         "proxyjump" => {
-                    jump.get_or_insert(v);
-                }
+                            jump.get_or_insert(v);
+                        }
                         k if PLAIN_SETTINGS.contains(&k) => {}
                         _ => return None,
                     }

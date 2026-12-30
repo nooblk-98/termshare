@@ -5320,7 +5320,7 @@ impl App {
         let ctrl_click_cell = if resp.clicked_by(egui::PointerButton::Primary)
             && ctx.input(|i| i.modifiers.ctrl || i.modifiers.command)
         {
-            resp.interact_pointer_pos().map(&cell_at)
+            resp.interact_pointer_pos().map(cell_at)
         } else {
             None
         };
