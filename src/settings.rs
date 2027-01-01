@@ -1,5 +1,7 @@
 //! Persistent settings, crash log, and single-instance helpers.
 
+use crate::library::{Id, Library};
+use crate::profiles::Profile;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -29,6 +31,84 @@ pub struct SavedSession {
     /// ssh arguments, or None for a local shell.
     pub args: Option<String>,
     pub title: Option<String>,
+    /// Library host and credential this session was opened from.
+    #[serde(default)]
+    pub host: Option<Id>,
+    #[serde(default)]
+    pub credential: Option<Id>,
+}
+
+/// Where a part of the window sits.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Side {
+    Left,
+    Right,
+    Hidden,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CursorStyle {
+    Block,
+    Bar,
+    Underline,
+}
+
+/// When a session switches to the Agent view by itself.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentView {
+    WhenWorking,
+    WhenNeeded,
+    Manual,
+}
+
+/// Which Windows notifications are shown while the app is in the background.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct NotifyPrefs {
+    pub approvals: bool,
+    pub joins: bool,
+    pub questions: bool,
+    pub access_ending: bool,
+    pub long_commands: bool,
+    pub connection_lost: bool,
+    pub command_stopped: bool,
+    /// Leave host names and commands out of notifications on the lock screen.
+    pub hide_when_locked: bool,
+}
+
+impl Default for NotifyPrefs {
+    fn default() -> Self {
+        NotifyPrefs {
+            approvals: true,
+            joins: true,
+            questions: true,
+            access_ending: true,
+            long_commands: true,
+            connection_lost: true,
+            command_stopped: false,
+            hide_when_locked: true,
+        }
+    }
+}
+
+/// Encrypted vault preferences. The vault itself is a separate encrypted file.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct VaultPrefs {
+    /// Lock again after this many minutes without use. `None` = when the app closes.
+    pub lock_after_minutes: Option<u32>,
+    /// Password manager the vault syncs with ("bitwarden"), if any.
+    pub sync_with: Option<String>,
+    pub last_sync: Option<String>,
+}
+
+impl Default for VaultPrefs {
+    fn default() -> Self {
+        VaultPrefs { lock_after_minutes: Some(15), sync_with: None, last_sync: None }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -72,6 +152,47 @@ pub struct Settings {
     pub collapsed_host_groups: Vec<String>,
     /// New version the user chose to postpone from the update banner.
     pub dismissed_update: String,
+
+    // ---- hosts, credentials and permissions ----
+    /// Folders, hosts and credentials. Replaces `hosts` and `host_groups`, which
+    /// stay in the file untouched so an older version can still read them.
+    pub library: Library,
+    /// Folders folded shut in the hosts sidebar.
+    pub folded: Vec<Id>,
+    /// Permission profiles made by the user. Built-in ones are not stored.
+    pub profiles: Vec<Profile>,
+    /// Profile for sessions whose host and folders do not set one.
+    pub default_profile: String,
+    /// Profile for sessions an agent opens on such a host, after you approve it.
+    pub agent_session_profile: String,
+    pub vault: VaultPrefs,
+
+    // ---- appearance ----
+    /// App theme id (see `theme::APP_THEMES`).
+    pub app_theme: String,
+    pub agent_color: String,
+    pub line_spacing: f32,
+    pub cursor_style: CursorStyle,
+    pub hosts_side: Side,
+    pub panel_side: Side,
+    /// Session tabs in a column beside the terminal instead of in the title bar.
+    pub tabs_on_side: bool,
+    pub compact: bool,
+
+    // ---- behaviour ----
+    /// Shortcuts the user changed (see `shortcuts`).
+    pub shortcuts: crate::shortcuts::Changed,
+    pub notify: NotifyPrefs,
+    pub agent_view: AgentView,
+    /// Warn before pasting several lines.
+    pub check_paste: bool,
+    /// When recording is on, record only while an agent is connected.
+    pub record_only_with_agent: bool,
+    /// Delete recordings after this many days. `None` = keep them.
+    pub keep_recordings_days: Option<u32>,
+    pub auto_update: bool,
+    /// The first-run welcome was finished.
+    pub welcomed: bool,
 }
 
 /// Smallest allowed window inner size, shared by the window builder and settings clamping.
@@ -98,15 +219,36 @@ impl Default for Settings {
             panel_collapsed: false,
             hosts_collapsed: false,
             recent_hosts: vec![],
-            // Match the default light interface.
-            theme: "paper-light".to_string(),
-            ui_theme: "light".to_string(),
-            font_family: "red-hat-mono".to_string(),
+            theme: "app".to_string(),
+            ui_theme: "dark".to_string(),
+            font_family: "jetbrains-mono".to_string(),
             window_pos: None,
             window_size: None,
             window_maximized: false,
             collapsed_host_groups: vec![],
             dismissed_update: String::new(),
+            library: Library::default(),
+            folded: vec![],
+            profiles: crate::profiles::starter(),
+            default_profile: crate::profiles::PRIVATE.to_string(),
+            agent_session_profile: crate::profiles::AUTO.to_string(),
+            vault: VaultPrefs::default(),
+            app_theme: "graphite".to_string(),
+            agent_color: "periwinkle".to_string(),
+            line_spacing: 1.55,
+            cursor_style: CursorStyle::Block,
+            hosts_side: Side::Left,
+            panel_side: Side::Right,
+            tabs_on_side: false,
+            compact: false,
+            shortcuts: Default::default(),
+            notify: NotifyPrefs::default(),
+            agent_view: AgentView::WhenWorking,
+            check_paste: true,
+            record_only_with_agent: true,
+            keep_recordings_days: Some(30),
+            auto_update: true,
+            welcomed: false,
         }
     }
 }
@@ -155,18 +297,17 @@ pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
 /// Parse settings text and clamp values to safe ranges. Bad text gives defaults.
 fn parse_settings(text: &str) -> Settings {
     let parsed = serde_json::from_str::<serde_json::Value>(text).ok();
-    let had_theme = parsed.as_ref().is_some_and(|v| v.get("theme").is_some());
+    let has = |key: &str| parsed.as_ref().is_some_and(|v| v.get(key).is_some());
     let mut s: Settings = serde_json::from_str(text).unwrap_or_default();
-    // Older settings files have no theme field. Pick the terminal theme that
-    // matches their interface colour instead of the new light default.
-    if !had_theme && s.ui_theme == "dark" {
-        s.theme = "harbor".to_string();
+    if parsed.as_ref().is_some_and(|v| v.is_object()) {
+        upgrade(&mut s, has);
     }
     s.font_size = s.font_size.clamp(9.0, 32.0);
     if !s.panel_width.is_finite() {
         s.panel_width = 340.0;
     }
     s.panel_width = s.panel_width.clamp(280.0, 560.0);
+    s.line_spacing = if s.line_spacing.is_finite() { s.line_spacing.clamp(1.0, 2.2) } else { 1.55 };
     s.window_size = match s.window_size {
         Some([w, h]) if w.is_finite() && h.is_finite() => Some([
             w.clamp(MIN_WINDOW_SIZE[0], 10_000.0),
@@ -181,6 +322,29 @@ fn parse_settings(text: &str) -> Settings {
     s
 }
 
+/// Carry choices from the previous design over, once: each step runs only while
+/// the settings file lacks the field that replaced the old one.
+fn upgrade(s: &mut Settings, has: impl Fn(&str) -> bool) {
+    if !has("app_theme") && has("ui_theme") {
+        s.app_theme = if s.ui_theme == "light" { "paper" } else { "graphite" }.to_string();
+        // The old default pairs of interface and terminal follow the new design. Other picks stay.
+        let pair = if s.ui_theme == "light" { "paper-light" } else { "harbor" };
+        if !has("theme") || s.theme == pair {
+            s.theme = "app".to_string();
+        }
+        if s.font_family == "red-hat-mono" {
+            s.font_family = "jetbrains-mono".to_string();
+        }
+    }
+    if !has("library") {
+        s.library = Library::from_legacy(&s.hosts, &s.host_groups);
+    }
+    // Someone who already used the app does not need the first-run welcome.
+    if !has("welcomed") {
+        s.welcomed = true;
+    }
+}
+
 impl Settings {
     pub fn load() -> Settings {
         let path = settings_path();
@@ -188,7 +352,10 @@ impl Settings {
             Ok(t) => {
                 let s = parse_settings(&t);
                 if serde_json::from_str::<Settings>(&t).is_err() {
-                    log_error(format!("settings file {} is not valid JSON; using defaults", path.display()));
+                    // The next save would overwrite the file, and the saved hosts with it.
+                    let kept = path.with_extension(format!("unreadable-{}.json", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+                    let _ = std::fs::copy(&path, &kept);
+                    log_error(format!("settings file {} could not be read; using defaults. A copy is in {}", path.display(), kept.display()));
                 }
                 s
             }
@@ -446,14 +613,18 @@ mod tests {
         assert_eq!(s.panel_width, 340.0);
         assert!(!s.panel_collapsed && !s.hosts_collapsed);
         assert!(s.recent_hosts.is_empty());
-        assert_eq!(s.theme, "paper-light", "new default matches the light interface");
-        assert_eq!(s.font_family, "red-hat-mono");
+        assert_eq!(s.theme, "app", "the terminal follows the app theme");
+        assert_eq!(s.font_family, "jetbrains-mono");
         assert_eq!(s.hosts[0].group, "");
         assert_eq!(s.hosts[0].last_used, None);
         assert_eq!(s.hosts[0].order, None);
 
         let old_dark = parse_settings(r#"{"ui_theme":"dark","hosts":[]}"#);
-        assert_eq!(old_dark.theme, "harbor", "old dark settings keep a matching terminal theme");
+        assert_eq!((old_dark.app_theme.as_str(), old_dark.theme.as_str()), ("graphite", "app"));
+        let old_light = parse_settings(r#"{"ui_theme":"light","theme":"paper-light","font_family":"red-hat-mono"}"#);
+        assert_eq!((old_light.app_theme.as_str(), old_light.theme.as_str()), ("paper", "app"));
+        assert_eq!(old_light.font_family, "jetbrains-mono");
+        assert!(old_light.welcomed, "an existing user skips the welcome");
         let explicit = parse_settings(r#"{"ui_theme":"dark","theme":"paper-light"}"#);
         assert_eq!(explicit.theme, "paper-light", "a saved theme choice is kept");
 
@@ -468,6 +639,23 @@ mod tests {
         assert_eq!(s.font_family, "dejavu-sans-mono");
         assert_eq!(s.hosts[0].group, "prod");
         assert!(s.hosts[0].last_used.is_some());
+    }
+
+    #[test]
+    fn upgrades_run_once_and_keep_the_old_hosts() {
+        let old = r#"{"ui_theme":"light","hosts":[{"name":"web","args":"u@web -p 2222","group":"prod"}],"host_groups":["prod"]}"#;
+        let mut s = parse_settings(old);
+        assert_eq!(s.library.hosts.len(), 1);
+        assert_eq!(s.library.hosts[0].port, 2222);
+        assert_eq!(s.hosts.len(), 1, "kept for older versions");
+        // Changes made after the upgrade survive a restart.
+        s.library.hosts.clear();
+        s.app_theme = "spruce".into();
+        s.theme = "harbor".into();
+        let again = parse_settings(&serde_json::to_string(&s).unwrap());
+        assert!(again.library.hosts.is_empty());
+        assert_eq!((again.app_theme.as_str(), again.theme.as_str()), ("spruce", "harbor"));
+        assert!(Settings::default().library.hosts.is_empty());
     }
 
     #[test]
@@ -521,7 +709,8 @@ mod tests {
         }
         assert_eq!(parse_settings("").port, DEFAULT_PORT);
         assert!(parse_settings("").require_approval);
-        assert_eq!(parse_settings("").theme, "paper-light");
+        assert_eq!(parse_settings("").theme, "app");
+        assert!(!parse_settings("").welcomed);
 
         let clamped = parse_settings(r#"{"window_size":[10.0,99999.0],"window_pos":[120.0,80.0],"collapsed_host_groups":["prod","","  "]}"#);
         assert_eq!(clamped.window_size, Some([MIN_WINDOW_SIZE[0], 10_000.0]));

@@ -7,6 +7,7 @@ use crate::hub::{
 };
 use crate::icons::{self, Icon};
 use crate::safety::Class;
+use crate::theme;
 use crate::settings::{SavedHost, grouped_hosts_with};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Frame, Key, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2,
@@ -14,6 +15,9 @@ use eframe::egui::{
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+
+mod glyph;
+mod kit;
 
 // ---- design tokens: warm neutral grays with one teal accent, switchable at runtime ----
 #[derive(Clone, Copy)]
@@ -37,60 +41,28 @@ pub struct Pal {
     pub(crate) error: Color32,
 }
 
-const fn c(hex: u32) -> Color32 {
-    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
-}
-
-const LIGHT: Pal = Pal {
-    dark: false,
-    bg: c(0xE9E7E3),
-    lowest: c(0xFFFEFC),
-    low: c(0xF5F3F0),
-    cont: c(0xF5F3F0),
-    high: c(0xEBE8E3),
-    highest: c(0xDFDBD4),
-    on: c(0x1D1B18),
-    on_var: c(0x6A655D),
-    outline: c(0x9C968C),
-    outline_var: c(0xD6D1C9),
-    primary: c(0x1F6F6B),
-    on_primary: c(0xFFFFFF),
-    accent: c(0x1F6F6B),
-    success: c(0x2E7D4F),
-    tertiary: c(0xB06E12),
-    error: c(0xB8402F),
-};
-
-const DARK: Pal = Pal {
-    dark: true,
-    bg: c(0x1A1918),
-    lowest: c(0x111010),
-    low: c(0x161514),
-    cont: c(0x161514),
-    high: c(0x252321),
-    highest: c(0x35322F),
-    on: c(0xE7E3DD),
-    on_var: c(0xA6A097),
-    outline: c(0x7C766D),
-    outline_var: c(0x35322F),
-    primary: c(0x5FB5AC),
-    on_primary: c(0x0E1A19),
-    accent: c(0x5FB5AC),
-    success: c(0x4FAE7E),
-    tertiary: c(0xD99A4E),
-    error: c(0xE07A6B),
-};
-
-thread_local! {
-    static PAL: std::cell::Cell<Pal> = const { std::cell::Cell::new(DARK) };
-}
-
+/// The names older screens use for the design tokens in `theme`.
 pub(crate) fn pal() -> Pal {
-    PAL.with(|p| p.get())
-}
-
-fn set_pal(dark: bool) {
-    PAL.with(|p| p.set(if dark { DARK } else { LIGHT }));
+    let t = theme::t();
+    Pal {
+        dark: t.dark,
+        bg: t.bg,
+        lowest: t.term,
+        low: t.side,
+        cont: t.side,
+        high: t.raise,
+        highest: t.raise,
+        on: t.fg,
+        on_var: t.mute,
+        outline: theme::mix(t.mute, t.side, 0.2),
+        outline_var: t.line,
+        primary: t.solid,
+        on_primary: t.on_solid,
+        accent: t.agent,
+        success: t.ok,
+        tertiary: t.ask,
+        error: t.no,
+    }
 }
 
 const DEF_FG: Color32 = Color32::from_rgb(0xE2, 0xE2, 0xE9);
@@ -158,7 +130,7 @@ static THEMES: [TerminalTheme; 4] = [
     },
     TerminalTheme {
         id: "paper-light",
-        name: "Paper Light (default)",
+        name: "Paper Light",
         fg: rgb(0x1D, 0x1B, 0x18),
         bg: rgb(0xFF, 0xFE, 0xFC),
         cursor: rgb(0x1D, 0x1B, 0x18),
@@ -191,12 +163,38 @@ static THEMES: [TerminalTheme; 4] = [
         ],
     },
 ];
-fn theme_preset(id: &str) -> &'static TerminalTheme {
-    THEMES.iter().find(|t| t.id == id).unwrap_or(&THEMES[0])
+/// Terminal colours by id. "app" follows the app theme.
+fn theme_preset(id: &str) -> TerminalTheme {
+    THEMES.iter().find(|t| t.id == id).copied().unwrap_or_else(app_terminal_theme)
 }
 
-/// Terminal theme that matches the interface colour. When the interface switches,
-/// a terminal theme from the default pair follows it; custom picks stay as chosen.
+/// Terminal colours made from the app theme, so both always match.
+fn app_terminal_theme() -> TerminalTheme {
+    let t = theme::t();
+    let (blue, magenta, cyan) = if t.dark {
+        (rgb(0x7F, 0xB2, 0xFF), rgb(0xD9, 0xA0, 0xE8), rgb(0x74, 0xCF, 0xDB))
+    } else {
+        (rgb(0x1F, 0x5F, 0xB5), rgb(0x8A, 0x3A, 0x9C), rgb(0x12, 0x6E, 0x80))
+    };
+    let lift = |c: Color32| theme::mix(c, t.fg, 0.25);
+    let (black, white) = if t.dark { (theme::mix(t.term, t.fg, 0.14), t.out) } else { (t.fg, theme::mix(t.mute, t.term, 0.25)) };
+    TerminalTheme {
+        id: "app",
+        name: "Same as app",
+        fg: t.out,
+        bg: t.term,
+        cursor: t.fg,
+        selection_bg: theme::mix(t.term, t.agent, 0.38),
+        selection_fg: t.fg,
+        search_bg: theme::mix(t.term, t.ask, 0.35),
+        search_current_bg: theme::mix(t.term, t.ask, 0.62),
+        palette: [
+            black, t.no, t.ok, t.ask, blue, magenta, cyan, white,
+            t.mute, lift(t.no), lift(t.ok), lift(t.ask), lift(blue), lift(magenta), lift(cyan), t.fg,
+        ],
+    }
+}
+
 /// True when the quiet update banner must show for this phase.
 fn update_banner_visible(phase: &crate::update::Phase, dismissed: &str) -> bool {
     use crate::update::Phase;
@@ -204,14 +202,6 @@ fn update_banner_visible(phase: &crate::update::Phase, dismissed: &str) -> bool 
         Phase::Available { version, .. } | Phase::Ready { version, .. } => version != dismissed,
         Phase::Downloading { .. } | Phase::Installing { .. } | Phase::Installed { .. } => true,
         _ => false,
-    }
-}
-
-fn paired_terminal_theme(ui_dark: bool, current: &str) -> Option<&'static str> {
-    match (ui_dark, current) {
-        (true, "paper-light") => Some("harbor"),
-        (false, "harbor") => Some("paper-light"),
-        _ => None,
     }
 }
 
@@ -226,15 +216,15 @@ struct FontPreset {
 
 static FONT_PRESETS: [FontPreset; 6] = [
     FontPreset { id: "cascadia-mono", label: "Cascadia Mono", candidates: &["CascadiaMono.ttf", "CascadiaCode.ttf", "consola.ttf"] },
-    FontPreset { id: "red-hat-mono", label: "Red Hat Mono (bundled)", candidates: &[] },
+    FontPreset { id: "red-hat-mono", label: "Red Hat Mono", candidates: &[] },
     FontPreset { id: "consolas", label: "Consolas", candidates: &["consola.ttf", "CascadiaMono.ttf", "cour.ttf"] },
-    FontPreset { id: "jetbrains-mono", label: "JetBrains Mono", candidates: &["JetBrainsMono-Regular.ttf", "JetBrainsMonoNL-Regular.ttf", "CascadiaMono.ttf", "consola.ttf"] },
+    FontPreset { id: "jetbrains-mono", label: "JetBrains Mono", candidates: &[] },
     FontPreset { id: "dejavu-sans-mono", label: "DejaVu Sans Mono", candidates: &["DejaVuSansMono.ttf", "LiberationMono-Regular.ttf", "NotoSansMono-Regular.ttf"] },
     FontPreset { id: "system", label: "System monospace", candidates: &[] },
 ];
 
 fn font_preset(id: &str) -> FontPreset {
-    *FONT_PRESETS.iter().find(|f| f.id == id).unwrap_or(&FONT_PRESETS[0])
+    *FONT_PRESETS.iter().find(|f| f.id == id).unwrap_or(&FONT_PRESETS[3])
 }
 
 const NARROW_WINDOW_WIDTH: f32 = 1000.0;
@@ -633,11 +623,10 @@ impl Replay {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, hub: Arc<Hub>, crashed: bool) -> Self {
         *hub.repaint.lock().unwrap_or_else(|e| e.into_inner()) = Some(cc.egui_ctx.clone());
-        set_pal(hub.settings.lock().unwrap_or_else(|e| e.into_inner()).ui_theme != "light");
+        apply_theme(&cc.egui_ctx, &hub.settings.lock().unwrap_or_else(|e| e.into_inner()));
         let font_family = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).font_family.clone();
         install_fonts(&cc.egui_ctx, &font_family);
-        apply_style(&cc.egui_ctx);
-        let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("valid icon");
+        let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icon.png")).expect("valid icon");
         let logo = cc.egui_ctx.load_texture(
             "logo",
             egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba),
@@ -1024,12 +1013,24 @@ fn session_mode_control(ui: &mut egui::Ui, current: SessionMode) -> Option<Sessi
     picked
 }
 
+/// Built-in profile that matches an older AI mode.
+fn mode_profile(mode: SessionMode) -> &'static str {
+    use crate::profiles::*;
+    match mode {
+        SessionMode::Private => PRIVATE,
+        SessionMode::ReadOnly => READ_ONLY,
+        SessionMode::TypeOnly => HAND_OFF,
+        SessionMode::Auto => AUTO,
+        SessionMode::Unrestricted => UNRESTRICTED,
+    }
+}
+
 fn set_session_mode(hub: &Arc<Hub>, s: &Arc<Session>, mode: SessionMode) {
     let old = s.mode();
     if old == mode {
         return;
     }
-    s.set_mode(mode);
+    hub.set_profile(s, mode_profile(mode));
     let msg = match (old, mode) {
         (SessionMode::Private, _) => format!("shared with AI (mode: {})", mode.label()),
         (_, SessionMode::Private) => "stopped sharing with AI".to_string(),
@@ -1271,28 +1272,34 @@ fn install_fonts(ctx: &egui::Context, font_id: &str) {
     {
         let _ = load_font_file(&mut fonts, "ui-sans", egui::FontFamily::Proportional, &dirs, &["segoeui.ttf"]);
     }
-    // Bundled interface font (SIL OFL, see assets/fonts). It goes first so it wins over Segoe UI;
-    // egui's built-in fonts remain behind it for any glyph it lacks.
-    fonts.font_data.insert(
-        "ui-hanken".to_string(),
-        Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/HankenGrotesk-Regular.ttf"))),
-    );
-    if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-        list.insert(0, "ui-hanken".to_string());
+    // Bundled fonts (SIL OFL, see assets/fonts). Geist goes first for the interface;
+    // Segoe UI and egui's own fonts stay behind it for any glyph it lacks.
+    fn add(fonts: &mut egui::FontDefinitions, name: &str, family: egui::FontFamily, bytes: &'static [u8]) {
+        fonts.font_data.insert(name.to_string(), Arc::new(egui::FontData::from_static(bytes)));
+        if let Some(list) = fonts.families.get_mut(&family) {
+            list.insert(0, name.to_string());
+        }
     }
+    add(&mut fonts, "geist", egui::FontFamily::Proportional, include_bytes!("../../assets/fonts/Geist.ttf"));
+    // Commands outside the terminal always have JetBrains Mono behind the chosen font.
+    add(&mut fonts, "jetbrains-mono", egui::FontFamily::Monospace, include_bytes!("../../assets/fonts/JetBrainsMono.ttf"));
     let preset = font_preset(font_id);
     if preset.id == "red-hat-mono" {
-        fonts.font_data.insert(
-            "term-mono".to_string(),
-            Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/RedHatMono-Regular.ttf"))),
-        );
+        add(&mut fonts, "term-mono", egui::FontFamily::Monospace, include_bytes!("../../assets/fonts/RedHatMono-Regular.ttf"));
+    } else if preset.id == "system" {
         if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
-            list.insert(0, "term-mono".to_string());
+            list.retain(|n| n != "jetbrains-mono");
         }
     } else {
-        let _loaded = load_font_file(&mut fonts, "term-mono", egui::FontFamily::Monospace, &dirs, preset.candidates);
+        load_font_file(&mut fonts, "term-mono", egui::FontFamily::Monospace, &dirs, preset.candidates);
     }
     ctx.set_fonts(fonts);
+}
+
+/// Use the app theme and agent colour from the settings.
+fn apply_theme(ctx: &egui::Context, st: &crate::settings::Settings) {
+    theme::set(theme::tokens(&st.app_theme, &st.agent_color));
+    apply_style(ctx);
 }
 
 fn apply_style(ctx: &egui::Context) {
@@ -2441,11 +2448,6 @@ impl App {
                     if !dangerous {
                         if sess.is_some() && secondary_btn(ui, "Allow for this session", true).clicked() {
                             decision = Some(Decision::Session);
-                        }
-                        if class == Class::ReadOnly
-                            && secondary_btn(ui, "Always allow read-only commands", true).clicked()
-                        {
-                            decision = Some(Decision::AlwaysReadOnly);
                         }
                     }
                 });
@@ -4415,7 +4417,7 @@ impl eframe::App for App {
                     || self.paste_confirm.is_some()
                     || self.host_dialog.is_some()
                     || self.renaming.is_some();
-                let theme = *theme_preset(&self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).theme);
+                let theme = theme_preset(&self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).theme);
                 match other {
                     None => {
                         terminal_card(ui, &theme, |ui| {
@@ -4756,12 +4758,8 @@ impl App {
             }
         }
         if let Some(dark) = ui_theme_pick {
-            set_pal(dark);
-            apply_style(ctx);
-            if let Some(next) = paired_terminal_theme(dark, &st.theme) {
-                st.theme = next.to_string();
-            }
-            self.hub.update_settings(|s| s.ui_theme = if dark { "dark".into() } else { "light".into() });
+            self.hub.update_settings(|s| s.app_theme = if dark { "graphite".into() } else { "paper".into() });
+            apply_theme(ctx, &self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()));
         }
         let after = (
             st.font_size,
@@ -4877,7 +4875,7 @@ impl App {
 
     fn settings_appearance(&mut self, ui: &mut egui::Ui, st: &mut crate::settings::Settings, ui_theme_pick: &mut Option<bool>) {
         let dark = pal().dark;
-        let term = *theme_preset(&st.theme);
+        let term = theme_preset(&st.theme);
         settings_group(
             ui,
             "Interface colour",
@@ -5100,7 +5098,7 @@ impl App {
     fn replay_window(&mut self, ctx: &egui::Context) {
         let Some(r) = self.replay.as_mut() else { return };
         let (cw, ch) = ctx.fonts_mut(|f| (f.glyph_width(&self.font, 'M'), f.row_height(&self.font)));
-        let theme = *theme_preset(&self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).theme);
+        let theme = theme_preset(&self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).theme);
         let mut open = true;
         egui::Window::new(format!("Replay · {}", r.name))
             .open(&mut open)
@@ -5152,7 +5150,7 @@ impl App {
 
     /// Returns true when the pane was clicked (so the caller can give it focus).
     fn terminal(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, s: &Arc<Session>, active: bool, block_input: bool) -> bool {
-        let theme = *theme_preset(&self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).theme);
+        let theme = theme_preset(&self.hub.settings.lock().unwrap_or_else(|e| e.into_inner()).theme);
         let (cw, ch) = ctx.fonts_mut(|f| (f.glyph_width(&self.font, 'M'), f.row_height(&self.font)));
         let avail = ui.available_size();
         let cols = ((avail.x / cw).floor() as u16).max(2);
@@ -5833,7 +5831,7 @@ mod tests {
         assert_eq!(theme_preset("material-dark").fg, DEF_FG);
         assert_eq!(theme_preset("material-dark").bg, DEF_BG);
         assert_eq!(theme_preset("material-dark").palette[1], Color32::from_rgb(205, 49, 49));
-        assert_eq!(theme_preset("does-not-exist").id, "harbor");
+        assert_eq!(theme_preset("does-not-exist").id, "app");
         assert_eq!(theme_preset("high-contrast").bg, Color32::BLACK);
         let mut ids: Vec<&str> = THEMES.iter().map(|t| t.id).collect();
         ids.sort();
@@ -5842,21 +5840,23 @@ mod tests {
         let t = theme_preset("high-contrast");
         assert_eq!(xterm_color(vt100::Color::Idx(4), t.fg, &t.palette), t.palette[4]);
         assert_eq!(xterm_color(vt100::Color::Default, t.fg, &t.palette), t.fg);
-        // Default terminal themes match the interface colours.
-        assert_eq!(theme_preset("harbor").bg, DARK.lowest);
-        assert_eq!(theme_preset("harbor").fg, DARK.on);
-        assert_eq!(theme_preset("paper-light").bg, LIGHT.lowest);
-        assert_eq!(theme_preset("paper-light").fg, LIGHT.on);
     }
 
     #[test]
-    fn default_terminal_theme_follows_interface_colour() {
-        assert_eq!(paired_terminal_theme(true, "paper-light"), Some("harbor"));
-        assert_eq!(paired_terminal_theme(false, "harbor"), Some("paper-light"));
-        assert_eq!(paired_terminal_theme(true, "harbor"), None);
-        assert_eq!(paired_terminal_theme(false, "paper-light"), None);
-        assert_eq!(paired_terminal_theme(true, "material-dark"), None);
-        assert_eq!(paired_terminal_theme(false, "high-contrast"), None);
+    fn the_app_terminal_theme_is_readable_in_every_app_theme() {
+        for app in &theme::APP_THEMES {
+            theme::set(theme::tokens(app.id, "periwinkle"));
+            let t = theme_preset("app");
+            assert_eq!((t.id, t.bg), ("app", theme::t().term));
+            for (i, c) in t.palette.iter().enumerate().skip(1) {
+                let r = theme::contrast(*c, t.bg);
+                assert!(r >= 3.0, "{} colour {i}: {r:.2}", app.name);
+            }
+            for bg in [t.selection_bg, t.search_bg] {
+                assert!(theme::contrast(t.selection_fg, bg) >= 4.5, "{}", app.name);
+            }
+        }
+        theme::set(theme::tokens("graphite", "periwinkle"));
     }
 
     #[test]
@@ -5864,7 +5864,7 @@ mod tests {
         assert_eq!(font_preset("consolas").candidates[0], "consola.ttf");
         assert_eq!(font_preset("cascadia-mono").candidates[0], "CascadiaMono.ttf");
         assert_eq!(font_preset("cascadia-mono").candidates.last(), Some(&"consola.ttf"));
-        assert_eq!(font_preset("nope").id, "cascadia-mono");
+        assert_eq!(font_preset("nope").id, "jetbrains-mono");
         assert!(font_preset("system").candidates.is_empty());
         assert!(!font_search_dirs().is_empty());
     }

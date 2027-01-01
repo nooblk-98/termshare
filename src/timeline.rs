@@ -65,6 +65,7 @@ fn from_entry(e: &LogEntry) -> Item {
                 None => (Tone::Info, "Running".to_string()),
                 Some("exit 0") => (Tone::Done, "Ran".to_string()),
                 Some("stopped by user") => (Tone::Failed, "Stopped".to_string()),
+                Some(s) if s.starts_with("not allowed") => (Tone::Failed, "Not allowed:".to_string()),
                 Some("timed out") => (Tone::Failed, "Timed out:".to_string()),
                 Some(s) if s.starts_with("waiting for you") => (Tone::Waiting, "Typed, press Enter to run:".to_string()),
                 Some(s) => match s.strip_prefix("exit ") {
@@ -80,7 +81,8 @@ fn from_entry(e: &LogEntry) -> Item {
     }
     if e.source == Source::System {
         // The person's own approval decisions, logged as "you <verb> <command>".
-        const DECISIONS: [(&str, &str, Tone); 4] = [
+        const DECISIONS: [(&str, &str, Tone); 5] = [
+            ("you changed ", "You changed and allowed", Tone::Done),
             ("you allowed for this session: ", "You allowed for this session:", Tone::Done),
             ("you always allowed read-only: ", "You always allow read-only:", Tone::Done),
             ("you allowed ", "You allowed", Tone::Done),

@@ -1,8 +1,10 @@
 //! Minimal MCP server (streamable HTTP, JSON responses) on 127.0.0.1.
 //! Protected by a bearer token and an Origin check.
 
-use crate::hub::{ClientAccess, Hub, SessionMode, Source, clean};
-use crate::settings::{SavedHost, default_host_name};
+use crate::hub::{Ask, ClientAccess, Hub, Opening, Request, Ruling, Session, Source, clean};
+use crate::library::Target;
+use crate::profiles::{self, Verdict};
+use crate::settings::default_host_name;
 use crate::safety::{self, Class};
 use axum::{
     Router,
@@ -303,59 +305,37 @@ fn text(t: impl Into<String>, is_error: bool) -> Value {
     json!({ "content": [{ "type": "text", "text": t.into() }], "isError": is_error })
 }
 
-/// Auto mode gives the AI full access: commands and input run without asking,
-/// even dangerous ones. Type-only skips approval only for non-dangerous input.
-/// Unrestricted also covers closing and connecting: see `Hub::approve`.
-fn skips_approval(mode: SessionMode, class: &Class) -> bool {
-    match mode {
-        SessionMode::Auto | SessionMode::Unrestricted => true,
-        SessionMode::TypeOnly => !matches!(class, Class::Dangerous(_)),
-        _ => false,
-    }
+/// Tell an agent its request was refused, and why, so it does not retry blindly.
+fn refused(r: &Ruling) -> Value {
+    let why = r.rule.as_ref().map(|p| format!(" (rule: {p})")).unwrap_or_default();
+    text(
+        format!("Not allowed by the user's \"{}\" profile{why}. It was not sent to the server. Do not try to get around this; ask the user if you need it.", r.profile),
+        true,
+    )
 }
 
-/// Find a saved host by name (case-insensitive), or by its exact ssh arguments.
-fn find_saved_host<'a>(hosts: &'a [SavedHost], key: &str) -> Option<&'a SavedHost> {
-    let k = key.trim();
-    if k.is_empty() {
-        return None;
-    }
-    hosts
-        .iter()
-        .find(|h| h.name.eq_ignore_ascii_case(k))
-        .or_else(|| hosts.iter().find(|h| h.args == k))
-}
-
-/// Add a saved host, or update the existing one with the same ssh arguments.
-/// Returns `(name, updated_existing)`.
-fn save_host_in(
-    hosts: &mut Vec<SavedHost>,
-    ssh_args: &str,
-    name: Option<&str>,
-    group: Option<&str>,
-    session_title: &str,
-) -> (String, bool) {
-    if let Some(h) = hosts.iter_mut().find(|h| h.args == ssh_args) {
-        if let Some(n) = name.filter(|n| !n.trim().is_empty()) {
-            h.name = n.trim().chars().take(60).collect();
+/// Put a request through the session's profile and, when it says so, past the user.
+/// Gives back the text to go ahead with, or the answer for the agent.
+async fn gate(hub: &Arc<Hub>, s: &Arc<Session>, agent: &str, request: Request<'_>, what: String, class: Class) -> Result<String, Value> {
+    let ruling = hub.rule_on(s, agent, &request);
+    let closing = matches!(request, Request::Close);
+    match ruling.verdict {
+        Verdict::Deny => {
+            let id = hub.log(Source::Ai, agent, s.id, format!("$ {what}"));
+            hub.set_status(id, match &ruling.rule {
+                Some(p) => format!("not allowed: {p}"),
+                None => "not allowed".to_string(),
+            });
+            Err(refused(&ruling))
         }
-        if let Some(g) = group {
-            h.group = g.trim().chars().take(40).collect();
+        Verdict::Allow => Ok(what),
+        // Hand-off: the text is only typed. The user decides by pressing Enter.
+        Verdict::Prompt if !closing && !matches!(class, Class::Dangerous(_)) && hub.profile(&ruling.profile).hand_off => Ok(what),
+        Verdict::Prompt => {
+            let ask = Ask { session: Some(s.id), what, class, editable: matches!(request, Request::Run(_)), ruling: Some(ruling) };
+            hub.approve(agent, ask).await.ok_or_else(|| text("Denied by user (or timed out).", true))
         }
-        return (h.name.clone(), true);
     }
-    let n: String = match name.filter(|n| !n.trim().is_empty()) {
-        Some(n) => n.trim().chars().take(60).collect(),
-        None => default_host_name(session_title, ssh_args),
-    };
-    hosts.push(SavedHost {
-        name: n.clone(),
-        args: ssh_args.to_string(),
-        group: group.map(|g| g.trim().chars().take(40).collect()).unwrap_or_default(),
-        last_used: None,
-        order: None,
-    });
-    (n, false)
 }
 
 async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &str, client: &str) -> Value {
@@ -365,7 +345,10 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
     let mut coded: Option<u32> = None;
     if let Some(c) = args["session"].as_str().or(if name == "join_session" { args["code"].as_str() } else { None }) {
         if let Some(s) = hub.by_code(c) {
-            s.shared.store(true, Ordering::SeqCst);
+            hub.end_expired_access();
+            if !s.shared.load(Ordering::SeqCst) {
+                return text("That session is private. Ask the user to choose what agents may do there first: Share with agent, in termshare.", true);
+            }
             coded = Some(s.id);
         } else if let Ok(n) = c.trim().parse::<u32>() {
             coded = Some(n);
@@ -400,15 +383,19 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
             text(serde_json::to_string_pretty(&list).unwrap(), false)
         }
         "list_hosts" => {
-            let hosts = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).hosts.clone();
+            let st = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let lib = &st.library;
             let sessions = hub.sessions();
-            let list: Vec<Value> = hosts
+            let list: Vec<Value> = lib
+                .hosts
                 .iter()
                 .map(|h| {
+                    let args = lib.ssh_args(h, lib.default_credential(h).map(|c| c.id));
                     let open = sessions
                         .iter()
-                        .any(|s| s.alive.load(Ordering::SeqCst) && s.ssh_args.as_deref() == Some(h.args.as_str()));
-                    json!({ "name": h.name, "ssh_args": h.args, "group": h.group, "open": open })
+                        .any(|s| s.alive.load(Ordering::SeqCst) && (s.host == Some(h.id) || s.ssh_args.as_deref() == Some(args.as_str())));
+                    let profile = hub.host_profile_name(Some(h.id), &st.agent_session_profile);
+                    json!({ "name": h.name, "ssh_args": args, "group": lib.path(h.folder), "profile": profile, "open": open })
                 })
                 .collect();
             text(serde_json::to_string_pretty(&list).unwrap(), false)
@@ -437,11 +424,30 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
             };
             let name = args["name"].as_str();
             let group = args["group"].as_str();
+            let title = default_host_name(&title, &ssh_args);
+            // Folders hand permissions down, and ssh options can start programs on this
+            // PC. An agent may not change either on its own.
+            let (before, after) = {
+                let mut lib = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).library.clone();
+                let before = lib.find(&ssh_args).map(|h| lib.host_profile(h));
+                let (id, _) = lib.save_ssh_args(&ssh_args, name, group);
+                (before, lib.host(id).map(|h| lib.host_profile(h)))
+            };
+            let unset = (profiles::PRIVATE.to_string(), crate::library::Origin::App);
+            let moved = after.as_ref().is_some_and(|a| a.0 != before.as_ref().unwrap_or(&unset).0);
+            if moved || (before.is_none() && !Target::parse(&ssh_args).extra.is_empty()) {
+                let what = format!("save host {} (ssh {ssh_args}) in folder \"{}\"", name.unwrap_or(&title), group.unwrap_or(""));
+                let ask = Ask { session: None, what, class: Class::Normal, ruling: None, editable: false };
+                if hub.approve(agent, ask).await.is_none() {
+                    return denied();
+                }
+            }
             let mut saved_name = String::new();
             let mut updated = false;
             hub.update_settings(|st| {
-                let (n, u) = save_host_in(&mut st.hosts, &ssh_args, name, group, &title);
-                saved_name = n;
+                let fresh = name.is_none() && st.library.find(&ssh_args).is_none();
+                let (id, u) = st.library.save_ssh_args(&ssh_args, if fresh { Some(&title) } else { name }, group);
+                saved_name = st.library.host(id).map(|h| h.name.clone()).unwrap_or_default();
                 updated = u;
             });
             hub.log(
@@ -479,21 +485,26 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                 return text("connect is not available on a session-bound endpoint", true);
             }
             let host_key = args["host"].as_str().map(str::trim).filter(|s| !s.is_empty());
-            let ssh_owned: Option<String> = if let Some(key) = host_key {
-                let hosts = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).hosts.clone();
-                match find_saved_host(&hosts, key) {
-                    Some(h) => Some(h.args.clone()),
-                    None => {
-                        return text(
-                            format!("Unknown saved host \"{key}\". Call list_hosts to see saved hosts, or pass ssh_args."),
-                            true,
-                        );
-                    }
-                }
-            } else {
-                args["ssh_args"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+            let st = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let raw = args["ssh_args"].as_str().map(str::trim).filter(|s| !s.is_empty());
+            // Plain arguments that lead to a saved host fall under that host's profile too.
+            let host = host_key.or(raw).and_then(|k| st.library.find(k));
+            if let (Some(key), None) = (host_key, host) {
+                return text(
+                    format!("Unknown saved host \"{key}\". Call list_hosts to see saved hosts, or pass ssh_args."),
+                    true,
+                );
+            }
+            let ssh_owned: Option<String> = match host {
+                Some(h) if host_key.is_some() => Some(st.library.ssh_args(h, st.library.default_credential(h).map(|c| c.id))),
+                _ => raw.map(str::to_string),
             };
             let ssh = ssh_owned.as_deref();
+            let mut profile = hub.profile(&hub.host_profile_name(host.map(|h| h.id), &st.agent_session_profile));
+            let own_profile = host.is_some_and(|h| st.library.host_profile(h).1 != crate::library::Origin::App);
+            if profile.name == profiles::PRIVATE {
+                return text("The user keeps this private from agents. Ask them to choose what agents may do there in termshare.", true);
+            }
             if !args["new_session"].as_bool().unwrap_or(false)
                 && let Some(s) = hub.claim_open(ssh, client)
             {
@@ -513,27 +524,40 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                 None => "open a local shell".to_string(),
             };
             // Read before asking: only a connection that needed no approval inherits the mode.
-            let unrestricted = hub.is_unrestricted(None);
-            if !hub.approve(None, agent, what, Class::Normal).await {
-                return denied();
+            if !own_profile && hub.is_unrestricted(None) {
+                profile = hub.profile(profiles::UNRESTRICTED);
             }
-            match hub.spawn(ssh, true) {
+            // Options such as ProxyCommand start programs on this PC, so they always ask.
+            let risky = host_key.is_none() && ssh.is_some_and(|a| !Target::parse(a).extra.is_empty());
+            let ruling = Ruling { verdict: profile.actions.open_connection, profile: profile.name.clone(), rule: None };
+            match ruling.verdict {
+                Verdict::Deny => return refused(&ruling),
+                Verdict::Allow if !risky || profile.name == profiles::UNRESTRICTED => {}
+                _ => {
+                    let ask = Ask { session: None, what, class: Class::Normal, ruling: Some(ruling), editable: false };
+                    if hub.approve(agent, ask).await.is_none() {
+                        return denied();
+                    }
+                }
+            }
+            let opened = match host {
+                Some(h) if host_key.is_some() => hub.open_host(h.id, None, Some(profile.name.clone())),
+                _ => hub.open(Opening {
+                    ssh_args: ssh_owned.clone(),
+                    title: None,
+                    host: host.map(|h| h.id),
+                    credential: None,
+                    profile: profile.name.clone(),
+                }),
+            };
+            match opened {
                 Ok(s) => {
                     s.hold(client);
-                    if unrestricted {
-                        s.set_mode(SessionMode::Unrestricted);
-                    }
                     if let Some(a) = ssh {
-                        let now = chrono::Local::now().to_rfc3339();
                         hub.update_settings(|st| {
                             st.recent_hosts.retain(|x| x != a);
                             st.recent_hosts.insert(0, a.to_string());
                             st.recent_hosts.truncate(6);
-                            for h in st.hosts.iter_mut() {
-                                if h.args == a {
-                                    h.last_used = Some(now.clone());
-                                }
-                            }
                         });
                     }
                     hub.log(Source::Ai, agent, s.id, format!("opened {}", s.name()));
@@ -558,13 +582,10 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                     let cmd = args["command"].as_str().unwrap_or("").to_string();
                     let secs = args["timeout_secs"].as_u64().unwrap_or(60).min(3600);
                     let class = safety::classify(&cmd);
-                    if s.read_only.load(Ordering::SeqCst) && class != Class::ReadOnly {
-                        return text("This session is read-only for AI: only read-only commands (ls, cat, df, ...) are allowed.", true);
-                    }
-                    let what = cmd.clone();
-                    if !skips_approval(s.mode(), &class) && !hub.approve(Some(s.id), agent, what, class).await {
-                        return denied();
-                    }
+                    let cmd = match gate(hub, &s, agent, Request::Run(&cmd), cmd.clone(), class).await {
+                        Ok(c) => c,
+                        Err(answer) => return answer,
+                    };
                     let Ok(_running) = s.run_lock.try_lock() else {
                         return text("Not sent: another agent command is still running in this session. Wait for it, or call connect for another session.", true);
                     };
@@ -581,25 +602,24 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                 }
                 "send_input" => {
                     let t = args["text"].as_str().unwrap_or("").to_string();
-                    if s.read_only.load(Ordering::SeqCst) {
-                        return text("This session is read-only for AI: typing is disabled.", true);
-                    }
                     // raw keystrokes can't be vetted: never auto-allowed as "read-only"
                     let class = match safety::classify(&t.replace(['\r', '\n'], " ")) {
                         Class::Dangerous(w) => Class::Dangerous(w),
                         _ => Class::Normal,
                     };
                     let what = t.escape_debug().to_string();
-                    if !skips_approval(s.mode(), &class) && !hub.approve(Some(s.id), agent, what, class).await {
-                        return denied();
+                    if let Err(answer) = gate(hub, &s, agent, Request::Type(&t), what, class).await {
+                        return answer;
                     }
                     s.hold(client);
+                    hub.note_typed(&s, &t);
                     hub.send_input(&s, agent, &t).await;
                     text("sent", false)
                 }
-                "read_screen" => text(s.screen_text(), false),
+                "read_screen" => text(s.agent_screen_text(), false),
                 "read_output" => {
-                    let since = args["since"].as_u64().unwrap_or(0);
+                    let hidden = s.hidden_before.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(0);
+                    let since = args["since"].as_u64().unwrap_or(0).max(hidden);
                     // Cap one reply so a large buffer is not cloned in full.
                     let (bytes, next) = s.raw.lock().unwrap_or_else(|e| e.into_inner()).since_capped(since, 64 * 1024);
                     text(format!("{}\n[next cursor: {next}]", clean(&bytes)), false)
@@ -611,11 +631,10 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                     text(format!("{out}\n[{}]", if found { "pattern found" } else { "timed out" }), !found)
                 }
                 "close_session" => {
-                    // Closing is destructive: ask the user even when approvals are off, except in Unrestricted.
                     let what = format!("close session {} ({})", s.id, s.name());
                     let class = Class::Dangerous("closes the terminal session".to_string());
-                    if !hub.approve(Some(s.id), agent, what, class).await {
-                        return denied();
+                    if let Err(answer) = gate(hub, &s, agent, Request::Close, what, class).await {
+                        return answer;
                     }
                     hub.log(Source::Ai, agent, s.id, "closed session");
                     hub.remove(s.id);
@@ -631,55 +650,126 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
 mod tests {
     use super::*;
 
-    #[test]
-    fn auto_mode_runs_commands_and_input_without_asking() {
-        let read = Class::ReadOnly;
-        let normal = Class::Normal;
-        let danger = Class::Dangerous("test".into());
-        assert!(skips_approval(SessionMode::Auto, &read));
-        assert!(skips_approval(SessionMode::Auto, &normal));
-        assert!(skips_approval(SessionMode::Auto, &danger));
-        assert!(skips_approval(SessionMode::Unrestricted, &danger));
-        assert!(skips_approval(SessionMode::TypeOnly, &normal));
-        assert!(!skips_approval(SessionMode::TypeOnly, &danger));
-        assert!(!skips_approval(SessionMode::ReadOnly, &read));
-        assert!(!skips_approval(SessionMode::Private, &normal));
+    fn hub_with(f: impl FnOnce(&mut crate::settings::Settings)) -> Arc<Hub> {
+        let mut st = crate::settings::Settings { default_profile: "Private".into(), ..Default::default() };
+        f(&mut st);
+        Hub::new(st, "tok".into())
     }
 
-    fn host(name: &str, args: &str, group: &str) -> SavedHost {
-        SavedHost { name: name.into(), args: args.into(), group: group.into(), last_used: None, order: None }
+    /// Answer the next approval as soon as it shows up, and give back what it said.
+    async fn answer(hub: &Arc<Hub>, d: crate::hub::Decision) -> (String, Option<String>) {
+        for _ in 0..400 {
+            let next = hub.pending.lock().unwrap().first().map(|p| (p.id, p.what.clone(), p.ruling.clone().and_then(|r| r.rule)));
+            if let Some((id, what, rule)) = next {
+                hub.resolve(id, d);
+                return (what, rule);
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("nothing asked for approval");
     }
 
-    #[test]
-    fn saved_host_lookup_matches_name_or_arguments() {
-        let hosts = vec![host("prod wg", "-i key ubuntu@prod", "work"), host("box", "me@box", "")];
-        assert_eq!(find_saved_host(&hosts, "PROD WG").map(|h| h.args.as_str()), Some("-i key ubuntu@prod"));
-        assert_eq!(find_saved_host(&hosts, " me@box ").map(|h| h.name.as_str()), Some("box"));
-        assert!(find_saved_host(&hosts, "missing").is_none());
-        assert!(find_saved_host(&hosts, "  ").is_none());
+    fn close_all(hub: &Arc<Hub>) {
+        for s in hub.sessions() {
+            s.closed.store(true, Ordering::SeqCst);
+            s.kill();
+        }
     }
 
-    #[test]
-    fn save_host_adds_then_updates_without_duplicates() {
-        let mut hosts = vec![];
-        let (name, updated) = save_host_in(&mut hosts, "-i key ubuntu@prod", None, Some("work"), "-i key ubuntu@prod");
-        assert_eq!(name, "ubuntu@prod");
-        assert!(!updated);
-        assert_eq!(hosts.len(), 1);
-        assert_eq!(hosts[0].group, "work");
-        // Same ssh arguments: update the name and group instead of adding a second host.
-        let (name, updated) = save_host_in(&mut hosts, "-i key ubuntu@prod", Some("Prod WG"), Some(""), "ignored");
-        assert_eq!(name, "Prod WG");
-        assert!(updated);
-        assert_eq!(hosts.len(), 1);
-        assert_eq!(hosts[0].name, "Prod WG");
-        assert_eq!(hosts[0].group, "");
-        // A new host keeps its custom name and gets the requested group.
-        let (name, updated) = save_host_in(&mut hosts, "me@box", Some("Box"), None, "");
-        assert_eq!(name, "Box");
-        assert!(!updated);
-        assert_eq!(hosts.len(), 2);
-        assert_eq!(hosts[1].args, "me@box");
+    #[tokio::test(flavor = "multi_thread")]
+    async fn profile_rules_decide_before_anything_reaches_the_shell() {
+        let hub = hub_with(|_| {});
+        let s = hub.spawn(None, false).unwrap();
+        hub.set_profile(&s, "Production");
+        let run = |cmd: &str| {
+            let (hub, s, cmd) = (hub.clone(), s.clone(), cmd.to_string());
+            async move { gate(&hub, &s, "claude-code 1.0", Request::Run(&cmd), cmd.clone(), safety::classify(&cmd)).await }
+        };
+        assert_eq!(run("df -h").await.unwrap(), "df -h", "allowed without asking");
+        let no = run("cat /srv/app.env").await.unwrap_err();
+        assert!(no["isError"] == true && no.to_string().contains("cat *.env"), "{no}");
+        assert!(hub.pending.lock().unwrap().is_empty());
+
+        // Asks, and the user may change the command.
+        let (got, (what, rule)) = tokio::join!(run("sudo systemctl restart api"), answer(&hub, crate::hub::Decision::Edited("sudo systemctl reload api".into())));
+        assert_eq!((got.unwrap().as_str(), what.as_str(), rule.as_deref()), ("sudo systemctl reload api", "sudo systemctl restart api", Some("sudo *")));
+        let (got, _) = tokio::join!(run("sudo id"), answer(&hub, crate::hub::Decision::Deny));
+        assert!(got.is_err());
+
+        // "Allow for this session" covers that command only, until the profile changes.
+        let (got, _) = tokio::join!(run("sudo id"), answer(&hub, crate::hub::Decision::Session));
+        assert!(got.is_ok() && run("sudo id").await.is_ok());
+        let (other, _) = tokio::join!(run("sudo id -u"), answer(&hub, crate::hub::Decision::Deny));
+        assert!(other.is_err());
+        close_all(&hub);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn typed_keys_cannot_smuggle_a_refused_command() {
+        let hub = hub_with(|st| {
+            st.profiles = vec![profiles::Profile {
+                name: "Loose".into(),
+                rules: vec![profiles::Rule::new("rm *", Verdict::Deny)],
+                everything_else: Verdict::Allow,
+                actions: profiles::Actions { answer_program: Verdict::Allow, ..Default::default() },
+                ..Default::default()
+            }]
+        });
+        let s = hub.spawn(None, false).unwrap();
+        hub.set_profile(&s, "Loose");
+        let ask = |t: &str| hub.rule_on(&s, "codex", &Request::Type(t)).verdict;
+        assert_eq!(ask("y\r"), Verdict::Allow);
+        assert_eq!(ask("ls\rrm -rf x\r"), Verdict::Deny);
+        assert_eq!(ask("r"), Verdict::Allow);
+        hub.note_typed(&s, "r");
+        assert_eq!(ask("m -rf x\r"), Verdict::Deny, "a command sent in pieces is judged whole");
+        hub.note_typed(&s, "\r");
+        assert_eq!(ask("m\r"), Verdict::Allow);
+        hub.set_profile(&s, "Read-only");
+        assert_eq!(ask("ls\r"), Verdict::Deny, "read-only agents do not type");
+        close_all(&hub);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn access_ends_on_time_and_earlier_output_stays_hidden() {
+        let hub = hub_with(|_| {});
+        let s = hub.spawn(None, false).unwrap();
+        for _ in 0..200 {
+            if s.raw.lock().unwrap().total() > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(hub.get_shared(s.id).is_none(), "private by default");
+        let join = json!({ "name": "join_session", "arguments": { "code": s.code } });
+        assert_eq!(call_tool(&hub, &join, None, "a", "a").await["isError"], true, "a code does not open a private session");
+        hub.set_profile(&s, "Production");
+        assert!(s.hidden_before.lock().unwrap().is_some_and(|n| n > 0), "Production hides what was there before");
+        assert_eq!(call_tool(&hub, &join, None, "a", "a").await["isError"], false);
+        *s.access_until.lock().unwrap() = Some(std::time::Instant::now());
+        assert!(hub.get_shared(s.id).is_none(), "time is up");
+        assert_eq!(s.profile_name(), "Private");
+        close_all(&hub);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn agents_cannot_change_what_a_saved_host_allows() {
+        let hub = hub_with(|st| {
+            let (_, _) = st.library.save_ssh_args("u@prod", Some("prod"), Some("Locked"));
+            let id = st.library.ensure_folder("Open").unwrap();
+            st.library.folder_mut(id).unwrap().profile = Some("Unrestricted".into());
+            let id = st.library.ensure_folder("Locked").unwrap();
+            st.library.folder_mut(id).unwrap().profile = Some("Private".into());
+        });
+        for args in [json!({ "host": "prod" }), json!({ "ssh_args": "u@prod -p 22" })] {
+            let r = call_tool(&hub, &json!({ "name": "connect", "arguments": args }), None, "a", "a").await;
+            assert!(r["isError"] == true && r.to_string().contains("private"), "{r}");
+        }
+        let mv = json!({ "name": "save_host", "arguments": { "ssh_args": "u@prod", "group": "Open" } });
+        let (r, (what, _)) = tokio::join!(call_tool(&hub, &mv, None, "a", "a"), answer(&hub, crate::hub::Decision::Deny));
+        assert!(r["isError"] == true && what.contains("Open"), "{what}");
+        let st = hub.settings.lock().unwrap();
+        assert_eq!(st.library.path(st.library.find("prod").unwrap().folder), "Locked");
     }
 
     #[test]
@@ -719,17 +809,17 @@ mod tests {
         assert_eq!(connect("b", false).await, 2, "another agent does not walk into it");
         assert_eq!(connect("a", true).await, 3, "new_session always opens one");
         let first = hub.sessions()[0].clone();
-        first.shared.store(false, Ordering::SeqCst);
+        hub.set_profile(&first, "Private");
         hub.sessions()[2].write(b"half a command");
         assert_eq!(connect("a", false).await, 4, "private and half-typed sessions are left alone");
         // An Unrestricted session does not raise the mode of a session that is
         // reused, only of one that is newly opened.
-        hub.sessions()[2].set_mode(SessionMode::Unrestricted);
+        hub.set_profile(&hub.sessions()[2], "Unrestricted");
         let auto = hub.sessions()[3].clone();
         assert_eq!(connect("a", false).await, 4);
-        assert!(auto.held_by("a") && auto.mode() == SessionMode::Auto, "a reused session keeps its mode");
+        assert!(auto.held_by("a") && auto.profile_name() == "Auto", "a reused session keeps its mode");
         assert_eq!(connect("a", true).await, 5);
-        assert_eq!(hub.sessions()[4].mode(), SessionMode::Unrestricted);
+        assert_eq!(hub.sessions()[4].profile_name(), "Unrestricted");
         for s in hub.sessions() {
             s.closed.store(true, Ordering::SeqCst);
             s.kill();
