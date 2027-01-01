@@ -623,6 +623,7 @@ pub struct Hub {
     pub manual_enter: AtomicBool,
     /// Kill switch: while set, every AI tool call is refused.
     pub paused: AtomicBool,
+    pub secrets: crate::secrets::Secrets,
     pub pending: Mutex<Vec<Pending>>,
     pub activity: Mutex<Vec<LogEntry>>,
     pub repaint: Mutex<Option<eframe::egui::Context>>,
@@ -651,6 +652,7 @@ impl Hub {
             require_approval: AtomicBool::new(settings.require_approval),
             manual_enter: AtomicBool::new(settings.manual_enter),
             paused: AtomicBool::new(false),
+            secrets: Default::default(),
             pending: Mutex::new(vec![]),
             activity: Mutex::new(vec![]),
             repaint: Mutex::new(None),

@@ -238,12 +238,12 @@ pub fn icon_toggle(ui: &mut Ui, g: &'static Glyph, side: f32, icon: f32, name: &
 pub fn link(ui: &mut Ui, s: &str) -> Response {
     let c = t();
     let g = line(ui, s, 14.0, MEDIUM, c.fg, ui.available_width());
-    let (rect, resp) = ui.allocate_exact_size(g.size() + Vec2::new(0.0, 4.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(g.size(), Sense::click());
     let label = s.to_string();
     resp.widget_info(move || WidgetInfo::labeled(Role::Link, true, &label));
     let w = g.size().x;
     ui.painter().galley(rect.min, g, c.fg);
-    let y = rect.bottom() - 2.0;
+    let y = rect.bottom() + 1.0;
     ui.painter().hline(rect.left()..=rect.left() + w, y, Stroke::new(1.0, if resp.hovered() { c.fg } else { c.mute }));
     focus_ring(ui, &resp, rect, 3.0);
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -277,8 +277,10 @@ pub fn segmented(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, option
     let c = t();
     let mut picked = None;
     let inner = Frame::new().stroke(Stroke::new(1.0, c.line)).corner_radius(7).inner_margin(Margin::same(2));
+    // Left to right even inside a row that is filled from the right.
+    let width: f32 = options.iter().map(|o| line(ui, o, 13.0, MEDIUM, c.fg, f32::INFINITY).size().x + 22.0).sum::<f32>() + 4.0;
     ui.push_id(id, |ui| {
-        inner.show(ui, |ui| {
+        ui.allocate_ui_with_layout(Vec2::new(width, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| inner.show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
             ui.horizontal(|ui| {
                 for (i, name) in options.iter().enumerate() {
@@ -298,7 +300,7 @@ pub fn segmented(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, option
                     }
                 }
             });
-        });
+        }));
     });
     picked
 }
@@ -316,7 +318,7 @@ pub fn select(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, options: 
     focus_ring(ui, &resp, rect, 6.0);
     let mut picked = None;
     egui::Popup::menu(&resp.clone().on_hover_cursor(CursorIcon::PointingHand))
-        .id(ui.id().with(id))
+        .id(ui.scope_id().with(id))
         .frame(menu_frame())
         .show(|ui| {
             ui.set_min_width(width - 12.0);
@@ -388,6 +390,7 @@ fn field_with(ui: &mut Ui, value: &mut String, hint: &str, width: f32, mono: boo
             .frame(Frame::NONE)
             .font(font.clone())
             .text_color(c.fg)
+            .align(egui::Align2::LEFT_CENTER)
             .password(hidden)
             .hint_text(RichText::new(hint).font(font).color(c.mute))
             .desired_width(rect.width() - 20.0),

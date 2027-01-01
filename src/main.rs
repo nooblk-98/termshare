@@ -11,6 +11,7 @@ mod notify;
 mod profiles;
 mod reuse;
 mod safety;
+mod secrets;
 mod settings;
 mod shortcuts;
 mod theme;
@@ -84,6 +85,8 @@ fn main() -> eframe::Result {
         .with_inner_size(saved_size)
         .with_min_inner_size(settings::MIN_WINDOW_SIZE)
         .with_title("termshare")
+        // The app draws its own title bar with the session tabs in it.
+        .with_decorations(false)
         .with_icon(
             eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
                 .expect("valid icon"),

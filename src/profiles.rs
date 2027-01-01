@@ -233,6 +233,13 @@ pub fn resolve(saved: &[Profile], name: &str) -> Profile {
         .unwrap_or_default()
 }
 
+/// Every profile name: built-in ones around the user's own, from least to most access.
+pub fn names(saved: &[Profile]) -> Vec<String> {
+    let own = saved.iter().map(|p| p.name.clone()).filter(|n| !is_built_in(n));
+    let fixed = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    fixed(&BUILT_IN[..3]).into_iter().chain(own).chain(fixed(&BUILT_IN[3..])).collect()
+}
+
 /// Simple glob: `*` matches any text. `ls *` also matches a bare `ls`.
 pub fn pattern_matches(pattern: &str, cmd: &str) -> bool {
     let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -312,6 +319,39 @@ impl Judgement {
 }
 
 impl Profile {
+    /// What agents may do, need to ask for, and may not do, each in a few words.
+    pub fn summary(&self) -> [String; 3] {
+        let fixed = |a: &str, b: &str, c: &str| [a.to_string(), b.to_string(), c.to_string()];
+        match self.name.as_str() {
+            PRIVATE => return fixed("Nothing", "Nothing", "Everything"),
+            READ_ONLY => return fixed("Commands that only read", "Nothing", "Everything else"),
+            HAND_OFF => return fixed("Typing only", "Every Enter", "Deleting with rm -rf"),
+            AUTO => return fixed("Every command", "Closing the session", "Nothing"),
+            UNRESTRICTED => return fixed("Everything", "Nothing", "Nothing"),
+            _ => {}
+        }
+        [Verdict::Allow, Verdict::Prompt, Verdict::Deny].map(|v| {
+            let mut all: Vec<&str> = vec![];
+            for r in self.rules.iter().filter(|r| r.verdict == v) {
+                let p = r.pattern.trim_end_matches(['*', ' ']);
+                if !p.is_empty() && !all.contains(&p) {
+                    all.push(p);
+                }
+            }
+            let more = all.len().saturating_sub(4);
+            let mut text = all.iter().take(4).copied().collect::<Vec<_>>().join(", ");
+            if more > 0 {
+                text += &format!(" and {more} more");
+            }
+            match (self.everything_else == v, text.is_empty()) {
+                (true, true) => "Everything else".to_string(),
+                (true, false) => text + ", and everything else",
+                (false, true) => "Nothing".to_string(),
+                (false, false) => text,
+            }
+        })
+    }
+
     /// Judge a whole command line for `agent` (a name from `agent_family`).
     pub fn judge(&self, line: &str, agent: &str) -> Judgement {
         let parts: Vec<Part> = split_commands(line).into_iter().map(|c| self.judge_part(&c, agent)).collect();

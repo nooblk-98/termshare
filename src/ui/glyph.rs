@@ -218,17 +218,16 @@ pub fn flatten(d: &str) -> Vec<Line> {
         if pts.is_empty() && !matches!(cmd, b'M' | b'm') {
             pts.push(cur);
         }
-        let mut point = |i: &mut usize| Some(Pos2::new(num(b, i)?, num(b, i)?) + base);
+        let point = |i: &mut usize| Some(Pos2::new(num(b, i)?, num(b, i)?) + base);
         let mut ctrl = None;
         let done = match cmd.to_ascii_uppercase() {
-            b'M' => point(&mut i).map(|p| {
+            b'M' => point(&mut i).inspect(|p| {
                 if !pts.is_empty() {
                     out.push(Line { points: std::mem::take(&mut pts), closed: false });
                 }
-                pts.push(p);
-                start = p;
+                pts.push(*p);
+                start = *p;
                 cmd = if rel { b'l' } else { b'L' };
-                p
             }),
             b'L' => point(&mut i).inspect(|p| pts.push(*p)),
             b'H' => num(b, &mut i).map(|x| Pos2::new(x + base.x, cur.y)).inspect(|p| pts.push(*p)),
