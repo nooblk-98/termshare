@@ -3,10 +3,14 @@
 
 mod approval_routing;
 mod hub;
+#[allow(dead_code)]
+mod library;
 mod icon_svg;
 mod icons;
 mod mcp;
 mod notify;
+#[allow(dead_code)]
+mod profiles;
 mod reuse;
 mod safety;
 mod settings;
