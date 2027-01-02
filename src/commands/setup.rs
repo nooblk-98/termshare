@@ -18,6 +18,8 @@ pub enum AgentKind {
     Codex,
     Opencode,
     Other,
+    /// Any chat that can run commands: a briefing to paste.
+    Chat,
 }
 
 #[derive(Serialize, ts_rs::TS)]
@@ -33,7 +35,8 @@ fn setup_text(kind: AgentKind, url: &str, token: &str) -> String {
         AgentKind::ClaudeCode => agent_setup::claude_mcp_command(url, token),
         AgentKind::Codex => agent_setup::codex_toml(url, token),
         AgentKind::Opencode => agent_setup::opencode_config(url, token),
-        AgentKind::Other => format!("Address: {url}\nHeader: Authorization: Bearer {token}"),
+        AgentKind::Other => agent_setup::mcp_servers_json("termshare", url, token),
+        AgentKind::Chat => agent_setup::agent_instructions(url, token),
     }
 }
 
@@ -65,7 +68,8 @@ pub fn agent_setup(hub: Hubs, kind: AgentKind) -> Result<AgentSetup> {
         AgentKind::ClaudeCode => "Run this once in any terminal.",
         AgentKind::Codex => "Add this to the file .codex/config.toml in your home folder.",
         AgentKind::Opencode => "Add this to the file .config/opencode/opencode.json in your home folder.",
-        AgentKind::Other => "Any agent that supports MCP over HTTP can connect.",
+        AgentKind::Other => "Most other agents take this in their MCP settings file.",
+        AgentKind::Chat => "Paste this into an AI chat that can run commands on this PC. Your token goes along, so use a chat you trust.",
     };
     Ok(AgentSetup { help: help.into(), text: setup_text(kind, &url(&hub)?, "••••••") })
 }

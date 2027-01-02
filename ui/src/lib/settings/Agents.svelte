@@ -11,7 +11,7 @@
   import Segmented from "../ui/Segmented.svelte";
   import { settingsApi } from "./api";
 
-  const kinds: [AgentKind, string][] = [["claude-code", "Claude Code"], ["codex", "Codex"], ["opencode", "OpenCode"], ["other", "Other"]];
+  const kinds: [AgentKind, string][] = [["claude-code", "Claude Code"], ["codex", "Codex"], ["opencode", "OpenCode"], ["other", "Other"], ["chat", "Any chat"]];
 
   const s = $derived(app.settings);
   /** The address while the server runs; otherwise its state in words. */
@@ -175,7 +175,7 @@
   .state { width: 120px; }
   .none { padding: 4px 0; }
   .code { display: flex; align-items: flex-start; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--term); }
-  pre { margin: 0; font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+  pre { margin: 0; max-height: 320px; overflow: auto; font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
   .code .btn { background: var(--term); }
   .ok { color: var(--ok); }
   .no { color: var(--no); }

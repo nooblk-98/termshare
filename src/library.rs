@@ -32,22 +32,6 @@ pub enum HostKind {
     Web,
 }
 
-impl HostKind {
-    pub const ALL: [HostKind; 6] =
-        [HostKind::Server, HostKind::Database, HostKind::Layers, HostKind::Container, HostKind::Home, HostKind::Web];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            HostKind::Server => "Server",
-            HostKind::Database => "Database",
-            HostKind::Layers => "Cache or worker",
-            HostKind::Container => "Container",
-            HostKind::Home => "Home",
-            HostKind::Web => "Website",
-        }
-    }
-}
-
 /// Which secret store holds a credential's password.
 #[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -79,14 +63,6 @@ pub enum Auth {
 }
 
 impl Auth {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Auth::Key { .. } => "SSH key",
-            Auth::Password { .. } => "Password",
-            Auth::Agent => "SSH agent",
-        }
-    }
-
     /// Where this credential's secret is stored.
     pub fn secret_place(&self) -> SecretPlace {
         match self {
@@ -175,16 +151,6 @@ pub enum Origin {
     App,
 }
 
-impl Origin {
-    pub fn label(&self) -> String {
-        match self {
-            Origin::Host => "Set on host".into(),
-            Origin::Folder(f) => format!("From {f}"),
-            Origin::App => "App default".into(),
-        }
-    }
-}
-
 /// One credential a host can use, and where it comes from.
 #[derive(Serialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
@@ -263,11 +229,6 @@ impl Library {
         out
     }
 
-    /// The top-level folder that contains `folder` (used for tab groups and colours).
-    pub fn root_of(&self, folder: Option<Id>) -> Option<&Folder> {
-        self.ancestry(folder).last().copied()
-    }
-
     /// "Production / Data / Replicas".
     pub fn path(&self, folder: Option<Id>) -> String {
         let mut names: Vec<&str> = self.ancestry(folder).iter().map(|f| f.name.as_str()).collect();
@@ -277,30 +238,6 @@ impl Library {
 
     pub fn is_within(&self, folder: Option<Id>, root: Id) -> bool {
         self.ancestry(folder).iter().any(|f| f.id == root)
-    }
-
-    pub fn subfolders(&self, parent: Option<Id>) -> Vec<&Folder> {
-        self.folders.iter().filter(|f| f.parent == parent).collect()
-    }
-
-    pub fn hosts_within(&self, root: Id) -> usize {
-        self.hosts.iter().filter(|h| self.is_within(h.folder, root)).count()
-    }
-
-    /// Folders in tree order with their depth, parents before children.
-    pub fn folder_tree(&self) -> Vec<(usize, &Folder)> {
-        fn walk<'a>(lib: &'a Library, parent: Option<Id>, depth: usize, out: &mut Vec<(usize, &'a Folder)>) {
-            if depth > 32 {
-                return;
-            }
-            for f in lib.subfolders(parent) {
-                out.push((depth, f));
-                walk(lib, Some(f.id), depth + 1, out);
-            }
-        }
-        let mut out = vec![];
-        walk(self, None, 0, &mut out);
-        out
     }
 
     /// Profile a folder hands down, and the folder that set it.
@@ -391,12 +328,6 @@ impl Library {
         let address = host.address.trim();
         parts.push(quote(&if user.is_empty() { address.to_string() } else { format!("{user}@{address}") }));
         parts.join(" ")
-    }
-
-    /// Case-insensitive search over name, address, login and folder path.
-    pub fn matches(&self, host: &Host, query: &str) -> bool {
-        let hay = format!("{} {} {} {}", host.name, host.address, host.user, self.path(host.folder)).to_lowercase();
-        query.to_lowercase().split_whitespace().all(|t| hay.contains(t))
     }
 
     /// Find a host by name (any letter case), or by what its ssh arguments would be.
@@ -856,7 +787,6 @@ mod tests {
         let b = lib.add_folder("b", Some(a));
         lib.folder_mut(a).unwrap().parent = Some(b);
         assert_eq!(lib.ancestry(Some(a)).len(), 2);
-        let _ = lib.folder_tree();
     }
 
     #[test]

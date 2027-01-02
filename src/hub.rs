@@ -51,7 +51,6 @@ pub struct LogEntry {
 pub struct ClientInfo {
     pub name: String,
     pub first_seen: Instant,
-    pub first_seen_text: String,
     pub last_seen: Instant,
     pub last_seen_text: String,
     pub calls: u64,
@@ -74,7 +73,6 @@ impl ClientInfo {
         ClientInfo {
             name: name.to_string(),
             first_seen: now,
-            first_seen_text: text.clone(),
             last_seen: now,
             last_seen_text: text,
             calls: 0,
@@ -130,24 +128,6 @@ pub enum SessionMode {
 }
 
 impl SessionMode {
-    pub const ALL: [SessionMode; 5] = [
-        SessionMode::Private,
-        SessionMode::ReadOnly,
-        SessionMode::TypeOnly,
-        SessionMode::Auto,
-        SessionMode::Unrestricted,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            SessionMode::Private => "Private",
-            SessionMode::ReadOnly => "Read-only",
-            SessionMode::TypeOnly => "Type-only",
-            SessionMode::Auto => "Auto",
-            SessionMode::Unrestricted => "Unrestricted",
-        }
-    }
-
     /// The most restrictive flag wins, so a stale flag never widens access.
     pub fn from_flags(shared: bool, read_only: bool, manual_enter: bool, unrestricted: bool) -> SessionMode {
         if !shared {
@@ -914,16 +894,6 @@ impl Hub {
         drop(s);
         self.settings_version.fetch_add(1, Ordering::SeqCst);
         self.wake();
-    }
-
-    pub fn set_manual_enter(&self, on: bool) {
-        self.manual_enter.store(on, Ordering::SeqCst);
-        self.update_settings(|s| s.manual_enter = on);
-    }
-
-    pub fn set_require_approval(&self, on: bool) {
-        self.require_approval.store(on, Ordering::SeqCst);
-        self.update_settings(|s| s.require_approval = on);
     }
 
     // ---------- activity + audit ----------
@@ -1981,77 +1951,6 @@ fn trim_echo(text: &str, tag: &str, cmd: &str) -> String {
     kept.join("\n").trim_matches('\n').to_string()
 }
 
-// ---------- activity timeline helpers ----------
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum ActivityStatus {
-    #[default]
-    All,
-    Ok,
-    Failed,
-    Other,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct ActivityFilter {
-    pub agent: Option<String>,
-    pub session: Option<u32>,
-    pub status: ActivityStatus,
-}
-
-pub fn exit_code_of(status: &str) -> Option<i32> {
-    status.strip_prefix("exit ").and_then(|s| s.trim().parse::<i32>().ok())
-}
-
-pub fn activity_matches(f: &ActivityFilter, e: &LogEntry) -> bool {
-    if let Some(a) = &f.agent
-        && &e.agent != a
-    {
-        return false;
-    }
-    if let Some(s) = f.session
-        && e.session != s
-    {
-        return false;
-    }
-    match f.status {
-        ActivityStatus::All => true,
-        ActivityStatus::Ok => e.status.as_deref().and_then(exit_code_of) == Some(0),
-        ActivityStatus::Failed => e.status.as_deref().and_then(exit_code_of).is_some_and(|c| c != 0),
-        ActivityStatus::Other => e.status.as_deref().and_then(exit_code_of).is_none(),
-    }
-}
-
-/// Markdown runbook: a timeline of who ran what and the exit status.
-pub fn activity_markdown(entries: &[LogEntry], generated: &str) -> String {
-    let mut out = String::from("# termshare runbook\n\n");
-    out.push_str(&format!("Generated {generated}\n\n"));
-    out.push_str("| Time | Who | Session | Action | Status |\n|---|---|---|---|---|\n");
-    for e in entries {
-        let who = if e.agent == "you" && matches!(e.source, Source::System) {
-            "you".to_string()
-        } else {
-            let kind = match e.source {
-                Source::Ai => "agent",
-                Source::System => "system",
-            };
-            format!("{} ({kind})", e.agent)
-        };
-        let session = if e.session == 0 { "—".to_string() } else { format!("#{}", e.session) };
-        let action = e.text.replace('|', "\\|").replace('\r', "").replace('\n', "<br>").replace('`', "'");
-        let status = e.status.clone().unwrap_or_else(|| "—".into()).replace('|', "\\|");
-        out.push_str(&format!(
-            "| {} | {} | {} | `{}` | {} |\n",
-            e.time,
-            who.replace('|', "\\|"),
-            session,
-            action,
-            status
-        ));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2063,7 +1962,7 @@ mod tests {
         assert_eq!(SessionMode::TypeOnly.flags(), (true, false, true, false));
         assert_eq!(SessionMode::Auto.flags(), (true, false, false, false));
         assert_eq!(SessionMode::Unrestricted.flags(), (true, false, false, true));
-        for m in SessionMode::ALL {
+        for m in [SessionMode::Private, SessionMode::ReadOnly, SessionMode::TypeOnly, SessionMode::Auto, SessionMode::Unrestricted] {
             let (shared, ro, manual, unrestricted) = m.flags();
             assert_eq!(SessionMode::from_flags(shared, ro, manual, unrestricted), m);
         }
@@ -2116,42 +2015,6 @@ mod tests {
             h.current = Some(("a".into(), past));
             assert!(h.free_for("b"));
         }
-    }
-
-    #[test]
-    fn activity_filter_and_markdown_runbook() {
-        let mk = |agent: &str, session: u32, text: &str, status: Option<&str>| LogEntry {
-            id: 0,
-            source: if agent == "you" { Source::System } else { Source::Ai },
-            agent: agent.into(),
-            session,
-            text: text.into(),
-            time: "12:00:00".into(),
-            status: status.map(str::to_string),
-        };
-        let entries = vec![
-            mk("Claude Code", 1, "df -h", Some("exit 0")),
-            mk("Codex", 2, "cat a | sort", Some("exit 1")),
-            mk("Claude Code", 1, "ls", None),
-        ];
-        let mut f = ActivityFilter { agent: Some("Claude Code".into()), ..Default::default() };
-        assert_eq!(entries.iter().filter(|e| activity_matches(&f, e)).count(), 2);
-        f.session = Some(1);
-        f.status = ActivityStatus::Ok;
-        assert_eq!(entries.iter().filter(|e| activity_matches(&f, e)).count(), 1);
-        f.status = ActivityStatus::Failed;
-        assert_eq!(entries.iter().filter(|e| activity_matches(&f, e)).count(), 0);
-        let failed = ActivityFilter { agent: None, session: None, status: ActivityStatus::Failed };
-        assert!(activity_matches(&failed, &entries[1]));
-        let other = ActivityFilter { agent: None, session: None, status: ActivityStatus::Other };
-        assert!(activity_matches(&other, &entries[2]));
-        assert_eq!(exit_code_of("stopped by user"), None);
-        assert_eq!(exit_code_of("exit 130"), Some(130));
-
-        let md = activity_markdown(&entries, "2026-12-17 12:00:00");
-        assert!(md.starts_with("# termshare runbook"));
-        assert!(md.contains("| 12:00:00 | Claude Code (agent) | #1 | `df -h` | exit 0 |"));
-        assert!(md.contains("| 12:00:00 | Codex (agent) | #2 | `cat a \\| sort` | exit 1 |"));
     }
 
     #[test]

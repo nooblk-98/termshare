@@ -153,6 +153,7 @@ impl Guard {
         })
     }
 
+    #[cfg(test)]
     pub fn wait(&self) -> u64 {
         self.read().map_or(0, |s| s.wait())
     }

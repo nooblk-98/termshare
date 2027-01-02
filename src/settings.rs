@@ -461,94 +461,6 @@ impl Settings {
 
 // ---------- ~/.ssh/config import ----------
 
-/// Concrete `Host` aliases (wildcards and negations skipped).
-pub fn parse_ssh_config(text: &str) -> Vec<SavedHost> {
-    let mut out: Vec<SavedHost> = vec![];
-    for line in text.lines() {
-        let line = line.trim();
-        let lower = line.to_ascii_lowercase();
-        let Some(rest) = lower.strip_prefix("host") else { continue };
-        if !(rest.starts_with(char::is_whitespace) || rest.starts_with('=')) {
-            continue;
-        }
-        let rest = &line[4..];
-        for pat in rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace()).split_whitespace() {
-            if pat.contains(['*', '?', '!']) || out.iter().any(|h| h.name == pat) {
-                continue;
-            }
-            out.push(SavedHost { name: pat.to_string(), args: pat.to_string(), group: String::new(), last_used: None, order: None });
-        }
-    }
-    out
-}
-
-/// Case-insensitive token search across host name, ssh args and group.
-pub fn host_matches(h: &SavedHost, query: &str) -> bool {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-    let hay = format!("{} {} {}", h.name, h.args, h.group).to_ascii_lowercase();
-    q.split_whitespace().all(|tok| hay.contains(tok))
-}
-
-/// Filter saved hosts and group them for the left sidebar. Groups are sorted
-/// by name with "Ungrouped" last; within a group, most recently used first.
-pub fn grouped_hosts(hosts: &[SavedHost], query: &str) -> Vec<(String, Vec<usize>)> {
-    grouped_hosts_with(hosts, &[], query)
-}
-
-/// Like [`grouped_hosts`], and also lists saved groups that have no host yet.
-pub fn grouped_hosts_with(hosts: &[SavedHost], group_names: &[String], query: &str) -> Vec<(String, Vec<usize>)> {
-    let mut groups: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
-    for (i, h) in hosts.iter().enumerate() {
-        if !host_matches(h, query) {
-            continue;
-        }
-        let g = h.group.trim();
-        let key = if g.is_empty() { "Ungrouped".to_string() } else { g.to_string() };
-        groups.entry(key).or_default().push(i);
-    }
-    // Empty groups stay visible until the user deletes them.
-    if query.trim().is_empty() {
-        for g in group_names {
-            let name = g.trim();
-            if !name.is_empty() && name != "Ungrouped" {
-                groups.entry(name.to_string()).or_default();
-            }
-        }
-    }
-    let sort_group = |idxs: &mut Vec<usize>| {
-        idxs.sort_by(|&a, &b| {
-            let ha = &hosts[a];
-            let hb = &hosts[b];
-            // Hosts dragged by the user keep their saved order. Hosts without an
-            // order yet fall back to most recently used, then name.
-            let by_order = match (ha.order, hb.order) {
-                (Some(oa), Some(ob)) => oa.cmp(&ob),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
-            };
-            let ua = ha.last_used.as_deref().unwrap_or("");
-            let ub = hb.last_used.as_deref().unwrap_or("");
-            by_order
-                .then_with(|| ub.cmp(ua))
-                .then_with(|| ha.name.to_lowercase().cmp(&hb.name.to_lowercase()))
-        });
-    };
-    let ungrouped = groups.remove("Ungrouped");
-    let mut out: Vec<(String, Vec<usize>)> = groups.into_iter().collect();
-    for (_, idxs) in out.iter_mut() {
-        sort_group(idxs);
-    }
-    if let Some(mut idxs) = ungrouped {
-        sort_group(&mut idxs);
-        out.push(("Ungrouped".to_string(), idxs));
-    }
-    out
-}
-
 /// Name for a saved host: the custom session name when the user set one, else
 /// the ssh destination (the first non-option argument of the ssh arguments,
 /// skipping the values of options such as `-i` and `-p`).
@@ -574,13 +486,6 @@ pub fn default_host_name(session_name: &str, args: &str) -> String {
     }
     let fallback = if title.is_empty() { args.trim() } else { title };
     fallback.chars().take(40).collect()
-}
-
-pub fn import_ssh_config() -> Vec<SavedHost> {
-    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
-    std::fs::read_to_string(PathBuf::from(home).join(".ssh").join("config"))
-        .map(|t| parse_ssh_config(&t))
-        .unwrap_or_default()
 }
 
 // ---------- crash log ----------
@@ -752,48 +657,6 @@ mod tests {
     }
 
     #[test]
-    fn host_search_and_grouping_use_name_args_group_and_last_used() {
-        let mk = |name: &str, args: &str, group: &str, used: Option<&str>| SavedHost {
-            name: name.into(),
-            args: args.into(),
-            group: group.into(),
-            last_used: used.map(str::to_string),
-            order: None,
-        };
-        let hosts = vec![
-            mk("web", "u@web1", "prod", Some("2026-01-02T00:00:00Z")),
-            mk("db", "u@db1", "prod", Some("2026-01-03T00:00:00Z")),
-            mk("nas", "u@nas", "", None),
-            mk("dev", "u@dev.example.com -p 2222", "dev", None),
-        ];
-        assert_eq!(grouped_hosts(&hosts, "").len(), 3);
-        let groups = grouped_hosts(&hosts, "");
-        let names: Vec<&str> = groups.iter().map(|(g, _)| g.as_str()).collect();
-        assert_eq!(names, ["dev", "prod", "Ungrouped"]);
-        let prod = &groups.iter().find(|(g, _)| g == "prod").unwrap().1;
-        assert_eq!(prod, &[1, 0], "most recently used first");
-        let only_dev = grouped_hosts(&hosts, "DEV");
-        assert_eq!(only_dev.len(), 1);
-        assert_eq!(only_dev[0].1, vec![3]);
-        let search_args = grouped_hosts(&hosts, "example.com 2222");
-        assert_eq!(search_args.len(), 1);
-        assert_eq!(search_args[0].1, vec![3]);
-        assert!(grouped_hosts(&hosts, "missing").is_empty());
-
-        // Explicit drag order wins over last-used order inside the group.
-        let mut hosts = hosts;
-        hosts[1].order = Some(0); // db
-        hosts[0].order = Some(1); // web
-        let prod = &grouped_hosts(&hosts, "").into_iter().find(|(g, _)| g == "prod").unwrap().1;
-        assert_eq!(prod, &[1, 0]);
-        let mut hosts2 = hosts.clone();
-        hosts2[1].order = Some(1);
-        hosts2[0].order = Some(0);
-        let prod = &grouped_hosts(&hosts2, "").into_iter().find(|(g, _)| g == "prod").unwrap().1;
-        assert_eq!(prod, &[0, 1]);
-    }
-
-    #[test]
     fn broken_or_empty_settings_fall_back_to_defaults() {
         for bad in ["", "{ not json", "[]", "{\"font_size\": 9999, \"panel_width\": -5}"] {
             let s = parse_settings(bad);
@@ -837,13 +700,6 @@ mod tests {
         write_atomic(&p, b"two").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "two");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn ssh_config_hosts_are_imported_without_wildcards() {
-        let hosts = parse_ssh_config("Host home nas\n  HostName 1.2.3.4\nHost *\n  User x\nHost=web !bad *.corp\nHostname foo\nhost home\n");
-        let names: Vec<_> = hosts.iter().map(|h| h.name.as_str()).collect();
-        assert_eq!(names, ["home", "nas", "web"]);
     }
 
     #[test]
