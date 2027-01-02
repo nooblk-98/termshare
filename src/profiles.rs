@@ -622,37 +622,62 @@ fn closing(c: &[char], open: usize) -> usize {
 // ---------- export and import ----------
 
 pub fn export_json(profiles: &[Profile]) -> String {
-    let one = |p: &Profile| {
-        let mut v = json!({
-            "profile": p.name,
-            "whenRulesConflict": if p.strictest { "strictest" } else { "highest-priority" },
-            "rules": p.rules.iter().enumerate().map(|(i, r)| json!({
-                "priority": i + 1,
-                "command": r.pattern,
-                "agents": if r.agents.is_empty() { json!("all") } else { json!(r.agents) },
-                "decision": r.verdict.label(),
-            })).collect::<Vec<_>>(),
-            "everythingElse": p.everything_else.label(),
-            "otherActions": {
-                "openConnection": p.actions.open_connection.label(),
-                "closeSession": p.actions.close_session.label(),
-                "answerProgram": p.actions.answer_program.label(),
-                "earlierOutput": p.actions.earlier_output.label(),
+    // Structs, so the fields come out in the order a person reads them.
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Out<'a> {
+        profile: &'a str,
+        when_rules_conflict: &'static str,
+        rules: Vec<Line<'a>>,
+        everything_else: &'static str,
+        other_actions: Others,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        allow_commands_that_only_read: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        you_press_enter: bool,
+    }
+    #[derive(Serialize)]
+    struct Line<'a> {
+        priority: usize,
+        command: &'a str,
+        agents: Value,
+        decision: &'static str,
+    }
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Others {
+        open_connection: &'static str,
+        close_session: &'static str,
+        answer_program: &'static str,
+        earlier_output: &'static str,
+    }
+    let all: Vec<Out> = profiles
+        .iter()
+        .map(|p| Out {
+            profile: &p.name,
+            when_rules_conflict: if p.strictest { "strictest" } else { "highest-priority" },
+            rules: (p.rules.iter().enumerate())
+                .map(|(i, r)| {
+                    let agents = if r.agents.is_empty() { json!("all") } else { json!(r.agents) };
+                    Line { priority: i + 1, command: &r.pattern, agents, decision: r.verdict.label() }
+                })
+                .collect(),
+            everything_else: p.everything_else.label(),
+            other_actions: Others {
+                open_connection: p.actions.open_connection.label(),
+                close_session: p.actions.close_session.label(),
+                answer_program: p.actions.answer_program.label(),
+                earlier_output: p.actions.earlier_output.label(),
             },
-        });
-        if p.allow_known_reads {
-            v["allowCommandsThatOnlyRead"] = json!(true);
-        }
-        if p.hand_off {
-            v["youPressEnter"] = json!(true);
-        }
-        v
+            allow_commands_that_only_read: p.allow_known_reads,
+            you_press_enter: p.hand_off,
+        })
+        .collect();
+    let v = match all.as_slice() {
+        [one] => serde_json::to_string_pretty(one),
+        many => serde_json::to_string_pretty(many),
     };
-    let v = match profiles {
-        [p] => one(p),
-        many => Value::Array(many.iter().map(one).collect()),
-    };
-    serde_json::to_string_pretty(&v).unwrap_or_default()
+    v.unwrap_or_default()
 }
 
 const CSV_HEAD: &str = "profile,priority,command,agents,decision";
