@@ -9,7 +9,10 @@
   import Modal from "../ui/Modal.svelte";
   import Segmented from "../ui/Segmented.svelte";
   import { vault } from "./api";
+  import CheckDialog from "./CheckDialog.svelte";
+  import { checked, type Check } from "./check";
   import NewPassword from "./NewPassword.svelte";
+  import Protect from "./Protect.svelte";
 
   const systemName = app.windows ? "Windows Credential Manager" : "the system store";
   const lockTimes = [1, 5, 15, 30, 60, 240];
@@ -56,9 +59,14 @@
   const what = (c: Credential) => (c.auth.kind === "key" ? "key passphrase" : "password");
   const placeName = (p: SecretPlace) => (p === "vault" ? "Vault" : app.windows ? "Windows" : "System");
 
+  let check = $state.raw<Check | null>(null);
+
   async function move(credential: number, to: SecretPlace) {
     // Either way the vault is one end of the move.
-    if (await app.unlockVault()) await app.do(vault.move(credential, to));
+    if (!(await app.unlockVault())) return;
+    // Out of the vault, other programs can read it, so that passes the check.
+    if (to === "vault") await app.do(vault.move(credential, to, null));
+    else check = await checked("Move it out of the vault", "Move", (proof) => vault.move(credential, to, proof));
   }
 
   function ask(a: Asked) {
@@ -116,22 +124,24 @@
     e.preventDefault();
     const password = bitwarden;
     bitwarden = "";
-    busy = true;
     syncError = "";
-    try {
-      await vault.syncConnect(password);
-    } catch (err) {
-      syncError = String(err);
-      busy = false;
-      return;
-    }
-    await sync();
+    // Syncing sends the passwords on, so it passes the check.
+    check = await checked("Sync the vault with Bitwarden", "Connect", async (proof) => {
+      busy = true;
+      try {
+        await vault.syncConnect(password, proof);
+      } catch (err) {
+        busy = false;
+        throw err;
+      }
+      void sync();
+    });
   }
 </script>
 
 <header>
   <h1>Passwords</h1>
-  <p class="mut">Passwords and key passphrases of your logins. They are never shown again, and agents cannot read them.</p>
+  <p class="mut">Passwords and key passphrases of your logins. To view or copy one, edit its login under Hosts, Credentials. Agents cannot read them.</p>
 </header>
 
 <section>
@@ -144,6 +154,8 @@
     {/if}
   </div>
 </section>
+
+<Protect />
 
 <section class="ruled" aria-labelledby="saved-title">
   <h2 id="saved-title">Saved passwords</h2>
@@ -262,6 +274,10 @@
     </div>
   {/if}
 </section>
+
+{#if check}
+  <CheckDialog {check} close={() => (check = null)} />
+{/if}
 
 {#if asked}
   {const forget = $derived(asked.kind === "forget" ? asked : null)}

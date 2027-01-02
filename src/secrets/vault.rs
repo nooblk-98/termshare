@@ -37,7 +37,7 @@ const DAMAGED: &str = "The vault file is damaged";
 const CHANGED: &str = "The vault file was changed by something else. Unlock it again";
 
 /// How much work one guess of the master password takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cost {
     memory_kib: u32,
     passes: u32,
@@ -52,7 +52,7 @@ impl Cost {
     pub const LEAST: Cost = Cost { memory_kib: 19 << 10, passes: 1, lanes: 1 };
     const MOST: Cost = Cost { memory_kib: 1 << 20, passes: 10, lanes: 8 };
 
-    fn is_sensible(self) -> bool {
+    pub fn is_sensible(self) -> bool {
         let (a, b) = (Cost::LEAST, Cost::MOST);
         (a.memory_kib..=b.memory_kib).contains(&self.memory_kib) && (a.passes..=b.passes).contains(&self.passes) && (a.lanes..=b.lanes).contains(&self.lanes)
     }
@@ -60,7 +60,7 @@ impl Cost {
 
 type Key = Zeroizing<[u8; 32]>;
 
-fn derive(password: &Secret, salt: &[u8; SALT], cost: Cost) -> Result<Key> {
+pub fn derive(password: &Secret, salt: &[u8; SALT], cost: Cost) -> Result<Key> {
     let failed = |_| SecretError::because("The master password could not be processed");
     let params = Params::new(cost.memory_kib, cost.passes, cost.lanes, Some(32)).map_err(failed)?;
     let mut memory: Vec<Block> = vec![];
@@ -74,7 +74,7 @@ fn derive(password: &Secret, salt: &[u8; SALT], cost: Cost) -> Result<Key> {
     Ok(key)
 }
 
-fn random<const N: usize>() -> Result<[u8; N]> {
+pub fn random<const N: usize>() -> Result<[u8; N]> {
     let mut out = [0; N];
     getrandom::fill(&mut out).map_err(|_| SecretError::because("The system gave no random numbers"))?;
     Ok(out)

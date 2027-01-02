@@ -20,6 +20,8 @@
   const open = (el: HTMLDialogElement) => el.showModal();
   function send(e: SubmitEvent) {
     e.preventDefault();
+    // A dialog can be opened from inside the form of another one.
+    e.stopPropagation();
     if (!disabled) submit?.();
   }
 </script>

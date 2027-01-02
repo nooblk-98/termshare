@@ -25,6 +25,10 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 fn main() {
+    // Started as the elevated copy for "Use a Windows administrator": answer, and do nothing else.
+    if let Some(code) = secrets::admin::elevated_copy(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code as i32);
+    }
     settings::install_panic_hook();
     remove_old_versions();
     let crashed = settings::take_crash_flag();
@@ -125,6 +129,11 @@ fn main() {
             // connect
             // vault
             commands::vault::change_vault_password,
+            commands::vault::copy_saved_secret,
+            commands::vault::protection,
+            commands::vault::protection_off_as_admin,
+            commands::vault::reveal_secret,
+            commands::vault::set_protection,
             commands::vault::create_vault,
             commands::vault::forget_secret,
             commands::vault::lock_vault,

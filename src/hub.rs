@@ -1094,6 +1094,7 @@ impl Hub {
             s.kill();
         }
         self.secrets.lock_vault();
+        self.secrets.uncopy(None);
         self.notify.clear();
     }
 

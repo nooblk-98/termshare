@@ -46,8 +46,8 @@ fn token(hub: &Hub) -> String {
     hub.token.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// Copy text with the token in it. Windows leaves it out of the clipboard history and other PCs.
-fn copy_secret(text: String) -> Result<()> {
+/// Copy a token or password. Windows leaves it out of the clipboard history and other PCs.
+pub fn copy_secret(text: String) -> Result<()> {
     let failed = |e| format!("Could not copy: {e}");
     let mut clipboard = arboard::Clipboard::new().map_err(failed)?;
     let set = clipboard.set();
