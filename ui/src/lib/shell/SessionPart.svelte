@@ -139,4 +139,8 @@
     header { gap: 6px; padding-left: 10px; }
     .agent > .cut { display: none; }
   }
+  @container (max-width: 420px) {
+    .profile, .agent { display: none; }
+    header :global([role="group"] button) { padding: 0 7px; }
+  }
 </style>
