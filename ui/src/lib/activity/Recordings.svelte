@@ -29,8 +29,8 @@
     void app.do(activityApi.readRecording(file)).then((data) => {
       if (gone || !data) return;
       made = replay = new Replay(new TextDecoder().decode(data));
-      // Starts a third in, so the preview shows something.
-      at = made.length / 3;
+      // Starts at the end, which is the most telling picture. Play goes back to the start.
+      at = made.length;
     });
     return () => {
       gone = true;

@@ -106,7 +106,8 @@
 
   async function exportRunbook() {
     const path = await app.do(activityApi.exportRunbook(filter));
-    if (path) app.say(`Saved as ${path}`);
+    // Only the name: a whole path does not fit in a notice.
+    if (path) app.say(`Saved to your Documents folder as ${path.split(/[\\/]/).pop()}`);
   }
 </script>
 

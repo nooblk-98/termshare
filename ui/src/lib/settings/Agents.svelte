@@ -179,7 +179,7 @@
   .code .btn { background: var(--term); }
   .ok { color: var(--ok); }
   .no { color: var(--no); }
-  .grid { display: grid; grid-template-columns: minmax(90px, 180px) minmax(0, 1fr) auto; gap: 10px 16px; align-items: center; }
+  .grid { display: grid; grid-template-columns: minmax(max-content, 16%) minmax(0, 1fr) auto; gap: 10px 16px; align-items: center; }
   .url { font-size: 13px; overflow-wrap: anywhere; }
   .buttons { display: flex; flex-wrap: wrap; gap: 8px; }
   #port { width: 110px; height: 36px; }
