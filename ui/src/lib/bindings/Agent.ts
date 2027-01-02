@@ -4,7 +4,7 @@ export type Agent = {
 /**
  * MCP session id.
  */
-sid: string, name: string, first_seen: number, idle: boolean, paused: boolean, 
+sid: string, name: string, first_seen: number, last_seen: number, idle: boolean, paused: boolean, 
 /**
  * Sessions it has worked in.
  */

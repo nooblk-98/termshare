@@ -93,6 +93,7 @@ pub struct Agent {
     pub sid: String,
     pub name: String,
     pub first_seen: u64,
+    pub last_seen: u64,
     pub idle: bool,
     pub paused: bool,
     /// Sessions it has worked in.
@@ -186,7 +187,7 @@ pub fn live(hub: &Hub) -> Live {
         agents: hub
             .client_snapshot()
             .into_iter()
-            .map(|(sid, c)| Agent { sid, idle: c.is_idle(), first_seen: epoch_ms(c.first_seen), name: c.name, paused: c.paused, sessions: c.sessions })
+            .map(|(sid, c)| Agent { sid, idle: c.is_idle(), first_seen: epoch_ms(c.first_seen), last_seen: epoch_ms(c.last_seen), name: c.name, paused: c.paused, sessions: c.sessions })
             .collect(),
         paused: hub.paused.load(Ordering::SeqCst),
         server: hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone(),

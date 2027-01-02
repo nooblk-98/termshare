@@ -138,6 +138,8 @@ pub struct Settings {
     pub recent_hosts: Vec<String>,
     /// Terminal colour theme preset id (fallback: harbor).
     pub theme: String,
+    /// Terminal themes the user loaded from a file.
+    pub terminal_themes: Vec<crate::theme_file::TerminalTheme>,
     /// Interface colours: "light" or "dark".
     pub ui_theme: String,
     /// Terminal font preset id (fallback: cascadia-mono / system monospace).
@@ -220,6 +222,7 @@ impl Default for Settings {
             hosts_collapsed: false,
             recent_hosts: vec![],
             theme: "app".to_string(),
+            terminal_themes: vec![],
             ui_theme: "dark".to_string(),
             font_family: "jetbrains-mono".to_string(),
             window_pos: None,
@@ -328,6 +331,8 @@ pub fn parse_settings(text: &str) -> Settings {
         s.window_pos = None;
     }
     s.collapsed_host_groups.retain(|g| !g.trim().is_empty());
+    // The file may be edited by hand, and these colours go into the page.
+    s.terminal_themes.retain(|t| t.is_valid());
     s
 }
 

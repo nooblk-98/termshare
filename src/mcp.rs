@@ -1,7 +1,7 @@
 //! Minimal MCP server (streamable HTTP, JSON responses) on 127.0.0.1.
 //! Protected by a bearer token and an Origin check.
 
-use crate::hub::{Ask, ClientAccess, Hub, Opening, Request, Ruling, Session, Source, clean};
+use crate::hub::{Ask, ClientAccess, Decided, Hub, Opening, Request, Ruling, Session, Source, clean};
 use crate::library::Target;
 use crate::profiles::{self, Verdict};
 use crate::settings::default_host_name;
@@ -319,8 +319,18 @@ fn refused(r: &Ruling) -> Value {
 async fn gate(hub: &Arc<Hub>, s: &Arc<Session>, agent: &str, request: Request<'_>, what: String, class: Class) -> Result<String, Value> {
     let ruling = hub.rule_on(s, agent, &request);
     let closing = matches!(request, Request::Close);
+    // The activity log names the profile and rule behind the line that follows.
+    let decide = |what: &str, allowed: bool, by_user: bool| {
+        let event = match request {
+            Request::Run(_) => format!("$ {what}"),
+            Request::Type(_) => format!("input: {what}"),
+            Request::Close => "closed session".to_string(),
+        };
+        s.decide(event, Decided { allowed, by_user, profile: ruling.profile.clone(), rule: ruling.rule.clone(), agent: agent.to_string() });
+    };
     match ruling.verdict {
         Verdict::Deny => {
+            decide(&what, false, false);
             let id = hub.log(Source::Ai, agent, s.id, format!("$ {what}"));
             hub.set_status(id, match &ruling.rule {
                 Some(p) => format!("not allowed: {p}"),
@@ -328,12 +338,21 @@ async fn gate(hub: &Arc<Hub>, s: &Arc<Session>, agent: &str, request: Request<'_
             });
             Err(refused(&ruling))
         }
-        Verdict::Allow => Ok(what),
+        Verdict::Allow => {
+            decide(&what, true, false);
+            Ok(what)
+        }
         // Hand-off: the text is only typed. The user decides by pressing Enter.
-        Verdict::Prompt if !closing && !matches!(class, Class::Dangerous(_)) && hub.profile(&ruling.profile).hand_off => Ok(what),
+        Verdict::Prompt if !closing && !matches!(class, Class::Dangerous(_)) && hub.profile(&ruling.profile).hand_off => {
+            decide(&what, true, false);
+            Ok(what)
+        }
         Verdict::Prompt => {
-            let ask = Ask { session: Some(s.id), what, class, editable: matches!(request, Request::Run(_)), ruling: Some(ruling) };
-            hub.approve(agent, ask).await.ok_or_else(|| text("Denied by user (or timed out).", true))
+            s.asked.store(false, Ordering::SeqCst);
+            let ask = Ask { session: Some(s.id), what, class, editable: matches!(request, Request::Run(_)), ruling: Some(ruling.clone()) };
+            let what = hub.approve(agent, ask).await.ok_or_else(|| text("Denied by user (or timed out).", true))?;
+            decide(&what, true, s.asked.swap(false, Ordering::SeqCst));
+            Ok(what)
         }
     }
 }

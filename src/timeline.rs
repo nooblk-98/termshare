@@ -101,11 +101,18 @@ fn from_entry(e: &LogEntry) -> Item {
     Item { tone: Tone::Info, title: capitalise(&e.text), code: None, time }
 }
 
+/// Text from agents and servers, safe to show: no control characters and nothing that
+/// changes the direction of the writing.
+pub(crate) fn plain(s: &str) -> String {
+    let hidden = |c: char| (c.is_control() && c != '\n' && c != '\t') || matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    s.chars().filter(|c| !hidden(*c)).collect()
+}
+
 fn first_line(s: &str) -> String {
     s.lines().next().unwrap_or("").to_string()
 }
 
-fn capitalise(s: &str) -> String {
+pub(crate) fn capitalise(s: &str) -> String {
     let mut chars = s.chars();
     match chars.next() {
         Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),

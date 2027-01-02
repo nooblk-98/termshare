@@ -8,11 +8,13 @@ mod library;
 mod mcp;
 mod notify;
 mod profiles;
+mod recordings;
 mod reuse;
 mod safety;
 mod secrets;
 mod settings;
 mod state;
+mod theme_file;
 mod timeline;
 mod update;
 mod window;
@@ -65,6 +67,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(hub)
         .manage(commands::Crashed(crashed))
+        .manage(commands::activity::History::default())
         .invoke_handler(tauri::generate_handler![
             commands::answer,
             commands::attach_terminal,
@@ -94,7 +97,24 @@ fn main() {
             // connect
             // vault
             // setup
+            commands::setup::agent_setup,
+            commands::setup::copy_agent_setup,
+            commands::setup::copy_token,
+            commands::setup::replace_token,
+            commands::setup::disconnect_agent,
+            commands::setup::test_agent_server,
+            commands::setup::import_theme,
+            commands::setup::remove_theme,
+            commands::setup::reset_appearance,
             // activity
+            commands::activity::activity,
+            commands::activity::export_runbook,
+            commands::activity::list_recordings,
+            commands::activity::read_recording,
+            commands::activity::recordings_folder,
+            commands::activity::open_recordings,
+            commands::activity::old_recordings,
+            commands::activity::keep_recordings,
             // launch
         ])
         .setup(move |app| {
@@ -104,6 +124,14 @@ fn main() {
                 for_setup.restore();
             }
             window::create(app, &for_setup)?;
+            // Old recordings go now and then, also while the app stays open for days.
+            let hub = for_setup.clone();
+            std::thread::spawn(move || {
+                loop {
+                    recordings::clean_up(&hub);
+                    std::thread::sleep(std::time::Duration::from_secs(6 * 60 * 60));
+                }
+            });
             Ok(())
         })
         .run(tauri::generate_context!())
