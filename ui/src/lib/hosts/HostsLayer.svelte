@@ -10,6 +10,7 @@
   import Palette from "./Palette.svelte";
 
   app.addHost = (address, folder) => void hosts.add(address, folder);
+  app.editHost = (id) => hosts.hostSettings(id);
   app.importHosts = () => {
     app.route = "hosts";
     hosts.dialog = { kind: "import" };

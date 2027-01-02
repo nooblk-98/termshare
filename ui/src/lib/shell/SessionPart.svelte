@@ -4,6 +4,10 @@
   import { api } from "../api";
   import { app } from "../app.svelte";
   import type { SessionView } from "../bindings/SessionView";
+  import Connect from "../connect/Connect.svelte";
+  import Lost from "../connect/Lost.svelte";
+  import SaveOffer from "../connect/SaveOffer.svelte";
+  import { status } from "../connect/state.svelte";
   import Icon from "../ui/Icon.svelte";
   import AgentView from "./AgentView.svelte";
   import ApprovalCard from "./ApprovalCard.svelte";
@@ -25,7 +29,8 @@
   // far as is needed to keep the cursor above the card.
   let shownHeight = $state(0);
   let cardHeight = $state(0);
-  const covered = $derived(waiting.length ? cardHeight : 0);
+  const covered = $derived(visible ? cardHeight : 0);
+  const link = $derived(status(s));
   /** From the top of the pane to the top of the terminal itself. */
   const EDGE = 14;
   const lift = $derived.by(() => {
@@ -93,7 +98,7 @@
       <h2 class="cut" title={s.address ?? s.name}>{s.address ?? s.name}</h2>
       <button class="profile cut" title="Agent access" onclick={(e) => (activate(e), (app.panelLog = false), app.togglePanel(true))}>{s.profile}</button>
       <span class="grow"></span>
-      {#if !s.alive}<button class="link no" onclick={() => app.do(api.reconnect(s.id))}>Reconnect</button>{/if}
+      {#if link.bad || (s.connection && s.connection.phase !== "ready")}<span class={["cut", link.bad ? "no" : "mut"]}>{link.text}</span>{/if}
       {#if agents[0]}
         <span class="agent cut" title="{agents[0].name}: {app.agentState(s)}"><span class="mark"></span><span class="cut">{agents[0].name}</span></span>
         <ViewSwitch {s} />
@@ -108,11 +113,14 @@
   <div class="screen" bind:clientHeight={shownHeight}>
     <div class="full" style:top="{-lift}px" style:bottom="{lift - covered}px"><TerminalPane {s} {visible} {active} /></div>
     {#if visible && viewOf(s) === "agent"}<AgentView {s} />{/if}
+    {#if visible}<Connect {s} {active} />{/if}
   </div>
 
-  {#if waiting[0]}
+  {#if visible}
     <div class="cards" bind:offsetHeight={cardHeight}>
-      {#key waiting[0].id}<ApprovalCard a={waiting[0]} more={waiting.length - 1} compact={split} keys={waiting[0].id === app.cards[0]?.id} />{/key}
+      <Lost {s} />
+      <SaveOffer {s} />
+      {#if waiting[0]}{#key waiting[0].id}<ApprovalCard a={waiting[0]} more={waiting.length - 1} compact={split} keys={waiting[0].id === app.cards[0]?.id} />{/key}{/if}
     </div>
   {/if}
 </section>
@@ -134,7 +142,8 @@
   .tool { width: 26px; height: 26px; }
   .screen { position: relative; flex: 1 1 0; min-height: 60px; overflow: hidden; }
   .full { position: absolute; left: 0; right: 0; }
-  .cards { padding: 0 16px 16px; display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+  .cards { padding: 0 16px 16px; display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: auto; }
+  .cards:empty { display: none; }
   .split .cards { padding: 0 10px 10px; flex: 0 1 auto; }
   @container (max-width: 520px) {
     header { gap: 6px; padding-left: 10px; }

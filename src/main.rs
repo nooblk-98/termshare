@@ -4,6 +4,7 @@
 mod agent_setup;
 mod closing;
 mod commands;
+mod connection;
 mod hub;
 mod library;
 mod mcp;
@@ -32,6 +33,7 @@ fn main() {
     settings::install_panic_hook();
     remove_old_versions();
     let crashed = settings::take_crash_flag();
+    connection::tidy();
     let (cfg, damage) = settings::Settings::load();
     let port = cfg.agent_port();
 
@@ -127,6 +129,13 @@ fn main() {
             commands::profiles::profile_import,
             commands::profiles::share_session,
             // connect
+            commands::connect::allow_weak,
+            commands::connect::answer_question,
+            commands::connect::replace_key,
+            commands::connect::retry_saved,
+            commands::connect::stop_retrying,
+            commands::connect::save_offered,
+            commands::connect::dismiss_offer,
             // vault
             commands::vault::change_vault_password,
             commands::vault::copy_saved_secret,

@@ -391,6 +391,10 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
         return text("The user has paused AI access in termshare. Wait for them to resume it.", true);
     }
     let session = sid.and_then(|i| hub.get_shared(i));
+    // Passwords, codes and "is this the right server?" are for the user alone.
+    if matches!(name, "run_command" | "send_input" | "read_screen" | "read_output" | "wait_for") && session.as_ref().is_some_and(|s| s.signing_in()) {
+        return text("termshare is not signed in to this server yet, so you cannot read or type here. Only the user can answer what ssh asks. Wait, then try again.", true);
+    }
     let denied = || text("Denied by user (or timed out).", true);
 
     match name {
@@ -403,7 +407,8 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                     json!({
                         "id": s.id, "name": s.name(), "alive": s.alive.load(Ordering::SeqCst),
                         "read_only": s.read_only.load(Ordering::SeqCst), "ssh_args": s.ssh_args,
-                        "idle": s.is_idle(), "in_use_by_other_agent": !s.free_for(client), "prompt": s.cursor_line()
+                        "idle": s.is_idle(), "in_use_by_other_agent": !s.free_for(client),
+                        "signing_in": s.signing_in(), "prompt": if s.signing_in() { String::new() } else { s.cursor_line() }
                     })
                 })
                 .collect();
@@ -420,7 +425,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                     let args = lib.ssh_args(h, lib.default_credential(h).map(|c| c.id));
                     let open = sessions
                         .iter()
-                        .any(|s| s.alive.load(Ordering::SeqCst) && (s.host == Some(h.id) || s.ssh_args.as_deref() == Some(args.as_str())));
+                        .any(|s| s.alive.load(Ordering::SeqCst) && (s.host() == Some(h.id) || s.ssh_args.as_deref() == Some(args.as_str())));
                     let profile = hub.host_profile_name(Some(h.id), &st.agent_session_profile);
                     json!({ "name": h.name, "ssh_args": args, "group": lib.path(h.folder), "profile": profile, "open": open })
                 })
@@ -456,12 +461,16 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
             // PC. An agent may not change either on its own.
             let (before, after) = {
                 let mut lib = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).library.clone();
-                let before = lib.find(&ssh_args).map(|h| lib.host_profile(h));
+                // The login counts too: a folder would hand its saved password to the new server.
+                fn rights(lib: &crate::library::Library, h: &crate::library::Host) -> (String, Option<crate::library::Id>) {
+                    (lib.host_profile(h).0, lib.default_credential(h).map(|c| c.id))
+                }
+                let before = lib.find(&ssh_args).map(|h| rights(&lib, h));
                 let (id, _) = lib.save_ssh_args(&ssh_args, name, group);
-                (before, lib.host(id).map(|h| lib.host_profile(h)))
+                (before, lib.host(id).map(|h| rights(&lib, h)))
             };
-            let unset = (profiles::PRIVATE.to_string(), crate::library::Origin::App);
-            let moved = after.as_ref().is_some_and(|a| a.0 != before.as_ref().unwrap_or(&unset).0);
+            let unset = (profiles::PRIVATE.to_string(), None);
+            let moved = after.as_ref().is_some_and(|a| a != before.as_ref().unwrap_or(&unset));
             if moved || (before.is_none() && !Target::parse(&ssh_args).extra.is_empty()) {
                 let what = format!("save host {} (ssh {ssh_args}) in folder \"{}\"", name.unwrap_or(&title), group.unwrap_or(""));
                 let ask = Ask { session: None, what, class: Class::Normal, ruling: None, editable: false };
@@ -777,6 +786,36 @@ mod tests {
         *s.access_until.lock().unwrap() = Some(std::time::Instant::now());
         assert!(hub.get_shared(s.id).is_none(), "time is up");
         assert_eq!(s.profile_name(), "Private");
+        close_all(&hub);
+    }
+
+    /// An agent must not answer ssh's questions, read them, or type before the shell is open.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn agents_are_kept_out_until_the_user_has_signed_in() {
+        let hub = crate::connection::tests::fake_hub(crate::settings::Settings { require_approval: false, ..Default::default() });
+        let s = hub.spawn(Some("deploy@password.agent"), false).unwrap();
+        hub.set_profile(&s, "Unrestricted");
+        crate::connection::tests::until(&s, "the password question", |v| v.question.is_some());
+        let call = |name: &'static str, args: Value| {
+            let hub = hub.clone();
+            async move { call_tool(&hub, &json!({ "name": name, "arguments": args }), None, "a", "a").await }
+        };
+        for (name, args) in [
+            ("read_screen", json!({ "session": s.id })),
+            ("read_output", json!({ "session": s.id })),
+            ("wait_for", json!({ "session": s.id, "pattern": "password", "timeout_secs": 1 })),
+            ("send_input", json!({ "session": s.id, "text": "letmein\r" })),
+            ("run_command", json!({ "session": s.id, "command": "id" })),
+        ] {
+            let r = call(name, args).await;
+            assert!(r["isError"] == true && r.to_string().contains("not signed in"), "{name}: {r}");
+        }
+        let list = call("list_sessions", json!({})).await.to_string();
+        assert!(!list.contains("password:") && list.contains("signing_in"), "{list}");
+        // Not even past the tool checks: nothing an agent types reaches ssh now.
+        hub.send_input(&s, "a", "letmein\r").await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(s.signing_in() && s.screen_text().trim_end().contains("password:"));
         close_all(&hub);
     }
 

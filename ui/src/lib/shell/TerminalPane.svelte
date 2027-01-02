@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import { app } from "../app.svelte";
   import type { SessionView } from "../bindings/SessionView";
+  import { covered } from "../connect/state.svelte";
   import { SessionTerminal, type Look } from "../terminal";
   import { terminalColors } from "../theme";
   import SearchBar from "./SearchBar.svelte";
@@ -51,7 +52,7 @@
 
 <div class={["pane", { visible, compact: app.settings.compact }]} style:background={look.colors.bg}>
   {#if visible && active && app.searching && terminal}<SearchBar {terminal} />{/if}
-  <div class={["box", { gone: !s.alive }]} role="presentation" oncontextmenu={menu}><div class="term" {@attach (el) => untrack(() => mount(el))}></div></div>
+  <div class={["box", { gone: !s.alive || s.connection?.phase === "retrying" }]} inert={covered(s)} role="presentation" oncontextmenu={menu}><div class="term" {@attach (el) => untrack(() => mount(el))}></div></div>
 </div>
 
 <style>

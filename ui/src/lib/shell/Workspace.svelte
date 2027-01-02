@@ -1,7 +1,6 @@
 <script lang="ts">
-  import { api } from "../api";
   import { app } from "../app.svelte";
-  import { ago } from "../text";
+  import { status } from "../connect/state.svelte";
   import Icon from "../ui/Icon.svelte";
   import SessionPart from "./SessionPart.svelte";
   import StartScreen from "./StartScreen.svelte";
@@ -38,7 +37,8 @@
   {#if s && !split}
     <div class="bar">
       <h1 class="cut">{s.address ?? "Local shell"}</h1>
-      <span class={["grow cut", { no: !s.alive, mut: s.alive }]}>{s.alive ? `up ${ago(app.clock - s.started)}` : "Disconnected"}</span>
+      {const at = $derived(status(s))}
+      <span class={["grow cut", at.bad ? "no" : "mut"]}>{at.text}</span>
       <button class="h icon" aria-label="Search the terminal" title="Search the terminal" aria-pressed={app.searching} onclick={() => (app.searching = !app.searching)}><Icon name="search" /></button>
       <button class="h icon" aria-label="Split view" title="Split view" onclick={toggleSplit}><Icon name="split" size={15} /></button>
       {#if agents[0]}
@@ -59,16 +59,6 @@
     {/each}
     {#if !s}<StartScreen />{/if}
   </div>
-
-  {#if s && !s.alive && !split}
-    <div class="cards">
-      <section class="lost" role="status">
-        <div class="grow"><b>{s.ssh_args === null ? "The shell ended" : "Connection lost"}</b><p class="mut">{s.ssh_args === null ? "Start it again in this tab, or close it." : "What is on screen stays here. Reconnect to go on in this tab."}</p></div>
-        <button class="btn solid tall" onclick={() => (app.do(api.reconnect(s.id)), app.focusTerminal())}>{s.ssh_args === null ? "Start again" : "Reconnect"}</button>
-        <button class="btn tall" onclick={() => app.close(s.id)}>Close</button>
-      </section>
-    </div>
-  {/if}
 </main>
 
 <style>
@@ -86,10 +76,5 @@
   .mark { width: 8px; height: 8px; flex: none; border-radius: 2px; background: var(--agent); }
   .working { animation: pulse 1.1s ease-in-out infinite alternate; }
   .stage { position: relative; flex: 1 1 0; min-height: 0; display: flex; }
-  .cards { padding: 0 16px 16px; display: flex; flex-direction: column; gap: 8px; }
-  .lost { padding: 12px 14px 12px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--side); animation: rise 180ms var(--ease); }
-  .lost .grow { flex-basis: 260px; }
-  .lost b { font-size: 15px; font-weight: 600; }
   @keyframes pulse { to { opacity: 0.3; } }
-  @keyframes rise { from { opacity: 0; transform: translateY(14px); } }
 </style>
