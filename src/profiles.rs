@@ -782,15 +782,21 @@ fn import_csv(text: &str) -> Result<Vec<Profile>> {
     if head != CSV_HEAD.split(',').collect::<Vec<_>>() {
         return Err(format!("This is not a list of rules. The first line must be: {CSV_HEAD}"));
     }
-    let mut out: Vec<(Profile, Vec<(u64, Rule)>, bool)> = vec![];
+    // For each profile: its rules with their priority, and whether the last row was there.
+    struct Read {
+        profile: Profile,
+        rules: Vec<(u64, Rule)>,
+        ended: bool,
+    }
+    let mut out: Vec<Read> = vec![];
     for (i, row) in rows.enumerate() {
         let place = format!("Row {}", i + 2);
         let [name, priority, command, agents, answer] = row.as_slice() else { return Err(format!("{place}: 5 values are needed.")) };
-        let at = out.iter().position(|(p, ..)| p.name == name.trim()).unwrap_or_else(|| {
-            out.push((careful(name), vec![], false));
+        let at = out.iter().position(|r| r.profile.name == name.trim()).unwrap_or_else(|| {
+            out.push(Read { profile: careful(name), rules: vec![], ended: false });
             out.len() - 1
         });
-        let (p, rules, ended) = &mut out[at];
+        let Read { profile: p, rules, ended } = &mut out[at];
         match priority.trim() {
             "last" => {
                 p.everything_else = decision(Some(answer), &place)?;
@@ -806,7 +812,7 @@ fn import_csv(text: &str) -> Result<Vec<Profile>> {
         }
     }
     out.into_iter()
-        .map(|(mut p, mut rules, ended)| {
+        .map(|Read { profile: mut p, mut rules, ended }| {
             if !ended {
                 return Err(format!("{}: the row \"Everything else\" is missing.", p.name));
             }
