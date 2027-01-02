@@ -1,2 +1,5 @@
 target/
 installer/Output/
+gen/schemas/
+node_modules/
+ui/dist/

@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "kebab-case")]
 pub enum Verdict {
     // Ordered from loosest to strictest, so `max` picks the strictest.
@@ -56,7 +56,7 @@ pub fn agent_family(client: &str) -> &'static str {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
     pub pattern: String,
     pub verdict: Verdict,
@@ -76,7 +76,7 @@ impl Rule {
 }
 
 /// Actions that are not commands.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct Actions {
     pub open_connection: Verdict,
@@ -96,7 +96,7 @@ impl Default for Actions {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct Profile {
     pub name: String,
@@ -295,7 +295,7 @@ pub fn patterns_meet(a: &str, b: &str) -> bool {
 }
 
 /// How one part of a command line was judged.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     pub cmd: String,
     pub verdict: Verdict,
@@ -305,7 +305,7 @@ pub struct Part {
     pub beaten: Vec<usize>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
 pub struct Judgement {
     pub verdict: Verdict,
     pub parts: Vec<Part>,

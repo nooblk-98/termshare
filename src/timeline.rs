@@ -7,7 +7,9 @@
 
 use crate::hub::{LogEntry, Source};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
 pub enum Tone {
     /// Needs the person's attention right now.
     Waiting,
@@ -19,7 +21,9 @@ pub enum Tone {
     Info,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+#[ts(export)]
 pub struct Item {
     pub tone: Tone,
     /// The sentence, e.g. "Ran" or "You stopped the command".

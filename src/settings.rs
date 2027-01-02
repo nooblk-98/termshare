@@ -10,7 +10,7 @@ use std::time::Duration;
 
 pub const DEFAULT_PORT: u16 = 47821;
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq)]
 pub struct SavedHost {
     pub name: String,
     /// Arguments passed to ssh, e.g. "user@host -p 2222".
@@ -26,7 +26,7 @@ pub struct SavedHost {
     pub order: Option<u32>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq)]
 pub struct SavedSession {
     /// ssh arguments, or None for a local shell.
     pub args: Option<String>,
@@ -39,7 +39,7 @@ pub struct SavedSession {
 }
 
 /// Where a part of the window sits.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Side {
     Left,
@@ -47,7 +47,7 @@ pub enum Side {
     Hidden,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum CursorStyle {
     Block,
@@ -56,7 +56,7 @@ pub enum CursorStyle {
 }
 
 /// When a session switches to the Agent view by itself.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum AgentView {
     WhenWorking,
@@ -65,7 +65,7 @@ pub enum AgentView {
 }
 
 /// Which Windows notifications are shown while the app is in the background.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct NotifyPrefs {
     pub approvals: bool,
@@ -95,7 +95,7 @@ impl Default for NotifyPrefs {
 }
 
 /// Encrypted vault preferences. The vault itself is a separate encrypted file.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct VaultPrefs {
     /// Lock again after this many minutes without use. `None` = when the app closes.
@@ -111,7 +111,7 @@ impl Default for VaultPrefs {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
     pub font_size: f32,
@@ -181,7 +181,7 @@ pub struct Settings {
 
     // ---- behaviour ----
     /// Shortcuts the user changed (see `shortcuts`).
-    pub shortcuts: crate::shortcuts::Changed,
+    pub shortcuts: std::collections::BTreeMap<String, String>,
     pub notify: NotifyPrefs,
     pub agent_view: AgentView,
     /// Warn before pasting several lines.
@@ -253,6 +253,15 @@ impl Default for Settings {
     }
 }
 
+/// Tests get a folder of their own: they must never touch the user's settings.
+#[cfg(test)]
+pub fn data_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("termshare-test-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+#[cfg(not(test))]
 pub fn data_dir() -> PathBuf {
     // TERMSHARE_DATA lets test instances use their own settings/token/logs.
     let dir = if let Ok(d) = std::env::var("TERMSHARE_DATA") {
@@ -295,7 +304,7 @@ pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
 }
 
 /// Parse settings text and clamp values to safe ranges. Bad text gives defaults.
-fn parse_settings(text: &str) -> Settings {
+pub fn parse_settings(text: &str) -> Settings {
     let parsed = serde_json::from_str::<serde_json::Value>(text).ok();
     let has = |key: &str| parsed.as_ref().is_some_and(|v| v.get(key).is_some());
     let mut s: Settings = serde_json::from_str(text).unwrap_or_default();
@@ -586,6 +595,13 @@ pub fn serve_instance(listener: TcpListener, on_show: impl Fn() + Send + 'static
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tests_keep_away_from_the_users_files() {
+        for path in [settings_path(), port_file(), crate::mcp::token_path(), crate::hub::recordings_dir()] {
+            assert!(path.starts_with(std::env::temp_dir()), "{}", path.display());
+        }
+    }
 
     #[test]
     fn default_host_name_uses_custom_title_or_ssh_destination() {

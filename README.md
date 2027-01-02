@@ -113,3 +113,15 @@ Closing a session asks in every mode except Unrestricted. While an Unrestricted 
 ## Troubleshooting
 
 If something goes wrong, open **Settings → About & diagnostics** and click **Copy diagnostics**. It creates a summary you can paste into a bug report. It never includes your token.
+
+## Build from source
+
+You need Rust and Node.js. The interface is built first, then packed into the program:
+
+```
+cd ui
+npm ci --ignore-scripts
+npm run build
+cd ..
+cargo run
+```

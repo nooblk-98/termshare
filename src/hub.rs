@@ -333,8 +333,11 @@ pub struct Session {
     pub hook: AtomicU8,
     pub parser: Mutex<vt100::Parser>,
     pub raw: Mutex<RawLog>,
+    /// Total bytes of output so far, for readers that wait for more.
+    pub written: tokio::sync::watch::Sender<u64>,
+    /// Output up to here was on screen once, so the terminal answered what it asks.
+    pub drawn: AtomicU64,
     pub alive: AtomicBool,
-    pub scroll: Mutex<usize>,
     pub marks: Mutex<Vec<Mark>>,
     events: Mutex<Vec<PromptEvent>>,
     io: Mutex<Option<Io>>,
@@ -362,7 +365,7 @@ impl Session {
     }
 
     /// Bytes the terminal itself answers with; nobody typed them.
-    fn write_reply(&self, data: &[u8]) {
+    pub fn write_reply(&self, data: &[u8]) {
         if let Some(io) = self.io.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let _ = io.writer.write_all(data);
             let _ = io.writer.flush();
@@ -409,8 +412,19 @@ impl Session {
         len + p.screen().cursor_position().0 as usize
     }
 
+    /// Store output and tell the readers. Returns the offset it starts at.
+    fn push_output(&self, data: &[u8]) -> u64 {
+        let mut raw = self.raw.lock().unwrap_or_else(|e| e.into_inner());
+        let at = raw.total();
+        raw.push(data);
+        let total = raw.total();
+        drop(raw);
+        self.written.send_replace(total);
+        at
+    }
+
     fn feed_local(&self, text: &str) {
-        self.raw.lock().unwrap_or_else(|e| e.into_inner()).push(text.as_bytes());
+        self.push_output(text.as_bytes());
         self.parser.lock().unwrap_or_else(|e| e.into_inner()).process(text.as_bytes());
     }
 
@@ -527,8 +541,9 @@ impl Session {
         self.running.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub fn uptime(&self) -> Duration {
-        self.born.lock().unwrap_or_else(|e| e.into_inner()).elapsed()
+    /// When the process behind the session started.
+    pub fn started(&self) -> Instant {
+        *self.born.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -626,7 +641,8 @@ pub struct Hub {
     pub secrets: crate::secrets::Secrets,
     pub pending: Mutex<Vec<Pending>>,
     pub activity: Mutex<Vec<LogEntry>>,
-    pub repaint: Mutex<Option<eframe::egui::Context>>,
+    /// Signalled after every change, so the window can read the new state.
+    pub changed: tokio::sync::Notify,
     pub mcp_status: Mutex<String>,
     pub settings: Mutex<Settings>,
     /// MCP client sessions: Mcp-Session-Id -> client info.
@@ -635,11 +651,12 @@ pub struct Hub {
     pub revoked_clients: Mutex<HashSet<String>>,
     /// Current MCP bearer token (rotatable from the connect wizard).
     pub token: Mutex<String>,
-    pub show_requested: AtomicBool,
     pub quit_requested: AtomicBool,
     pub window_focused: AtomicBool,
     /// True when the app was started with `--no-approval`.
     pub no_approval_flag: AtomicBool,
+    /// Goes up with every saved change to the settings.
+    pub settings_version: AtomicU64,
     next_log_id: AtomicU64,
     restoring: AtomicBool,
 }
@@ -655,16 +672,16 @@ impl Hub {
             secrets: Default::default(),
             pending: Mutex::new(vec![]),
             activity: Mutex::new(vec![]),
-            repaint: Mutex::new(None),
+            changed: tokio::sync::Notify::new(),
             mcp_status: Mutex::new("starting".into()),
             settings: Mutex::new(settings),
             clients: Mutex::new(HashMap::new()),
             revoked_clients: Mutex::new(HashSet::new()),
             token: Mutex::new(token),
-            show_requested: AtomicBool::new(false),
             quit_requested: AtomicBool::new(false),
             window_focused: AtomicBool::new(true),
             no_approval_flag: AtomicBool::new(false),
+            settings_version: AtomicU64::new(0),
             next_log_id: AtomicU64::new(1),
             restoring: AtomicBool::new(false),
         })
@@ -707,6 +724,13 @@ impl Hub {
             self.wake();
         }
         access
+    }
+
+    /// Pause or resume every agent at once.
+    pub fn set_paused(&self, on: bool) {
+        if self.paused.swap(on, Ordering::SeqCst) != on {
+            self.log(Source::System, "you", 0, if on { "paused AI access" } else { "resumed AI access" });
+        }
     }
 
     pub fn set_client_paused(&self, sid: &str, paused: bool) -> bool {
@@ -775,9 +799,7 @@ impl Hub {
     }
 
     pub fn wake(&self) {
-        if let Some(c) = self.repaint.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            c.request_repaint();
-        }
+        self.changed.notify_one();
     }
 
     // ---------- settings ----------
@@ -786,6 +808,9 @@ impl Hub {
         let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut s);
         s.save();
+        drop(s);
+        self.settings_version.fetch_add(1, Ordering::SeqCst);
+        self.wake();
     }
 
     pub fn set_manual_enter(&self, on: bool) {
@@ -1074,8 +1099,9 @@ impl Hub {
             hook: AtomicU8::new(HOOK_NONE),
             parser: Mutex::new(vt100::Parser::new(nz(rows), nz(cols), SCROLLBACK)),
             raw: Mutex::new(RawLog::default()),
+            written: tokio::sync::watch::Sender::new(0),
+            drawn: AtomicU64::new(0),
             alive: AtomicBool::new(false),
-            scroll: Mutex::new(0),
             marks: Mutex::new(vec![]),
             events: Mutex::new(vec![]),
             io: Mutex::new(None),
@@ -1149,6 +1175,7 @@ impl Hub {
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
+        let pid = child.process_id();
         *s.io.lock().unwrap_or_else(|e| e.into_inner()) = Some(Io { writer, master: pair.master, child });
         s.alive.store(true, Ordering::SeqCst);
         *s.born.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
@@ -1158,6 +1185,7 @@ impl Hub {
         let record = self.settings.lock().unwrap_or_else(|e| e.into_inner()).record_sessions;
         *s.recorder.lock().unwrap_or_else(|e| e.into_inner()) = if record { Recorder::open(s.id, &s.name(), cols, rows) } else { None };
 
+        Self::close_when_ended(s, pid);
         let hub = self.clone();
         let s = s.clone();
         std::thread::spawn(move || {
@@ -1168,12 +1196,7 @@ impl Hub {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let data = &buf[..n];
-                        let before = {
-                            let mut raw = s.raw.lock().unwrap_or_else(|e| e.into_inner());
-                            let t = raw.total();
-                            raw.push(data);
-                            t
-                        };
+                        let before = s.push_output(data);
                         if let Some(r) = s.recorder.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                             r.output(data);
                         }
@@ -1210,6 +1233,31 @@ impl Hub {
             hub.wake();
         });
         Ok(())
+    }
+
+    /// Close the terminal once its process has ended. ConPTY keeps the output open
+    /// after that, so the reader alone would never learn that a connection is lost.
+    fn close_when_ended(s: &Arc<Session>, pid: Option<u32>) {
+        let s = Arc::downgrade(s);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(250));
+                let Some(s) = s.upgrade() else { return };
+                let mut io = s.io.lock().unwrap_or_else(|e| e.into_inner());
+                // Another process means the session was started again in the meantime.
+                let Some(now) = io.as_mut().filter(|io| io.child.process_id() == pid || io.child.process_id().is_none()) else { return };
+                if matches!(now.child.try_wait(), Ok(None)) {
+                    continue;
+                }
+                drop(io);
+                // Let the last output through first.
+                std::thread::sleep(Duration::from_millis(150));
+                // Closing waits for the reader, which may need the lock: take it out, then drop.
+                let ended = s.io.lock().unwrap_or_else(|e| e.into_inner()).take();
+                drop(ended);
+                return;
+            }
+        });
     }
 
     fn on_exit(self: &Arc<Self>, s: &Arc<Session>) {
@@ -1959,5 +2007,24 @@ mod tests {
         assert!(!text.contains("__ts_init"), "{text}");
         assert!(text.contains("echo old") && text.trim_end().ends_with("bash$"), "{text}");
         assert_eq!(p.screen().cursor_position().0, 2);
+    }
+
+    #[test]
+    fn a_shell_that_exits_is_noticed_and_can_start_again() {
+        let hub = Hub::new(Settings { auto_reconnect: false, ..Default::default() }, "t".into());
+        let s = hub.spawn(None, false).unwrap();
+        let wait = |alive: bool| {
+            let from = Instant::now();
+            while s.alive.load(Ordering::SeqCst) != alive {
+                assert!(from.elapsed() < Duration::from_secs(30), "alive should be {alive}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        s.write_human(b"exit\r");
+        wait(false);
+        assert!(s.screen_text().contains("session ended"));
+        hub.reconnect(s.id);
+        wait(true);
+        hub.remove(s.id);
     }
 }

@@ -13,7 +13,7 @@ pub type Id = u64;
 /// Profile used when neither the host nor any parent folder sets one.
 pub const FALLBACK_PROFILE: &str = "Private";
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum HostKind {
     #[default]
@@ -42,7 +42,7 @@ impl HostKind {
 }
 
 /// Which secret store holds a credential's password.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum SecretPlace {
     /// Nothing is saved: ask on every connection.
@@ -54,7 +54,7 @@ pub enum SecretPlace {
     Vault,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Auth {
     /// A private key file. The passphrase, if saved, lives in `passphrase`.
@@ -90,7 +90,7 @@ impl Auth {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
 pub struct Credential {
     pub id: Id,
     pub name: String,
@@ -98,7 +98,7 @@ pub struct Credential {
     pub auth: Auth,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
 pub struct Folder {
     pub id: Id,
     pub name: String,
@@ -115,7 +115,7 @@ pub struct Folder {
     pub credentials: Vec<Id>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct Host {
     pub id: Id,
@@ -161,7 +161,7 @@ impl Default for Host {
 }
 
 /// Where an inherited value comes from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
     Host,
     Folder(String),
@@ -179,14 +179,14 @@ impl Origin {
 }
 
 /// One credential a host can use, and where it comes from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
     pub id: Id,
     pub origin: Origin,
     pub default: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq, Eq, Default)]
 #[serde(default)]
 pub struct Library {
     pub folders: Vec<Folder>,

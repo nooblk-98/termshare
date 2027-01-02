@@ -30,6 +30,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build the interface
+        working-directory: ui
+        run: npm ci --ignore-scripts && npm run check && npm test && npm run build
 
       - name: Build release
         run: cargo build --release --locked
