@@ -21,6 +21,8 @@ use std::time::Duration;
 #[derive(Clone)]
 struct AppState {
     hub: Arc<Hub>,
+    /// This is the listener the tunnel points at: another token, and always ask.
+    remote: bool,
 }
 
 pub fn token_path() -> std::path::PathBuf {
@@ -112,7 +114,7 @@ pub fn start(hub: &Arc<Hub>, port: u16) {
 /// Serve agents on `port` only. Agents know one address: on another port they would fail
 /// without a word, so the window asks the user instead.
 async fn serve(hub: Arc<Hub>, port: u16) {
-    let state = AppState { hub: hub.clone() };
+    let state = AppState { hub: hub.clone(), remote: false };
     let app = Router::new()
         .route("/mcp", post(handle_all).get(|| async { StatusCode::METHOD_NOT_ALLOWED }).delete(handle_delete))
         .route("/mcp/session/{id}", post(handle_bound).get(|| async { StatusCode::METHOD_NOT_ALLOWED }).delete(handle_delete))
@@ -135,6 +137,50 @@ async fn serve(hub: Arc<Hub>, port: u16) {
     }
 }
 
+/// The listener the tunnel points at. It stops taking connections when dropped.
+pub struct RemoteServer {
+    _stop: tokio::sync::oneshot::Sender<()>,
+}
+
+/// Serve agents that come through the tunnel, on a port of their own. It has no
+/// session-bound endpoint, and it answers nobody while `hub.remote_token` is `None`.
+pub fn start_remote(hub: &Arc<Hub>, port: u16) -> Result<RemoteServer, String> {
+    // Kept for the life of the app: a call that waits for an answer finishes on it.
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    let runtime = RUNTIME.get_or_init(|| tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap());
+    let failed = |e: std::io::Error| format!("Could not open the remote port 127.0.0.1:{port}: {e}");
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(failed)?;
+    listener.set_nonblocking(true).map_err(failed)?;
+    let app = Router::new()
+        .route("/mcp", post(handle_all).get(|| async { StatusCode::METHOD_NOT_ALLOWED }).delete(handle_delete))
+        .with_state(AppState { hub: hub.clone(), remote: true });
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let _inside = runtime.enter();
+    let listener = tokio::net::TcpListener::from_std(listener).map_err(failed)?;
+    runtime.spawn(async move {
+        let _ = axum::serve(listener, app).with_graceful_shutdown(async { let _ = stopped.await; }).await;
+    });
+    Ok(RemoteServer { _stop: stop })
+}
+
+/// Browsers are turned away on both listeners. The local one also refuses what came
+/// through Cloudflare, so a tunnel pointed at the wrong port gets nothing.
+fn came_the_right_way(st: &AppState, headers: &HeaderMap) -> bool {
+    match headers.get("origin") {
+        Some(o) if st.remote || !origin_allowed(o.to_str().unwrap_or("")) => false,
+        _ => st.remote || !(headers.contains_key("cf-connecting-ip") || headers.contains_key("cf-ray")),
+    }
+}
+
+fn has_token(st: &AppState, headers: &HeaderMap) -> bool {
+    let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if st.remote {
+        st.hub.remote_token.lock().unwrap_or_else(|e| e.into_inner()).as_deref().is_some_and(|t| auth_ok(auth, t))
+    } else {
+        auth_ok(auth, &st.hub.token.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
 async fn handle_all(State(st): State<AppState>, headers: HeaderMap, body: String) -> Response {
     handle(st, headers, body, None).await
 }
@@ -147,12 +193,15 @@ async fn handle_bound(State(st): State<AppState>, Path(id): Path<u32>, headers: 
 /// A client that shuts down cleanly ends its MCP session with DELETE.
 async fn handle_delete(State(st): State<AppState>, headers: HeaderMap) -> StatusCode {
     let get = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).unwrap_or("");
-    if headers.contains_key("origin") && !origin_allowed(get("origin")) {
+    if !came_the_right_way(&st, &headers) {
         return StatusCode::FORBIDDEN;
     }
-    let token = st.hub.token.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if !auth_ok(get("authorization"), &token) {
+    if !has_token(&st, &headers) {
         return StatusCode::UNAUTHORIZED;
+    }
+    // Neither side may end the other's agents.
+    if st.hub.client_snapshot().iter().any(|(sid, c)| sid == get("mcp-session-id") && c.remote != st.remote) {
+        return StatusCode::NOT_FOUND;
     }
     if st.hub.client_gone(get("mcp-session-id")) { StatusCode::NO_CONTENT } else { StatusCode::NOT_FOUND }
 }
@@ -173,19 +222,14 @@ fn touched_session(hub: &Arc<Hub>, bound: Option<u32>, req: &Value) -> Option<u3
 
 async fn handle(st: AppState, headers: HeaderMap, body: String, bound: Option<u32>) -> Response {
     // Reject browsers (DNS-rebinding / CSRF): MCP clients send no Origin header.
-    if let Some(o) = headers.get("origin") {
-        let o = o.to_str().unwrap_or("");
-        if !origin_allowed(o) {
-            return StatusCode::FORBIDDEN.into_response();
-        }
+    if !came_the_right_way(&st, &headers) {
+        return StatusCode::FORBIDDEN.into_response();
     }
     handle_inner(st, headers, body, bound).await
 }
 
 async fn handle_inner(st: AppState, headers: HeaderMap, body: String, bound: Option<u32>) -> Response {
-    let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let token = st.hub.token.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if !auth_ok(auth, &token) {
+    if !has_token(&st, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let sid_header = headers.get("mcp-session-id").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
@@ -208,7 +252,12 @@ async fn handle_inner(st: AppState, headers: HeaderMap, body: String, bound: Opt
         let ver = req["params"]["clientInfo"]["version"].as_str().unwrap_or("");
         let label: String = if ver.is_empty() { name.to_string() } else { format!("{name} {ver}") };
         let sid = new_token();
-        st.hub.client_connected(&sid, &label.chars().take(40).collect::<String>());
+        let mut label: String = label.chars().take(40).collect();
+        if st.remote {
+            // Shown on approval cards and in the activity log.
+            label.push_str(" (remote)");
+        }
+        st.hub.client_connected(&sid, &label, st.remote);
         new_sid = Some(sid);
     } else {
         // tools/call needs a known Mcp-Session-Id, so per-agent Pause and
@@ -219,7 +268,8 @@ async fn handle_inner(st: AppState, headers: HeaderMap, body: String, bound: Opt
         let touched = touched_session(&st.hub, bound, &req);
         match st.hub.client_request(&sid_header, touched) {
             ClientAccess::Revoked => return StatusCode::NOT_FOUND.into_response(),
-            ClientAccess::Active { name, paused } => {
+            ClientAccess::Active { remote, .. } if remote != st.remote => return StatusCode::NOT_FOUND.into_response(),
+            ClientAccess::Active { name, paused, .. } => {
                 agent = name;
                 client_paused = paused;
             }
@@ -229,6 +279,14 @@ async fn handle_inner(st: AppState, headers: HeaderMap, body: String, bound: Opt
                 }
             }
         }
+    }
+    // An approval can take minutes, and Cloudflare gives up on a silent request.
+    if st.remote && method == "tools/call" && !client_paused {
+        let (hub, params) = (st.hub.clone(), req["params"].clone());
+        return patient(tokio::spawn(async move {
+            let result = call_tool(&hub, &params, bound, &agent, &sid_header, true).await;
+            json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()
+        }));
     }
     let result = if client_paused && method == "tools/call" {
         Err(json!({ "code": -32002, "message": "This agent is paused in termshare. Ask the user to resume it." }))
@@ -242,7 +300,7 @@ async fn handle_inner(st: AppState, headers: HeaderMap, body: String, bound: Opt
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools(bound) })),
-            "tools/call" => Ok(call_tool(&st.hub, &req["params"], bound, &agent, &sid_header).await),
+            "tools/call" => Ok(call_tool(&st.hub, &req["params"], bound, &agent, &sid_header, false).await),
             _ => Err(json!({ "code": -32601, "message": "method not found" })),
         }
     };
@@ -257,6 +315,31 @@ async fn handle_inner(st: AppState, headers: HeaderMap, body: String, bound: Opt
         resp.headers_mut().insert("mcp-session-id", v);
     }
     resp
+}
+
+/// Send a space now and then until the answer is there. JSON allows them in front.
+fn patient(mut job: tokio::task::JoinHandle<String>) -> Response {
+    const EVERY: Duration = Duration::from_secs(15);
+    let (send, receive) = tokio::sync::mpsc::channel::<String>(1);
+    tokio::spawn(async move {
+        loop {
+            // The call itself goes on when the agent has gone, so its card is cleared.
+            if send.send(" ".into()).await.is_err() {
+                return;
+            }
+            tokio::select! {
+                answer = &mut job => {
+                    let _ = send.send(answer.unwrap_or_default()).await;
+                    return;
+                }
+                _ = tokio::time::sleep(EVERY) => {}
+            }
+        }
+    });
+    let stream = futures_util::stream::unfold(receive, |mut receive| async move {
+        receive.recv().await.map(|piece| (Ok::<_, std::convert::Infallible>(piece), receive))
+    });
+    ([("content-type", "application/json")], axum::body::Body::from_stream(stream)).into_response()
 }
 
 fn tools(bound: Option<u32>) -> Value {
@@ -322,8 +405,9 @@ fn refused(r: &Ruling) -> Value {
 }
 
 /// Put a request through the session's profile and, when it says so, past the user.
-/// Gives back the text to go ahead with, or the answer for the agent.
-async fn gate(hub: &Arc<Hub>, s: &Arc<Session>, agent: &str, request: Request<'_>, what: String, class: Class) -> Result<String, Value> {
+/// Gives back the text to go ahead with and whether the user just allowed it, or the
+/// answer for the agent.
+async fn gate(hub: &Arc<Hub>, s: &Arc<Session>, agent: &str, remote: bool, request: Request<'_>, what: String, class: Class) -> Result<(String, bool), Value> {
     let ruling = hub.rule_on(s, agent, &request);
     let closing = matches!(request, Request::Close);
     // The activity log names the profile and rule behind the line that follows.
@@ -346,26 +430,28 @@ async fn gate(hub: &Arc<Hub>, s: &Arc<Session>, agent: &str, request: Request<'_
             hub.notify.stopped(hub, s, agent, &what, ruling.rule.as_deref());
             Err(refused(&ruling))
         }
-        Verdict::Allow => {
+        // What a profile allows outright still asks a remote agent's user.
+        Verdict::Allow if !remote => {
             decide(&what, true, false);
-            Ok(what)
+            Ok((what, false))
         }
         // Hand-off: the text is only typed. The user decides by pressing Enter.
-        Verdict::Prompt if !closing && !matches!(class, Class::Dangerous(_)) && hub.profile(&ruling.profile).hand_off => {
+        Verdict::Prompt if !remote && !closing && !matches!(class, Class::Dangerous(_)) && hub.profile(&ruling.profile).hand_off => {
             decide(&what, true, false);
-            Ok(what)
+            Ok((what, false))
         }
-        Verdict::Prompt => {
+        Verdict::Allow | Verdict::Prompt => {
             s.asked.store(false, Ordering::SeqCst);
-            let ask = Ask { session: Some(s.id), what, class, editable: matches!(request, Request::Run(_)), ruling: Some(ruling.clone()) };
+            let ask = Ask { session: Some(s.id), what, class, editable: matches!(request, Request::Run(_)), ruling: Some(ruling.clone()), remote };
             let what = hub.approve(agent, ask).await.ok_or_else(|| text("Denied by user (or timed out).", true))?;
-            decide(&what, true, s.asked.swap(false, Ordering::SeqCst));
-            Ok(what)
+            let by_user = s.asked.swap(false, Ordering::SeqCst);
+            decide(&what, true, by_user);
+            Ok((what, by_user))
         }
     }
 }
 
-async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &str, client: &str) -> Value {
+async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &str, client: &str, remote: bool) -> Value {
     let name = params["name"].as_str().unwrap_or("");
     let args = &params["arguments"];
     // `session` may be a numeric id or the join code the user pasted
@@ -471,9 +557,9 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
             };
             let unset = (profiles::PRIVATE.to_string(), None);
             let moved = after.as_ref().is_some_and(|a| a != before.as_ref().unwrap_or(&unset));
-            if moved || (before.is_none() && !Target::parse(&ssh_args).extra.is_empty()) {
+            if remote || moved || (before.is_none() && !Target::parse(&ssh_args).extra.is_empty()) {
                 let what = format!("save host {} (ssh {ssh_args}) in folder \"{}\"", name.unwrap_or(&title), group.unwrap_or(""));
-                let ask = Ask { session: None, what, class: Class::Normal, ruling: None, editable: false };
+                let ask = Ask { session: None, what, class: Class::Normal, ruling: None, editable: false, remote };
                 if hub.approve(agent, ask).await.is_none() {
                     return denied();
                 }
@@ -561,7 +647,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                 None => "open a local shell".to_string(),
             };
             // Read before asking: only a connection that needed no approval inherits the mode.
-            if !own_profile && hub.is_unrestricted(None) {
+            if !remote && !own_profile && hub.is_unrestricted(None) {
                 profile = hub.profile(profiles::UNRESTRICTED);
             }
             // Options such as ProxyCommand start programs on this PC, so they always ask.
@@ -569,9 +655,9 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
             let ruling = Ruling { verdict: profile.actions.open_connection, profile: profile.name.clone(), rule: None };
             match ruling.verdict {
                 Verdict::Deny => return refused(&ruling),
-                Verdict::Allow if !risky || profile.name == profiles::UNRESTRICTED => {}
+                Verdict::Allow if !remote && (!risky || profile.name == profiles::UNRESTRICTED) => {}
                 _ => {
-                    let ask = Ask { session: None, what, class: Class::Normal, ruling: Some(ruling), editable: false };
+                    let ask = Ask { session: None, what, class: Class::Normal, ruling: Some(ruling), editable: false, remote };
                     if hub.approve(agent, ask).await.is_none() {
                         return denied();
                     }
@@ -620,7 +706,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                     let cmd = args["command"].as_str().unwrap_or("").to_string();
                     let secs = args["timeout_secs"].as_u64().unwrap_or(60).min(3600);
                     let class = safety::classify(&cmd);
-                    let cmd = match gate(hub, &s, agent, Request::Run(&cmd), cmd.clone(), class).await {
+                    let (cmd, allowed) = match gate(hub, &s, agent, remote, Request::Run(&cmd), cmd.clone(), class).await {
                         Ok(c) => c,
                         Err(answer) => return answer,
                     };
@@ -628,7 +714,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                         return text("Not sent: another agent command is still running in this session. Wait for it, or call connect for another session.", true);
                     };
                     s.hold(client);
-                    let r = hub.run_command(&s, agent, &cmd, Duration::from_secs(secs)).await;
+                    let r = hub.run_command(&s, agent, &cmd, Duration::from_secs(secs), allowed).await;
                     s.hold(client);
                     if r.stopped {
                         text(format!("{}\n[stopped by user (Ctrl-C)]", r.output), true)
@@ -646,12 +732,13 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                         _ => Class::Normal,
                     };
                     let what = t.escape_debug().to_string();
-                    if let Err(answer) = gate(hub, &s, agent, Request::Type(&t), what, class).await {
-                        return answer;
-                    }
+                    let allowed = match gate(hub, &s, agent, remote, Request::Type(&t), what, class).await {
+                        Ok((_, allowed)) => allowed,
+                        Err(answer) => return answer,
+                    };
                     s.hold(client);
                     hub.note_typed(&s, &t);
-                    hub.send_input(&s, agent, &t).await;
+                    hub.send_input(&s, agent, &t, allowed).await;
                     text("sent", false)
                 }
                 "read_screen" => text(s.agent_screen_text(), false),
@@ -671,7 +758,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                 "close_session" => {
                     let what = format!("close session {} ({})", s.id, s.name());
                     let class = Class::Dangerous("closes the terminal session".to_string());
-                    if let Err(answer) = gate(hub, &s, agent, Request::Close, what, class).await {
+                    if let Err(answer) = gate(hub, &s, agent, remote, Request::Close, what, class).await {
                         return answer;
                     }
                     hub.log(Source::Ai, agent, s.id, "closed session");
@@ -721,7 +808,7 @@ mod tests {
         hub.set_profile(&s, "Production");
         let run = |cmd: &str| {
             let (hub, s, cmd) = (hub.clone(), s.clone(), cmd.to_string());
-            async move { gate(&hub, &s, "claude-code 1.0", Request::Run(&cmd), cmd.clone(), safety::classify(&cmd)).await }
+            async move { gate(&hub, &s, "claude-code 1.0", false, Request::Run(&cmd), cmd.clone(), safety::classify(&cmd)).await.map(|(c, _)| c) }
         };
         assert_eq!(run("df -h").await.unwrap(), "df -h", "allowed without asking");
         let no = run("cat /srv/app.env").await.unwrap_err();
@@ -739,6 +826,23 @@ mod tests {
         assert!(got.is_ok() && run("sudo id").await.is_ok());
         let (other, _) = tokio::join!(run("sudo id -u"), answer(&hub, crate::hub::Decision::Deny));
         assert!(other.is_err());
+        close_all(&hub);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_allow_is_enough_where_the_user_would_press_enter() {
+        let hub = hub_with(|_| {});
+        let s = hub.spawn(None, false).unwrap();
+        hub.set_profile(&s, "Hand-off");
+        assert!(s.manual_enter.load(Ordering::SeqCst));
+        let typed = |remote: bool| {
+            let (hub, s) = (hub.clone(), s.clone());
+            async move { gate(&hub, &s, "a", remote, Request::Run("echo hi"), "echo hi".into(), Class::Normal).await.unwrap().1 }
+        };
+        assert!(!typed(false).await, "no card: the user presses Enter");
+        *hub.remote_token.lock().unwrap() = Some("remote".into());
+        let (allowed, _) = tokio::join!(typed(true), answer(&hub, crate::hub::Decision::Once));
+        assert!(allowed, "the Allow counts as the Enter");
         close_all(&hub);
     }
 
@@ -780,10 +884,10 @@ mod tests {
         }
         assert!(hub.get_shared(s.id).is_none(), "private by default");
         let join = json!({ "name": "join_session", "arguments": { "code": s.code } });
-        assert_eq!(call_tool(&hub, &join, None, "a", "a").await["isError"], true, "a code does not open a private session");
+        assert_eq!(call_tool(&hub, &join, None, "a", "a", false).await["isError"], true, "a code does not open a private session");
         hub.set_profile(&s, "Production");
         assert!(s.hidden_before.lock().unwrap().is_some_and(|n| n > 0), "Production hides what was there before");
-        assert_eq!(call_tool(&hub, &join, None, "a", "a").await["isError"], false);
+        assert_eq!(call_tool(&hub, &join, None, "a", "a", false).await["isError"], false);
         *s.access_until.lock().unwrap() = Some(std::time::Instant::now());
         assert!(hub.get_shared(s.id).is_none(), "time is up");
         assert_eq!(s.profile_name(), "Private");
@@ -799,7 +903,7 @@ mod tests {
         crate::connection::tests::until(&s, "the password question", |v| v.question.is_some());
         let call = |name: &'static str, args: Value| {
             let hub = hub.clone();
-            async move { call_tool(&hub, &json!({ "name": name, "arguments": args }), None, "a", "a").await }
+            async move { call_tool(&hub, &json!({ "name": name, "arguments": args }), None, "a", "a", false).await }
         };
         for (name, args) in [
             ("read_screen", json!({ "session": s.id })),
@@ -814,7 +918,7 @@ mod tests {
         let list = call("list_sessions", json!({})).await.to_string();
         assert!(!list.contains("password:") && list.contains("signing_in"), "{list}");
         // Not even past the tool checks: nothing an agent types reaches ssh now.
-        hub.send_input(&s, "a", "letmein\r").await;
+        hub.send_input(&s, "a", "letmein\r", false).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(s.signing_in() && s.screen_text().trim_end().contains("password:"));
         close_all(&hub);
@@ -830,11 +934,11 @@ mod tests {
             st.library.folder_mut(id).unwrap().profile = Some("Private".into());
         });
         for args in [json!({ "host": "prod" }), json!({ "ssh_args": "u@prod -p 22" })] {
-            let r = call_tool(&hub, &json!({ "name": "connect", "arguments": args }), None, "a", "a").await;
+            let r = call_tool(&hub, &json!({ "name": "connect", "arguments": args }), None, "a", "a", false).await;
             assert!(r["isError"] == true && r.to_string().contains("private"), "{r}");
         }
         let mv = json!({ "name": "save_host", "arguments": { "ssh_args": "u@prod", "group": "Open" } });
-        let (r, (what, _)) = tokio::join!(call_tool(&hub, &mv, None, "a", "a"), answer(&hub, crate::hub::Decision::Deny));
+        let (r, (what, _)) = tokio::join!(call_tool(&hub, &mv, None, "a", "a", false), answer(&hub, crate::hub::Decision::Deny));
         assert!(r["isError"] == true && what.contains("Open"), "{what}");
         let st = hub.settings.lock().unwrap();
         assert_eq!(st.library.path(st.library.find("prod").unwrap().folder), "Locked");
@@ -867,7 +971,7 @@ mod tests {
             let hub = hub.clone();
             async move {
                 let p = json!({ "name": "connect", "arguments": { "new_session": new } });
-                let r = call_tool(&hub, &p, None, "agent", client).await;
+                let r = call_tool(&hub, &p, None, "agent", client, false).await;
                 assert_eq!(r["isError"], false, "{r}");
                 hub.sessions().len()
             }
@@ -892,6 +996,83 @@ mod tests {
             s.closed.store(true, Ordering::SeqCst);
             s.kill();
         }
+    }
+
+    /// One request to a listener on this PC: status line, headers and body.
+    async fn post(port: u16, token: &str, extra: &str, body: Value) -> String {
+        let (token, extra, body) = (token.to_string(), extra.to_string(), body.to_string());
+        tokio::task::spawn_blocking(move || {
+            use std::io::{Read, Write};
+            let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            write!(s, "POST /mcp HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            let mut answer = String::new();
+            s.read_to_string(&mut answer).unwrap();
+            answer
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn remote_agents_always_ask_and_have_their_own_token() {
+        let hub = Hub::new(crate::settings::Settings { require_approval: false, ..Default::default() }, "local".into());
+        let s = hub.spawn(None, false).unwrap();
+        hub.set_profile(&s, "Unrestricted");
+        let _server = start_remote(&hub, 48130).unwrap();
+        let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "claude-code" } } });
+        let off = post(48130, "remote", "", init.clone()).await;
+        assert!(off.contains(" 401 "), "nobody gets in while remote access is off: {off}");
+        *hub.remote_token.lock().unwrap() = Some("remote".into());
+        assert!(post(48130, "local", "", init.clone()).await.contains(" 401 "), "the local token does not work here");
+        assert!(post(48130, "remote", "Origin: http://localhost\r\n", init.clone()).await.contains(" 403 "));
+        let hello = post(48130, "remote", "cf-ray: 1\r\n", init.clone()).await;
+        assert!(hello.contains(" 200 "), "{hello}");
+        let sid = hello.lines().find_map(|l| l.strip_prefix("mcp-session-id: ")).unwrap().trim().to_string();
+        assert_eq!(hub.client_snapshot()[0].1.name, "claude-code (remote)");
+
+        // No approvals, an Unrestricted session and a harmless command: it still asks.
+        let session = format!("Mcp-Session-Id: {sid}\r\n");
+        for (name, arguments) in [
+            ("run_command", json!({ "session": s.id, "command": "ls" })),
+            ("send_input", json!({ "session": s.id, "text": "y" })),
+            ("close_session", json!({ "session": s.id })),
+            ("connect", json!({ "new_session": true })),
+            ("save_host", json!({ "ssh_args": "u@somewhere" })),
+        ] {
+            let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": name, "arguments": arguments } });
+            let (answered, (what, _)) = tokio::join!(post(48130, "remote", &session, call), async {
+                let got = answer(&hub, crate::hub::Decision::Deny).await;
+                got
+            });
+            assert!(answered.contains("Denied by user"), "{name} ({what}): {answered}");
+        }
+        assert!(hub.sessions().len() == 1, "nothing was opened or closed");
+
+        // What is still waiting when remote access ends is refused.
+        let call = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "run_command", "arguments": { "session": s.id, "command": "ls" } } });
+        let (answered, ()) = tokio::join!(post(48130, "remote", &session, call), async {
+            while hub.pending.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            hub.tunnel.stop(&hub);
+        });
+        assert!(answered.contains("Denied by user"), "{answered}");
+        assert!(hub.client_snapshot().is_empty() && !hub.remote_on());
+        assert!(post(48130, "remote", &session, init).await.contains(" 401 "));
+        close_all(&hub);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_local_listener_refuses_what_came_through_cloudflare() {
+        let hub = hub_with(|_| {});
+        crate::mcp::start(&hub, 48131);
+        while !hub.mcp_status.lock().unwrap().starts_with("http://") {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+        assert!(post(48131, "tok", "", ping.clone()).await.contains(" 200 "));
+        assert!(post(48131, "tok", "Cf-Connecting-Ip: 1.2.3.4\r\n", ping).await.contains(" 403 "));
     }
 
     #[test]

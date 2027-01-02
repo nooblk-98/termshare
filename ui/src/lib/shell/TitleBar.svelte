@@ -23,6 +23,11 @@
     <button class="h icon plus" aria-label="New connection" title="New connection" onclick={() => app.newConnection()}><Icon name="plus" /></button>
   </div>
 
+  {#if app.live.remote.state === "starting" || app.live.remote.state === "on"}
+    <button class="h remote" title="Remote access" onclick={() => app.openSettings("agents")}>
+      <span class={app.live.remote.state}><Icon name="web" /></span>{app.live.remote.state === "on" ? "Remote access on" : "Starting"}
+    </button>
+  {/if}
   <button class={["btn pause", { on: app.live.paused }]} aria-pressed={app.live.paused} title={app.live.paused ? "Let agents work again" : "Stop every agent from reading or running anything"} onclick={() => app.do(api.setPaused(!app.live.paused))}>
     <Icon name={app.live.paused ? "play" : "pause"} />{app.live.paused ? "Agents paused" : "Pause agents"}
   </button>
@@ -41,6 +46,9 @@
   .strip { flex: 1 1 0; min-width: 0; height: 44px; display: flex; align-items: flex-end; gap: 6px; padding-left: 8px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
   .strip::-webkit-scrollbar { display: none; }
   .plus { width: 28px; height: 28px; margin-bottom: 5px; }
+  .remote { height: 30px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 11px; border-radius: 8px; white-space: nowrap; font-size: 13px; }
+  .remote .on { color: var(--ok); }
+  .remote .starting { color: var(--ask); }
   .pause { height: 28px; padding: 0 11px; margin: 0 4px; gap: 7px; }
   .pause.on { background: var(--ask); border-color: var(--ask); color: var(--onask); }
   .pause.on:hover { filter: brightness(1.1); }

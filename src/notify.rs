@@ -567,7 +567,7 @@ mod tests {
 
     fn ask(what: &str, profile: &str) -> Ask {
         let ruling = Ruling { verdict: Verdict::Prompt, profile: profile.into(), rule: Some("sudo *".into()) };
-        Ask { session: Some(1), what: what.into(), class: crate::safety::classify(what), ruling: Some(ruling), editable: true }
+        Ask { session: Some(1), what: what.into(), class: crate::safety::classify(what), ruling: Some(ruling), editable: true, remote: false }
     }
 
     /// A hub where agents wait for an answer to each of these.

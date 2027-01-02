@@ -128,6 +128,33 @@ impl Default for VaultPrefs {
     }
 }
 
+/// How Cloudflare makes this PC reachable.
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum TunnelKind {
+    /// No account; a new address at every start.
+    Quick,
+    /// A tunnel of the user's own Cloudflare account, at a fixed host name.
+    Named,
+}
+
+/// Remote access. It is always off when the app starts, so that is not saved.
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct RemotePrefs {
+    pub kind: TunnelKind,
+    /// Public host name of the named tunnel.
+    pub hostname: String,
+    /// Local port the tunnel points at. Not the port of local agents.
+    pub port: u16,
+}
+
+impl Default for RemotePrefs {
+    fn default() -> Self {
+        RemotePrefs { kind: TunnelKind::Quick, hostname: String::new(), port: DEFAULT_PORT + 1 }
+    }
+}
+
 /// The shape of `settings.json`. Raise it together with a new step in `MIGRATIONS`.
 pub const SCHEMA: u32 = 1;
 
@@ -204,6 +231,7 @@ pub struct Settings {
     /// Profile for sessions an agent opens on such a host, after you approve it.
     pub agent_session_profile: String,
     pub vault: VaultPrefs,
+    pub remote: RemotePrefs,
 
     // ---- appearance ----
     /// App theme id (see `theme::APP_THEMES`).
@@ -273,6 +301,7 @@ impl Default for Settings {
             default_profile: crate::profiles::PRIVATE.to_string(),
             agent_session_profile: crate::profiles::AUTO.to_string(),
             vault: VaultPrefs::default(),
+            remote: RemotePrefs::default(),
             app_theme: "graphite".to_string(),
             agent_color: "periwinkle".to_string(),
             line_spacing: 1.55,

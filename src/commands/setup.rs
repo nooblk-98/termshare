@@ -5,6 +5,7 @@ use crate::agent_setup;
 use crate::hub::{Decision, Hub, Source};
 use crate::settings::Settings;
 use crate::theme_file;
+use crate::tunnel::TunnelState;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -40,13 +41,23 @@ fn setup_text(kind: AgentKind, url: &str, token: &str) -> String {
     }
 }
 
-fn url(hub: &Hub) -> Result<String> {
+fn local_url(hub: &Hub) -> Result<String> {
     let status = hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if status.starts_with("http://") { Ok(status) } else { Err("The local server is not running.".into()) }
 }
 
 fn token(hub: &Hub) -> String {
     hub.token.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The address and token an agent is set up with. While remote access is on that is
+/// the public address, which works from this PC too.
+fn endpoint(hub: &Hub) -> Result<(String, String)> {
+    let remote = hub.tunnel.view();
+    match remote.url.filter(|_| remote.state == TunnelState::On) {
+        Some(url) => Ok((format!("{url}/mcp"), super::remote::token())),
+        None => Ok((local_url(hub)?, token(hub))),
+    }
 }
 
 /// Copy a token or password. Windows leaves it out of the clipboard history and other PCs.
@@ -71,12 +82,13 @@ pub fn agent_setup(hub: Hubs, kind: AgentKind) -> Result<AgentSetup> {
         AgentKind::Other => "Most other agents take this in their MCP settings file.",
         AgentKind::Chat => "Paste this into an AI chat that can run commands on this PC. Your token goes along, so use a chat you trust.",
     };
-    Ok(AgentSetup { help: help.into(), text: setup_text(kind, &url(&hub)?, "••••••") })
+    Ok(AgentSetup { help: help.into(), text: setup_text(kind, &endpoint(&hub)?.0, "••••••") })
 }
 
 #[tauri::command(async)]
 pub fn copy_agent_setup(hub: Hubs, kind: AgentKind) -> Result<()> {
-    copy_secret(setup_text(kind, &url(&hub)?, &token(&hub)))
+    let (url, token) = endpoint(&hub)?;
+    copy_secret(setup_text(kind, &url, &token))
 }
 
 #[tauri::command(async)]
@@ -117,7 +129,7 @@ pub fn disconnect_agent(hub: Hubs, sid: String) {
 /// Ask the local server something the way an agent would, token included.
 #[tauri::command(async)]
 pub fn test_agent_server(hub: Hubs) -> Result<()> {
-    let url = url(&hub)?;
+    let url = local_url(&hub)?;
     let address = url.trim_start_matches("http://").trim_end_matches("/mcp");
     ping(address, &token(&hub)).map_err(|e| format!("The local server does not answer: {e}"))
 }
@@ -212,7 +224,7 @@ mod tests {
         let hub = Hub::new(Settings::default(), "right".into());
         crate::mcp::start(&hub, 48110);
         let url = loop {
-            if let Ok(u) = url(&hub) {
+            if let Ok(u) = local_url(&hub) {
                 break u;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

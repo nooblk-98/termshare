@@ -22,6 +22,7 @@ mod ssh_config;
 mod state;
 mod theme_file;
 mod timeline;
+mod tunnel;
 mod update;
 mod window;
 
@@ -189,6 +190,15 @@ fn main() {
             commands::setup::import_theme,
             commands::setup::remove_theme,
             commands::setup::reset_appearance,
+            // remote access
+            commands::remote::copy_remote_token,
+            commands::remote::new_remote_token,
+            commands::remote::remote_install,
+            commands::remote::remote_start,
+            commands::remote::remote_stop,
+            commands::remote::remote_log,
+            commands::remote::tunnel_token_saved,
+            commands::remote::save_tunnel_token,
             // activity
             commands::activity::activity,
             commands::activity::export_runbook,

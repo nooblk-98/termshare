@@ -42,7 +42,7 @@ pub fn hide_console(cmd: &mut Command) {
 pub fn hide_console(_cmd: &mut Command) {}
 
 /// curl that talks HTTPS only, also after a redirect.
-fn curl() -> Command {
+pub(crate) fn curl() -> Command {
     let mut cmd = Command::new(CURL);
     cmd.args(["-sS", "--proto", "=https", "--proto-redir", "=https", "-A"]).arg(format!("termshare/{CURRENT}"));
     hide_console(&mut cmd);

@@ -6,6 +6,10 @@ export type Agent = {
  */
 sid: string, name: string, first_seen: number, last_seen: number, idle: boolean, paused: boolean, 
 /**
+ * It came in over the internet.
+ */
+remote: boolean, 
+/**
  * Sessions it has worked in.
  */
 sessions: Array<number>, };

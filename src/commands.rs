@@ -6,6 +6,7 @@ pub mod connect;
 pub mod hosts;
 pub mod launch;
 pub mod profiles;
+pub mod remote;
 pub mod setup;
 pub mod vault;
 
