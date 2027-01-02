@@ -28,8 +28,8 @@ class Hosts {
   folder = $state<number | null>(null);
   selected = $state<number | null>(null);
   editing = $state(false);
-  /** A host that is not saved yet, and the key file from its typed address. */
-  draft = $state.raw<{ host: Host; key: string } | null>(null);
+  /** A host that is not saved yet, and the text its form starts from. */
+  draft = $state.raw<{ host: Host; text: string } | null>(null);
   folderSettings = $state(false);
   view = $state<"gallery" | "list" | null>(null);
   dialog = $state.raw<HostsDialog | null>(null);
@@ -78,18 +78,12 @@ class Hosts {
   }
 
   /** Open the form for a new host. */
-  async add(address = "", folder: number | null = null) {
-    const host = { ...BLANK, folder };
-    let key = "";
-    if (address) {
-      const t = await app.do(hostsApi.readAddress(address));
-      if (!t) return;
-      Object.assign(host, { name: t.address, address: t.address, port: t.port, user: t.user, extra_args: t.extra });
-      key = t.key;
-    }
+  add(address = "", folder: number | null = null) {
+    // A typed address with options, such as "me@web-01 -p 2222", is an ssh command without "ssh".
+    const text = /\s/.test(address) && !/^ssh\s/i.test(address) ? `ssh ${address}` : address;
     app.route = "hosts";
     this.selected = null;
-    this.draft = { host, key };
+    this.draft = { host: { ...BLANK, folder }, text };
   }
 
   async duplicate(h: Host) {

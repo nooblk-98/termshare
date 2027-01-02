@@ -13,8 +13,7 @@
   import { hosts } from "./hosts.svelte";
   import { folderCredential, offers, originLabel, SIGN_IN } from "./inherit";
 
-  const host = $derived(hosts.draft?.host ?? hosts.host!);
-  const isNew = $derived(host.id === 0);
+  const host = $derived(hosts.host!);
   const lib = $derived(hosts.lib);
   const session = $derived(hosts.sessionOf(host.id));
   const logins = $derived(offers(lib, host));
@@ -69,33 +68,31 @@
     <div class="who">
       <span class="glyph" style:color={groupColor(chain(lib, host.folder)[0]?.color ?? null, app.tokens.dark)}><Icon name={host.kind} size={23} /></span>
       <div class="grow">
-        <h2 class="cut">{isNew ? "New host" : host.name}</h2>
-        {#if !isNew}<div class="status"><span class={["dot", { on: session?.alive && !waits(session) }]}></span>{!session ? "Not connected" : session.alive && !waits(session) ? "Session open" : status(session).text}</div>{/if}
+        <h2 class="cut">{host.name}</h2>
+        <div class="status"><span class={["dot", { on: session?.alive && !waits(session) }]}></span>{!session ? "Not connected" : session.alive && !waits(session) ? "Session open" : status(session).text}</div>
       </div>
       <div class="tools">
-        {#if !isNew}<button class={["h icon", { on: hosts.editing }]} aria-label="Host settings" title="Host settings" aria-pressed={hosts.editing} onclick={() => (hosts.editing = !hosts.editing)}><Icon name="gear" size={17} /></button>{/if}
+        <button class={["h icon", { on: hosts.editing }]} aria-label="Host settings" title="Host settings" aria-pressed={hosts.editing} onclick={() => (hosts.editing = !hosts.editing)}><Icon name="gear" size={17} /></button>
         <button class="h icon" aria-label="Close details" title="Close details" onclick={() => hosts.closeDetails()}><Icon name="close" size={11} /></button>
       </div>
     </div>
-    {#if !isNew}
-      <div class="connect">
-        <button class="main" onclick={() => connect()}>{session ? "Open" : "Connect"}<span class="grow cut">as {login?.user || host.user || "you choose"}</span></button>
-        <button class="more" aria-label="Connect with another credential" title="Connect with another credential" aria-expanded={menu} disabled={!logins.length} onclick={() => (menuFor = menu ? null : host.id)}><Icon name="down" /></button>
-        {#if menu}
-          <div class="menu" role="group" aria-label="Connect once as">
-            <div class="note">Connect once as</div>
-            {#each logins as o (o.credential.id)}
-              <button onclick={() => connect(o.credential.id)}><span class="grow"><b class="cut">{o.credential.name}</b><span class="note cut">{short(o.credential)}</span></span>{#if o.default}<span class="note">Default</span>{/if}</button>
-            {/each}
-          </div>
-        {/if}
-      </div>
-    {/if}
+    <div class="connect">
+      <button class="main" onclick={() => connect()}>{session ? "Open" : "Connect"}<span class="grow cut">as {login?.user || host.user || "you choose"}</span></button>
+      <button class="more" aria-label="Connect with another credential" title="Connect with another credential" aria-expanded={menu} disabled={!logins.length} onclick={() => (menuFor = menu ? null : host.id)}><Icon name="down" /></button>
+      {#if menu}
+        <div class="menu" role="group" aria-label="Connect once as">
+          <div class="note">Connect once as</div>
+          {#each logins as o (o.credential.id)}
+            <button onclick={() => connect(o.credential.id)}><span class="grow"><b class="cut">{o.credential.name}</b><span class="note cut">{short(o.credential)}</span></span>{#if o.default}<span class="note">Default</span>{/if}</button>
+          {/each}
+        </div>
+      {/if}
+    </div>
   </div>
 
   <div class="body">
-    {#if isNew || hosts.editing}
-      {#key hosts.draft ? 0 : host.id}<HostForm {host} />{/key}
+    {#if hosts.editing}
+      {#key host.id}<HostForm {host} />{/key}
     {:else}
       <div class="view">
         <section>

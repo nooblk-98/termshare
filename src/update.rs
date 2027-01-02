@@ -261,6 +261,10 @@ pub fn install(installer: &Installer) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("Could not find the running app: {e}"))?;
     let old = exe.with_file_name(format!("termshare.old.{}.exe", std::process::id()));
     std::fs::rename(&exe, &old).map_err(|e| format!("Could not prepare the app for the update: {e}"))?;
+    // The same for the program that runs ssh, or Setup would close the open connections.
+    let helper = exe.with_file_name("termshare-ssh.exe");
+    let old_helper = exe.with_file_name(format!("termshare.old.ssh.{}.exe", std::process::id()));
+    let moved = std::fs::rename(&helper, &old_helper).is_ok();
     let mut cmd = Command::new(&installer.0);
     // Per-user silent install. No RELAUNCH: the running app stays alive and the
     // new version starts the next time the user opens termshare.
@@ -272,6 +276,9 @@ pub fn install(installer: &Installer) -> Result<(), String> {
     // Setup failed, or it installs to another folder than this copy runs from.
     if !exe.exists() {
         let _ = std::fs::rename(&old, &exe);
+    }
+    if moved && !helper.exists() {
+        let _ = std::fs::rename(&old_helper, &helper);
     }
     match ran {
         Ok(s) if s.success() => Ok(()),

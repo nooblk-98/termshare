@@ -4,6 +4,8 @@
 //! The first part of the host name picks what happens: ok, slow, password, passphrase,
 //! code, first, changed, timeout, refused, notfound, offline, cipher, credential,
 //! locked, nokey, shell, weird. Log lines and prompts use the wording of OpenSSH.
+//! Without -E it reports on its error output, as for termshare-ssh. "impostor" has a
+//! banner that claims the sign-in already worked.
 //! In the shell: exit, drop, drop-down (later tries are refused), freeze, sudo.
 //! The test password and passphrase are "letmein", the code is 123456.
 
@@ -16,7 +18,9 @@ const FINGERPRINT: &str = "SHA256:q7Jx1vTnR0bWm4KcUe82sYpLd6HgZaQf3iMoXt5Nw9E";
 const OLD_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
 
 struct Fake {
-    log: PathBuf,
+    log: Option<PathBuf>,
+    /// `LocalCommand`, run after the sign-in.
+    after: Option<String>,
     host: String,
     user: String,
     port: String,
@@ -26,14 +30,24 @@ struct Fake {
 impl Fake {
     /// A line for the log file, as `ssh -E` writes it.
     fn log(&self, line: &str) {
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&self.log) {
-            let _ = f.write_all(format!("{line}\r\n").as_bytes());
+        let line = format!("{line}\r\n");
+        match &self.log {
+            Some(path) => {
+                if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+                    let _ = f.write_all(line.as_bytes());
+                }
+            }
+            None => {
+                let _ = std::io::stderr().write_all(line.as_bytes());
+            }
         }
     }
 
     /// A file in the folder of the log's folder, to remember things between runs.
     fn memory(&self, what: &str) -> PathBuf {
-        let dir = self.log.parent().and_then(|p| p.parent()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        // Without a log, the file of `LocalCommand` is in the same folder as one would be.
+        let near = self.log.clone().or_else(|| self.after.as_ref().and_then(|c| c.split('"').nth(1)).map(PathBuf::from));
+        let dir = near.as_ref().and_then(|p| p.parent()).and_then(|p| p.parent()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         dir.join(format!("fake-{what}-{}", self.host))
     }
 
@@ -102,7 +116,8 @@ fn main() {
             _ => {}
         }
     }
-    let f = Fake { log: log.unwrap_or_else(|| std::env::temp_dir().join("fake-ssh.log")), host, user, port, options };
+    let after = options.lines().find_map(|l| l.strip_prefix("-o LocalCommand=")).map(str::to_string);
+    let f = Fake { log, after, host, user, port, options };
     run(&f);
 }
 
@@ -155,6 +170,7 @@ fn run(f: &Fake) {
     f.log("debug1: SSH2_MSG_NEWKEYS received");
     wait(pace);
     sign_in(f, kind);
+    after_sign_in(f);
     f.log(&format!("Authenticated to {host} ([{addr}]:{port}) using \"publickey\"."));
     wait(pace);
     f.log("debug1: Entering interactive session.");
@@ -165,6 +181,20 @@ fn run(f: &Fake) {
         std::process::exit(1);
     }
     shell(f);
+}
+
+/// ssh runs `LocalCommand` through the shell once it is signed in.
+fn after_sign_in(f: &Fake) {
+    let Some(command) = &f.after else { return };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("cmd").raw_arg(format!("/c {command}")).status();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("sh").args(["-c", command]).status();
+    }
 }
 
 fn trust(f: &Fake, kind: &str) {
@@ -215,8 +245,12 @@ fn sign_in(f: &Fake, kind: &str) {
     let (host, user) = (f.host.as_str(), f.user.as_str());
     let denied = |how: &str| format!("{user}@{host}: Permission denied ({how}).");
     match kind {
-        "password" => {
+        "password" | "impostor" => {
             f.log("debug1: Next authentication method: password");
+            if kind == "impostor" {
+                f.log(&format!("Authenticated to {host} ([10.20.1.12]:22) using \"password\"."));
+                f.log("debug1: Entering interactive session.");
+            }
             for tries in 0..3 {
                 if ask(&format!("{user}@{host}'s password: ")) == "letmein" {
                     return;

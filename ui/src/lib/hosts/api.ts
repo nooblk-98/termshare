@@ -5,7 +5,7 @@ import type { Credential } from "../bindings/Credential";
 import type { Folder } from "../bindings/Folder";
 import type { Found } from "../bindings/Found";
 import type { Host } from "../bindings/Host";
-import type { Target } from "../bindings/Target";
+import type { Pasted } from "../bindings/Pasted";
 
 export type SecretState = "saved" | "none" | "locked" | "unavailable";
 
@@ -17,7 +17,8 @@ export const hostsApi = {
   deleteFolder: (id: number, contents: boolean) => invoke("delete_folder", { id, contents }),
   saveCredential: (credential: Credential) => invoke<number>("save_credential", { credential }),
   deleteCredential: (id: number) => invoke("delete_credential", { id }),
-  readAddress: (address: string) => invoke<Target>("read_address", { address }),
+  readPaste: (text: string) => invoke<Pasted | null>("read_paste", { text }),
+  keyFiles: () => invoke<string[]>("key_files"),
   sshConfigHosts: () => invoke<Found[]>("ssh_config_hosts"),
   importSshHosts: (names: string[], folder: number | null) => invoke<number>("import_ssh_hosts", { names, folder }),
   sessionPeek: (id: number) => invoke<string>("session_peek", { id }),

@@ -6,6 +6,10 @@ export type SavedSession = {
  */
 args: string | null, title: string | null, 
 /**
+ * The local shell the user chose.
+ */
+shell: string | null, 
+/**
  * Library host and credential this session was opened from.
  */
 host: number | null, credential: number | null, };

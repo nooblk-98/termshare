@@ -17,13 +17,25 @@ termshare is a Windows app for SSH and local terminals. Open a session, hand it 
 
 ## Screenshots
 
-![Light theme: hosts sidebar, a local PowerShell session and the Overview panel](assets/screenshots/main-light.png)
+![An SSH session with the hosts sidebar and the agent access panel](assets/screenshots/terminal.png)
 
-*Light theme: saved hosts on the left, your terminal in the middle, agent controls on the right.*
+*Saved hosts on the left, your server in the middle, what agents may do on the right.*
 
-![Dark theme: an AI agent asks for approval before running a command](assets/screenshots/approval-dark.png)
+![The new tab, with a box for a host or ssh command, recent hosts and local shells](assets/screenshots/home.png)
 
-*Dark theme: the agent waits for your OK before a command runs.*
+*New tab: type a host or an ssh command, or pick a recent host or a shell on this PC.*
+
+![The Production profile with a list of command rules](assets/screenshots/rules.png)
+
+*Profiles: decide command by command what agents may run, what asks first and what is refused.*
+
+![The activity log with filters for decision, host and agent](assets/screenshots/activity.png)
+
+*Activity: what happened, on which host and by which agent, ready to export as a runbook.*
+
+![Appearance settings with app themes, terminal themes, text and layout](assets/screenshots/theme-customize.png)
+
+*Appearance: app and terminal themes, fonts, layout and agent color.*
 
 ## Why termshare
 
@@ -50,9 +62,9 @@ termshare currently supports Windows 64-bit.
 
 ## Get started
 
-1. **Open a session.** Click **Open local shell**, or type `user@host` in the quick-connect box and click **Connect**. Enter SSH passwords yourself in the terminal. The start screen remembers your last SSH arguments in the box and shows your last three hosts as one-click buttons.
-2. **Connect your AI agent.** Click **Connect AI agent…**, pick your agent (Claude Code, Codex, OpenCode or other) and copy the setup snippet into its settings. Use **Test connection** to confirm it works.
-3. **Share a session.** Every tab has a six-character **join code**. Give it to your agent ("join session K7QX2M") and it can start working.
+1. **Open a session.** In a new tab, pick a saved host or a shell on this PC (PowerShell, PowerShell 7, Git Bash or a WSL distribution), or type `user@host` or a whole `ssh` command. The `+` button (`Ctrl+Shift+N`) does the same from anywhere.
+2. **Connect your AI agent.** Open **Settings → Agents**, pick your agent, copy the setup snippet into its settings and use **Test connection** to confirm it works.
+3. **Share a session.** Open the agent panel on the right, choose what agents can do and for how long, and share. Give your agent the six-character **join code** ("join session K7QX2M") and it can start working.
 
 > [!TIP]
 > Copy the `skills/termshare` folder into `~/.claude/skills/` and Claude Code learns how to use termshare on its own.
@@ -65,24 +77,28 @@ Each session has its own mode. New sessions start **Private**.
 | --- | --- |
 | **Private** | Nothing. It can't see the session. |
 | **Read-only** | Look around and run harmless commands such as `ls` or `cat`. |
-| **Type-only** | Type commands for you. You press Enter. |
+| **Hand-off** | Type commands for you. You press Enter. |
 | **Auto** | Full access. Runs commands without asking. Closing the session still asks. |
 | **Unrestricted** | Never asks for anything, including closing the session. |
 
-Outside Auto and Unrestricted, you approve each command in a card showing who asked, what it does and how risky it is. Press **Enter** to allow or **Esc** to deny.
+Outside Auto and Unrestricted, you approve each command in a card showing who asked, what it does and how risky it is. Allow or deny it on the card, or with `Ctrl+Shift+Y` and `Ctrl+Shift+X`.
 
-Closing a session asks in every mode except Unrestricted. While an Unrestricted session is open, agents can also open new sessions without asking, and those start Unrestricted. Use it only where a mistake is acceptable. **Pause AI** stops all agents at once.
+Closing a session asks in every mode except Unrestricted. While an Unrestricted session is open, agents can also open new sessions without asking, and those start Unrestricted. Use it only where a mistake is acceptable. **Pause agents** stops all agents at once.
 
 ## What you can do
 
-- **Saved servers.** Keep hosts in groups, import them from `~/.ssh/config`, reorder by dragging.
+- **Saved servers.** Keep hosts in folders and import them from `~/.ssh/config`.
+- **Paste to add.** Paste an address, an `ssh` command, a piece of SSH config or a connection email into **New host** and the fields fill in.
+- **Sign in your way.** A password, an SSH key (a saved one or a key file, with its passphrase), the SSH agent, or what the folder says. Secrets go to Windows Credential Manager or the TermShare vault.
+- **Agent panel.** For each session, see who has access, what they ran and what came of it, and pause or end it.
 - **Tabs.** Run several sessions at once. A coloured dot shows when an agent is working or waiting for you.
 - **Activity log.** See everything the agent did, filter it, and export it as a Markdown runbook.
 - **One terminal per server.** When an agent connects to a server that already has an open, idle session, it continues there instead of opening another tab.
-- **Control agents.** Pause, resume or disconnect any connected agent, or regenerate the access token.
+- **Control agents.** Pause, resume or disconnect any connected agent, or replace the access token.
 - **Search and copy.** Search scrollback with `Ctrl+Shift+F`, `Ctrl+click` links to open them, confirm before pasting multi-line text.
 - **Recordings.** Optionally record session output and replay it later. Your keystrokes are never recorded.
-- **Themes.** Light or dark interface, four terminal themes and several fonts.
+- **Themes.** Four app themes, terminal themes you can set per host or import, and several fonts.
+- **Your own profiles.** Write command rules for a kind of server, and try a command to see what they decide.
 - **Notifications and tray.** Get a Windows notification when an approval is waiting, and keep termshare running in the tray.
 - **Automatic updates.** New versions install in the background without closing your sessions.
 
@@ -90,7 +106,10 @@ Closing a session asks in every mode except Unrestricted. While an Unrestricted 
 
 | Shortcut | Action |
 | --- | --- |
+| `Ctrl+Shift+N` | New connection |
 | `Ctrl+Shift+T` | New local shell |
+| `Ctrl+Shift+P` | Find a host or command |
+| `Ctrl+Shift+E` | Show or hide the agent panel |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous session |
 | `Ctrl+Shift+F` | Search the terminal |
 | `Ctrl+Shift+D` | Toggle split view |
@@ -100,19 +119,20 @@ Closing a session asks in every mode except Unrestricted. While an Unrestricted 
 ## Safety and privacy
 
 - The agent connection only works on your own computer and needs a secret token.
-- Your SSH passwords are typed by you and never given to the AI.
+- Your SSH passwords and key passphrases are never given to the AI.
+- A typed address or `ssh` command that could run a program or weaken security (such as `ProxyCommand`) is not run. Save it as a host if you need it.
 - Every agent action is logged in **Activity**. Your own keystrokes are not.
-- Revoke access any time with **Pause**, **Disconnect**, **Regenerate token** or **Pause AI**.
+- Revoke access any time with **Pause**, **Disconnect**, **Replace token** or **Pause agents**.
 - Settings, token and recordings are stored in `%APPDATA%\termshare`.
 
 ## Good to know
 
 - Agents running commands for you work best on Linux servers (bash or sh). For PowerShell and other shells they type and read the screen instead, which still works.
-- SSH uses the `ssh.exe` that comes with Windows, so password and host-key prompts appear in the terminal for you to answer.
+- SSH uses the `ssh.exe` that comes with Windows, so password and host-key prompts appear in the terminal for you to answer. TermShare starts it through `termshare-ssh.exe`, which sits next to `termshare.exe`.
 
 ## Troubleshooting
 
-If something goes wrong, open **Settings → About & diagnostics** and click **Copy diagnostics**. It creates a summary you can paste into a bug report. It never includes your token.
+If something goes wrong, open **Settings → About** and click **Copy diagnostics**. It creates a summary you can paste into a bug report. It never includes your token.
 
 ## Build from source
 
@@ -123,5 +143,15 @@ cd ui
 npm ci --ignore-scripts
 npm run build
 cd ..
+cargo build   # also builds termshare-ssh, which `cargo run` alone does not
 cargo run
 ```
+
+Before a release, run `npm run check` and `npm test` in `ui`, and `cargo test`. Then build the program and, with [Inno Setup 6](https://jrsoftware.org/isinfo.php), the installer:
+
+```
+cargo build --release
+iscc /DAppVersion=0.6.42 installer\termshare.iss
+```
+
+On Windows on ARM, add `/DArm64` to the second command. The installer is then `installer\Output\termshare-setup-<version>-arm64.exe`.

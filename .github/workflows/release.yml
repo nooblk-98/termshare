@@ -63,7 +63,7 @@ jobs:
           $v = "${{ steps.ver.outputs.version }}"
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item installer\Output\termshare-setup-$v.exe dist\
-          Compress-Archive -Path target\release\termshare.exe, README.md -DestinationPath dist\termshare-$v-windows-x64-portable.zip
+          Compress-Archive -Path target\release\termshare.exe, target\release\termshare-ssh.exe, README.md -DestinationPath dist\termshare-$v-windows-x64-portable.zip
           $lines = Get-ChildItem dist -File | ForEach-Object {
             "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
           }

@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Answer } from "./bindings/Answer";
 import type { Boot } from "./bindings/Boot";
+import type { LocalShell } from "./bindings/LocalShell";
 import type { Settings } from "./bindings/Settings";
 import type { Turn } from "./bindings/Turn";
 
@@ -15,7 +16,8 @@ export const api = {
   writeTerminal: (id: number, data: string, typed: boolean) => invoke("write_terminal", { id, data, typed }),
   resizeTerminal: (id: number, cols: number, rows: number) => invoke("resize_terminal", { id, cols, rows }),
 
-  openShell: () => invoke<number>("open_shell"),
+  openShell: (shell: string | null = null) => invoke<number>("open_shell", { shell }),
+  listShells: () => invoke<LocalShell[]>("list_shells"),
   openAddress: (address: string) => invoke<number>("open_address", { address }),
   openHost: (host: number, credential: number | null = null) => invoke<number>("open_host", { host, credential }),
   closeSession: (id: number) => invoke("close_session", { id }),
@@ -27,6 +29,7 @@ export const api = {
   answer: (id: number, answer: Answer) => invoke("answer", { id, answer }),
   setPaused: (paused: boolean) => invoke("set_paused", { paused }),
   pauseAgent: (sid: string, paused: boolean) => invoke("pause_agent", { sid, paused }),
+  disconnectAgent: (sid: string) => invoke("disconnect_agent", { sid }),
   stopAgent: (id: number) => invoke<boolean>("stop_agent", { id }),
   sessionLog: (id: number) => invoke<Turn[]>("session_log", { id }),
 

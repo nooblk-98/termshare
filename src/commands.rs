@@ -91,21 +91,32 @@ pub fn resize_terminal(hub: Hubs, id: u32, cols: u16, rows: u16) -> Result<()> {
 // ---------- sessions ----------
 
 #[tauri::command(async)]
-pub fn open_shell(hub: Hubs) -> Result<u32> {
-    hub.spawn(None, false).map(|s| s.id).map_err(|e| format!("Could not open a shell: {e}"))
+pub fn open_shell(hub: Hubs, shell: Option<String>) -> Result<u32> {
+    let opened = match shell {
+        Some(shell) => hub.open_local(shell),
+        None => hub.spawn(None, false),
+    };
+    opened.map(|s| s.id).map_err(|e| format!("Could not open a shell: {e}"))
+}
+
+#[tauri::command(async)]
+pub fn list_shells() -> Vec<crate::shells::LocalShell> {
+    crate::shells::found()
 }
 
 /// Connect to a typed address such as "user@host -p 2222". A saved host opens as itself.
 #[tauri::command(async)]
 pub fn open_address(hub: Hubs, address: String) -> Result<u32> {
-    let args = address.trim().trim_start_matches("ssh ").trim().to_string();
-    if args.is_empty() {
+    let typed = address.trim().trim_start_matches("ssh ").trim();
+    if typed.is_empty() {
         return Err("Type an address first.".into());
     }
-    let saved = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).library.find(&args).map(|h| h.id);
+    let saved = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).library.find(typed).map(|h| h.id);
     if let Some(id) = saved {
         return open_host(hub, id, None);
     }
+    // Typed text may be a pasted command, so ssh gets only what is harmless.
+    let args = crate::paste::typed(typed)?;
     let s = hub.spawn(Some(&args), false).map_err(|e| format!("Could not connect: {e}"))?;
     hub.update_settings(|st| {
         st.recent_hosts.retain(|x| x != &args);

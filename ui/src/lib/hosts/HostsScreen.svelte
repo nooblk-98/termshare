@@ -8,6 +8,7 @@
   import FolderList from "./FolderList.svelte";
   import FolderSettings from "./FolderSettings.svelte";
   import HostPanel from "./HostPanel.svelte";
+  import NewHost from "./NewHost.svelte";
   import { hosts } from "./hosts.svelte";
   import { count, defaultLogin, loginText, originLabel, path, within } from "./inherit";
   import Peek from "./Peek.svelte";
@@ -138,7 +139,9 @@
     </div>
   {/if}
 </main>
-{#if details}<HostPanel />{/if}
+{#if hosts.draft}
+  {#key hosts.draft}<NewHost start={hosts.draft.host} text={hosts.draft.text} />{/key}
+{:else if details}<HostPanel />{/if}
 
 <style>
   main { display: flex; flex-direction: column; }

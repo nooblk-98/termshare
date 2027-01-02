@@ -60,13 +60,7 @@ fn load(path: &Path, dir: &Path, patterns: &[String], depth: u8, left: &mut u64,
     let mut now = patterns.to_vec();
     out.push(Block { patterns: now.clone(), settings: vec![] });
     for line in text.trim_start_matches('\u{feff}').lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let end = line.find(|c: char| c.is_whitespace() || c == '=').unwrap_or(line.len());
-        let (key, rest) = (line[..end].to_lowercase(), line[end..].trim_start());
-        let values = crate::hub::split_args(rest.strip_prefix('=').unwrap_or(rest));
+        let Some((key, values)) = setting(line) else { continue };
         match key.as_str() {
             "host" | "match" => {
                 // "Match" depends on things only ssh knows when it connects.
@@ -84,6 +78,46 @@ fn load(path: &Path, dir: &Path, patterns: &[String], depth: u8, left: &mut u64,
         }
     }
     Ok(())
+}
+
+/// A line as its key, in small letters, and its values.
+fn setting(line: &str) -> Option<(String, Vec<String>)> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let end = line.find(|c: char| c.is_whitespace() || c == '=').unwrap_or(line.len());
+    let (key, rest) = (line[..end].to_lowercase(), line[end..].trim_start());
+    Some((key, crate::hub::split_args(rest.strip_prefix('=').unwrap_or(rest))))
+}
+
+/// Every named host of a pasted config, with the settings that count for it. No file is
+/// read: an "Include" stays a setting like any other.
+pub fn from_text(text: &str) -> Vec<(String, Vec<(String, String)>)> {
+    let mut blocks = vec![Block { patterns: vec!["*".into()], settings: vec![] }];
+    for (key, values) in text.trim_start_matches('\u{feff}').lines().filter_map(setting) {
+        match key.as_str() {
+            "host" => blocks.push(Block { patterns: values, settings: vec![] }),
+            "match" => blocks.push(Block { patterns: vec![], settings: vec![] }),
+            _ => blocks.last_mut().expect("there is always a block").settings.push((key, values)),
+        }
+    }
+    let mut out: Vec<(String, Vec<(String, String)>)> = vec![];
+    for name in blocks.iter().flat_map(|b| &b.patterns).filter(|p| !p.contains(['*', '?', '!'])) {
+        if out.iter().any(|(n, _)| n == name) {
+            continue;
+        }
+        let mut mine: Vec<(String, String)> = vec![];
+        for (key, values) in blocks.iter().filter(|b| b.applies(name)).flat_map(|b| &b.settings) {
+            // As in ssh, the first value counts, except where each line adds one more.
+            let adds = matches!(key.as_str(), "localforward" | "remoteforward" | "dynamicforward" | "sendenv" | "setenv");
+            if adds || !mine.iter().any(|(k, _)| k == key) {
+                mine.push((key.clone(), values.join(" ")));
+            }
+        }
+        out.push((name.clone(), mine));
+    }
+    out
 }
 
 /// Files an "Include" names. The last part of the path may have wildcards.

@@ -83,6 +83,9 @@ class App {
   /** Show the share dialog of a session. */
   openShare: (id: number) => void = () => this.togglePanel(true);
 
+  /** Show quick connect. */
+  newConnection: () => void = () => {};
+
   /** Keys of the user went to a session's terminal. */
   onTyped: (id: number) => void = () => {};
 
@@ -241,6 +244,7 @@ class App {
     const terminal = this.selected === null ? undefined : this.terminals.get(this.selected);
     const inTerminal = e.target instanceof Element && !!e.target.closest(".terminal");
     switch (action) {
+      case "connect": return e.repeat || (this.newConnection(), true);
       case "shell": return e.repeat || (void this.open(api.openShell()), true);
       case "next": return this.#step(1), true;
       case "prev": return this.#step(-1), true;

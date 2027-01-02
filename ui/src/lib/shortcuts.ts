@@ -2,6 +2,7 @@
 // as text such as "Ctrl+Shift+T"; an empty text means "not set".
 
 export const ACTIONS = [
+  { id: "connect", group: "Sessions", name: "New connection", combo: "Ctrl+Shift+N" },
   { id: "shell", group: "Sessions", name: "Open a local shell", combo: "Ctrl+Shift+T" },
   { id: "next", group: "Sessions", name: "Next session", combo: "Ctrl+Tab" },
   { id: "prev", group: "Sessions", name: "Previous session", combo: "Ctrl+Shift+Tab" },

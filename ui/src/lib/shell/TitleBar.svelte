@@ -32,7 +32,7 @@
         <Tab {s} {color} />
       {/each}
     {/each}
-    <button class="h icon plus" aria-label="New local shell" title="New local shell" onclick={() => app.open(api.openShell())}><Icon name="plus" /></button>
+    <button class="h icon plus" aria-label="New connection" title="New connection" onclick={() => app.newConnection()}><Icon name="plus" /></button>
   </div>
 
   <button class={["btn pause", { on: app.live.paused }]} aria-pressed={app.live.paused} title={app.live.paused ? "Let agents work again" : "Stop every agent from reading or running anything"} onclick={() => app.do(api.setPaused(!app.live.paused))}>

@@ -322,6 +322,8 @@ pub struct Session {
     pub ssh_args: Option<String>,
     pub shell: Shell,
     /// Visible to / controllable by AI agents over MCP. Manual sessions start private.
+    /// The local shell the user chose, if not the usual one.
+    pub local: Option<String>,
     pub shared: AtomicBool,
     /// AI may read but not type.
     pub read_only: AtomicBool,
@@ -496,7 +498,8 @@ impl Session {
         let line = self.cursor_line();
         let last = self.events.lock().unwrap_or_else(|e| e.into_inner()).last().map(|e| e.at);
         let input = *self.input.lock().unwrap_or_else(|e| e.into_inner());
-        reuse::at_prompt(self.shell, self.ssh_args.is_some(), self.hook.load(Ordering::SeqCst), input, last, &line)
+        // A chosen Linux shell shows its prompt the way a server does.
+        reuse::at_prompt(self.shell, self.ssh_args.is_some() || self.local.is_some(), self.hook.load(Ordering::SeqCst), input, last, &line)
     }
 
     /// Take the session for `client` unless another agent used it recently.
@@ -691,6 +694,8 @@ pub struct Opening {
     pub credential: Option<Id>,
     /// Permission profile name.
     pub profile: String,
+    /// Which local shell. `None` is the usual one.
+    pub local: Option<String>,
 }
 
 pub struct RunResult {
@@ -736,6 +741,8 @@ pub struct Hub {
     restoring: AtomicBool,
     /// The ssh client. Debug builds may name another one in TERMSHARE_SSH, for tests.
     pub ssh_program: String,
+    /// Runs ssh on Windows so that what it reports can be read. It sits next to termshare.
+    pub ssh_helper: Option<std::path::PathBuf>,
     pub notify: crate::notify::Notifier,
 }
 
@@ -765,6 +772,7 @@ impl Hub {
             next_approval: AtomicU32::new(1),
             restoring: AtomicBool::new(false),
             ssh_program: std::env::var("TERMSHARE_SSH").ok().filter(|p| cfg!(debug_assertions) && !p.is_empty()).unwrap_or_else(|| "ssh".into()),
+            ssh_helper: std::env::current_exe().ok().map(|exe| exe.with_file_name("termshare-ssh.exe")).filter(|p| cfg!(windows) && p.is_file()),
             notify: Default::default(),
         })
     }
@@ -1117,7 +1125,7 @@ impl Hub {
             .sessions()
             .iter()
             .filter(|s| !s.closed.load(Ordering::SeqCst))
-            .map(|s| SavedSession { args: s.ssh_args.clone(), title: Some(s.name()), host: s.host(), credential: s.credential() })
+            .map(|s| SavedSession { args: s.ssh_args.clone(), shell: s.local.clone(), title: Some(s.name()), host: s.host(), credential: s.credential() })
             .collect();
         self.update_settings(|st| st.last_sessions = list);
     }
@@ -1133,7 +1141,7 @@ impl Hub {
                 !t.is_empty() && Some(t) != s.args.as_deref().map(str::trim)
             });
             let profile = self.opening_profile(s.host);
-            let _ = self.open(Opening { ssh_args: s.args, title: custom, host: s.host, credential: s.credential, profile });
+            let _ = self.open(Opening { ssh_args: s.args, title: custom, host: s.host, credential: s.credential, profile, local: s.shell });
         }
         self.restoring.store(false, Ordering::SeqCst);
         self.persist();
@@ -1146,7 +1154,16 @@ impl Hub {
             let st = self.settings.lock().unwrap_or_else(|e| e.into_inner());
             if shared { st.agent_session_profile.clone() } else { st.default_profile.clone() }
         };
-        self.open(Opening { ssh_args: ssh_args.map(str::to_string), title: None, host: None, credential: None, profile })
+        self.open(Opening { ssh_args: ssh_args.map(str::to_string), title: None, host: None, credential: None, profile, local: None })
+    }
+
+    /// A local shell of the user's choice.
+    pub fn open_local(self: &Arc<Self>, shell: String) -> anyhow::Result<Arc<Session>> {
+        if crate::shells::command(&shell).is_none() {
+            anyhow::bail!("This shell is not on this PC any more.");
+        }
+        let profile = self.settings.lock().unwrap_or_else(|e| e.into_inner()).default_profile.clone();
+        self.open(Opening { ssh_args: None, title: None, host: None, credential: None, profile, local: Some(shell) })
     }
 
     /// Profile a session the user opens starts with.
@@ -1168,20 +1185,26 @@ impl Hub {
             found
         };
         let profile = profile.unwrap_or_else(|| self.opening_profile(Some(host)));
-        self.open(Opening { ssh_args: Some(args), title: Some(title), host: Some(host), credential, profile })
+        self.open(Opening { ssh_args: Some(args), title: Some(title), host: Some(host), credential, profile, local: None })
     }
 
     pub fn open(self: &Arc<Self>, o: Opening) -> anyhow::Result<Arc<Session>> {
         let (cols, rows) = (120u16, 32u16);
         let title = o.title;
         let ssh_args = o.ssh_args.map(|a| a.trim().to_string()).filter(|a| !a.is_empty());
-        let override_shell = std::env::var("TERMSHARE_SHELL").ok();
-        let shell = if ssh_args.is_none() && override_shell.is_none() && cfg!(windows) {
+        let local = o.local.filter(|_| ssh_args.is_none());
+        let chosen = local.as_deref().and_then(crate::shells::command).map(|(name, ..)| name);
+        let override_shell = std::env::var("TERMSHARE_SHELL").ok().filter(|_| local.is_none());
+        let powershell = match &local {
+            Some(id) => crate::shells::is_powershell(id),
+            None => override_shell.is_none() && cfg!(windows),
+        };
+        let shell = if ssh_args.is_none() && powershell {
             Shell::PowerShell
         } else {
             Shell::Posix
         };
-        let default_title = match (&ssh_args, &override_shell) {
+        let default_title = chosen.unwrap_or_else(|| match (&ssh_args, &override_shell) {
             (Some(a), _) => {
                 // Name the session after the ssh destination (user@host), not the raw
                 // arguments with key paths such as -i C:\Users\...\.ssh\key.
@@ -1194,7 +1217,7 @@ impl Hub {
             ),
             (None, None) if cfg!(windows) => "PowerShell".to_string(),
             _ => "local shell".to_string(),
-        };
+        });
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let conn = ssh_args.as_deref().map(|a| Mutex::new(Conn::new(a)));
         let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now);
@@ -1203,6 +1226,7 @@ impl Hub {
             code: new_code(),
             title: Mutex::new(title.unwrap_or(default_title)),
             ssh_args,
+            local,
             link: Mutex::new((o.host, o.credential)),
             profile: Mutex::new(profiles::PRIVATE.to_string()),
             hidden_before: Mutex::new(None),
@@ -1271,12 +1295,26 @@ impl Hub {
         let ssh = s.ssh_args.as_deref().zip(s.conn.as_ref());
         let mut cmd = match ssh {
             Some((args, conn)) => {
-                let mut c = CommandBuilder::new(&self.ssh_program);
-                c.args(conn.lock().unwrap_or_else(|e| e.into_inner()).begin(args));
+                let mut conn = conn.lock().unwrap_or_else(|e| e.into_inner());
+                let args = conn.begin(args, self.ssh_helper.is_some());
+                let mut c = match self.ssh_helper.as_ref().filter(|_| conn.helped) {
+                    Some(helper) => {
+                        let mut c = CommandBuilder::new(helper);
+                        c.arg(conn.log_file());
+                        c.arg(&self.ssh_program);
+                        c
+                    }
+                    None => CommandBuilder::new(&self.ssh_program),
+                };
+                c.args(args);
                 c
             }
             None => {
-                if let Ok(sh) = std::env::var("TERMSHARE_SHELL") {
+                if let Some((_, program, args)) = s.local.as_deref().and_then(crate::shells::command) {
+                    let mut c = CommandBuilder::new(program);
+                    c.args(args);
+                    c
+                } else if let Ok(sh) = std::env::var("TERMSHARE_SHELL") {
                     // TERMSHARE_SHELL = program path; TERMSHARE_SHELL_ARGS = space-separated args
                     let mut c = CommandBuilder::new(&sh);
                     if let Ok(args) = std::env::var("TERMSHARE_SHELL_ARGS") {

@@ -33,6 +33,11 @@ pub struct Progress {
     /// Sign-in method ssh tries now.
     pub method: Option<String>,
     pub signed_in: bool,
+    /// ssh's report also carries the server's banner, so it cannot say alone that the
+    /// sign-in worked. `proven` has to say so too.
+    pub needs_proof: bool,
+    /// ssh ran our command on this PC, which it only does after a sign-in.
+    pub proven: bool,
     /// The terminal part has begun.
     pub interactive: bool,
     /// Set when the remote side ended by itself. Not set when the line broke.
@@ -58,6 +63,10 @@ fn between<'a>(s: &'a str, from: &str, to: &str) -> Option<&'a str> {
 }
 
 impl Progress {
+    pub fn new(needs_proof: bool) -> Progress {
+        Progress { needs_proof, ..Default::default() }
+    }
+
     /// Take one line of the log. Returns the text when ssh would have shown it on screen.
     pub fn read(&mut self, line: &str) -> Option<String> {
         let line = line.trim_end();
@@ -122,8 +131,12 @@ impl Progress {
         } else if note.starts_with("Authentication succeeded (") {
             self.accept_sign_in();
         } else if note.starts_with("Entering interactive session") {
+            // "Authenticated to" may have been read before the proof was there.
+            if self.proven {
+                self.accept_sign_in();
+            }
             self.interactive = self.signed_in;
-        } else if note.contains("mux_client_request_session: master session id") {
+        } else if note.contains("mux_client_request_session: master session id") && !self.needs_proof {
             // A connection that was already open is shared.
             (self.reached, self.encrypted, self.signed_in, self.interactive) = (true, true, true, true);
         } else if let Some(code) = note.strip_prefix("Exit status ") {
@@ -132,7 +145,7 @@ impl Progress {
     }
 
     fn accept_sign_in(&mut self) {
-        self.signed_in = self.encrypted;
+        self.signed_in = self.encrypted && (self.proven || !self.needs_proof);
     }
 
     /// Steps that are finished, without the last one.
@@ -577,6 +590,19 @@ mod tests {
         assert!(!read(&["debug1: Remote: Authenticated to web-02"]).signed_in);
         let p = read(&["ssh: \u{1b}[2Jhello\u{7}"]);
         assert_eq!(p.report, ["ssh: [2Jhello"]);
+    }
+
+    #[test]
+    fn a_banner_cannot_claim_a_sign_in_that_needs_proof() {
+        let claim = "Authenticated to web-02 ([1.2.3.4]:22) using \"password\".\ndebug1: Authentication succeeded (password).\ndebug1: Entering interactive session.\ndebug1: mux_client_request_session: master session id: 2";
+        let mut p = Progress { needs_proof: true, ..Default::default() };
+        HELLO.lines().chain(KNOWN.lines()).chain(claim.lines()).for_each(|l| {
+            p.read(l);
+        });
+        assert!(!p.signed_in && !p.interactive);
+        p.proven = true;
+        p.read("debug1: Entering interactive session.");
+        assert!(p.signed_in && p.interactive);
     }
 
     #[test]

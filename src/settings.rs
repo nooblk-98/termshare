@@ -32,6 +32,9 @@ pub struct SavedSession {
     /// ssh arguments, or None for a local shell.
     pub args: Option<String>,
     pub title: Option<String>,
+    /// The local shell the user chose.
+    #[serde(default)]
+    pub shell: Option<String>,
     /// Library host and credential this session was opened from.
     #[serde(default)]
     pub host: Option<Id>,

@@ -585,6 +585,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                     host: host.map(|h| h.id),
                     credential: None,
                     profile: profile.name.clone(),
+                    local: None,
                 }),
             };
             match opened {

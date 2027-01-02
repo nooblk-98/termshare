@@ -627,8 +627,8 @@ pub fn clean_user(user: &str) -> Result<String, String> {
 }
 
 /// Options that take a value, and those that do not, as `ssh` reads them.
-const VALUE_OPTS: &str = "BbcDEeFIiJLlmOopQRSWw";
-const PLAIN_OPTS: &str = "46AaCfGgKkMNnqsTtVvXxYy";
+pub(crate) const VALUE_OPTS: &str = "BbcDEeFIiJLlmOopQRSWw";
+pub(crate) const PLAIN_OPTS: &str = "46AaCfGgKkMNnqsTtVvXxYy";
 
 /// Other ssh options, as typed. Only options are allowed: a stray word or an open quote
 /// would take the place of the address.
@@ -684,7 +684,7 @@ impl Target {
             toks.next();
         }
         while let Some(tok) = toks.next() {
-            let Some(opt) = tok.strip_prefix('-').and_then(|r| r.chars().next()) else {
+            let Some(letters) = tok.strip_prefix('-').filter(|l| !l.is_empty()) else {
                 if t.address.is_empty() {
                     // ssh splits at the last '@', so a user name may contain one.
                     match tok.rsplit_once('@') {
@@ -696,11 +696,21 @@ impl Target {
                 }
                 continue;
             };
+            // Letters written together, such as "-tp 2222": the first that takes a value
+            // ends them.
+            let Some((at, opt)) = letters.char_indices().find(|(_, c)| VALUE_OPTS.contains(*c) || !PLAIN_OPTS.contains(*c)) else {
+                extra.push(tok);
+                continue;
+            };
             if !VALUE_OPTS.contains(opt) {
                 extra.push(tok);
                 continue;
             }
-            let value = if tok.len() > 2 { tok[2..].to_string() } else { toks.next().unwrap_or_default() };
+            if at > 0 {
+                extra.push(format!("-{}", &letters[..at]));
+            }
+            let rest = &letters[at + opt.len_utf8()..];
+            let value = if rest.is_empty() { toks.next().unwrap_or_default() } else { rest.to_string() };
             match opt {
                 'p' if value.parse::<u16>().is_ok() => t.port = value.parse().unwrap_or(22),
                 'i' if t.key.is_empty() => t.key = value,
@@ -736,6 +746,14 @@ mod tests {
         let id = lib.new_id();
         lib.hosts.push(Host { id, name: "db".into(), address: "10.0.0.5".into(), folder: Some(data), ..Default::default() });
         (lib, id, admin)
+    }
+
+    #[test]
+    fn letters_written_together_keep_their_values() {
+        let t = Target::parse("ssh -tp 2222 user@host");
+        assert_eq!((t.user.as_str(), t.address.as_str(), t.port, t.extra.as_str()), ("user", "host", 2222, "-t"));
+        let t = Target::parse("-Ai /k -vL80:a:80 -AC host");
+        assert_eq!((t.address.as_str(), t.key.as_str(), t.extra.as_str()), ("host", "/k", "-A -v -L 80:a:80 -AC"));
     }
 
     #[test]

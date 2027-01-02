@@ -3,7 +3,7 @@
 </script>
 
 <div role="group" aria-label={label}>
-  {#each options as [id, name] (id)}<button aria-pressed={id === value} onclick={() => change(id)}>{name}</button>{/each}
+  {#each options as [id, name] (id)}<button type="button" aria-pressed={id === value} onclick={() => change(id)}>{name}</button>{/each}
 </div>
 
 <style>

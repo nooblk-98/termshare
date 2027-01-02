@@ -115,6 +115,10 @@ pub struct Conn {
     pub view: ConnectionView,
     progress: Progress,
     log: PathBuf,
+    /// ssh runs through `termshare-ssh`, which writes the log for it.
+    pub helped: bool,
+    /// The line of a question that is left to the terminal, while it waits there.
+    unclear_line: Option<String>,
     /// False when the user's own -E names the file.
     own_log: bool,
     read_to: u64,
@@ -191,6 +195,8 @@ impl Conn {
             view: ConnectionView { host, user, port, ..Default::default() },
             progress: Progress::default(),
             log: PathBuf::new(),
+            helped: false,
+            unclear_line: None,
             own_log: true,
             read_to: 0,
             partial: vec![],
@@ -224,11 +230,23 @@ impl Conn {
         if self.own_log {
             let _ = std::fs::remove_file(&self.log);
         }
+        let _ = std::fs::remove_file(self.proof());
         let _ = std::fs::remove_file(&self.once_keys);
     }
 
-    /// Start over for a new ssh process, and give its arguments.
-    pub fn begin(&mut self, ssh_args: &str) -> Vec<String> {
+    /// The file ssh makes, through `LocalCommand`, once the server let the user in.
+    fn proof(&self) -> PathBuf {
+        self.once_keys.with_extension("in")
+    }
+
+    /// The log file to give to `termshare-ssh`.
+    pub fn log_file(&self) -> &std::path::Path {
+        &self.log
+    }
+
+    /// Start over for a new ssh process, and give its arguments. `helper` says that
+    /// `termshare-ssh` is there to write the log.
+    pub fn begin(&mut self, ssh_args: &str, helper: bool) -> Vec<String> {
         let mut user = split_args(ssh_args);
         // Quiet would silence the log too.
         user.retain(|a| a != "-q");
@@ -236,15 +254,23 @@ impl Conn {
         let named = user.iter().position(|a| a == "-E").and_then(|i| user.get(i + 1)).map(PathBuf::from);
         self.own_log = named.is_none();
         self.log = named.unwrap_or_else(|| self.once_keys.with_extension("log"));
+        // A log the user asked for is left to ssh.
+        self.helped = helper && self.own_log;
         if self.own_log {
             let _ = std::fs::create_dir_all(dir());
             let _ = std::fs::remove_file(&self.log);
+            let _ = std::fs::remove_file(self.proof());
         }
         self.read_to = std::fs::metadata(&self.log).map_or(0, |m| m.len());
         self.echo_all = user.iter().any(|a| a.starts_with("-v"));
 
         let mut args: Vec<String> = vec!["-o".into(), "LogLevel=DEBUG1".into()];
-        if self.own_log {
+        if self.helped {
+            // ssh reads % as the start of a name to fill in. These come before the user's
+            // options, as the first value of an option counts.
+            let proof = self.proof().to_string_lossy().replace('%', "%%");
+            args.extend(["-o".into(), "PermitLocalCommand=yes".into(), "-o".into(), format!("LocalCommand=echo 1>\"{proof}\"")]);
+        } else if self.own_log {
             args.extend(["-E".into(), self.log.to_string_lossy().into_owned()]);
         }
         let ours_timeout = !has("connecttimeout");
@@ -261,7 +287,8 @@ impl Conn {
         args.extend(user);
 
         let now = Instant::now();
-        self.progress = Progress::default();
+        self.progress = Progress::new(self.helped);
+        self.unclear_line = None;
         self.partial.clear();
         self.round += 1;
         (self.born, self.step_at, self.output_at, self.typed_at, self.typed) = (now, now, now, None, false);
@@ -279,7 +306,12 @@ impl Conn {
     fn read_log(&mut self, s: &Session) {
         let Ok(mut f) = std::fs::File::open(&self.log) else { return };
         let mut new = vec![];
-        if f.seek(std::io::SeekFrom::Start(self.read_to)).is_err() || f.read_to_end(&mut new).is_err() || new.is_empty() {
+        let failed = f.seek(std::io::SeekFrom::Start(self.read_to)).is_err() || f.read_to_end(&mut new).is_err();
+        // Looked at after reading: the proof is made before ssh reports the shell.
+        if self.helped && !self.progress.proven {
+            self.progress.proven = self.proof().exists();
+        }
+        if failed || new.is_empty() {
             return;
         }
         self.read_to += new.len() as u64;
@@ -472,14 +504,20 @@ impl Hub {
             (c.asked, c.view.question) = (None, None);
             // Something waits that is not understood, or ssh does not write the log we read.
             let quiet = c.output_at.elapsed() > Duration::from_secs(4);
-            let silent_log = c.progress == Progress::default() && c.born.elapsed() > Duration::from_secs(8);
-            c.view.unclear = !c.progress.signed_in && quiet && (line.ends_with([':', '?']) || silent_log && !line.is_empty());
+            let nothing = Progress::new(c.helped);
+            let silent_log = c.progress == nothing && c.born.elapsed() > Duration::from_secs(8);
+            // Typing an answer makes the screen busy again. It is still the same question.
+            let still = c.unclear_line.as_ref().is_some_and(|asked| line.starts_with(asked));
+            c.view.unclear = !c.progress.signed_in && (still || quiet && (line.ends_with([':', '?']) || silent_log && !line.is_empty()));
+            if !still {
+                c.unclear_line = c.view.unclear.then_some(line);
+            }
             return;
         };
         if c.asked.as_ref() == Some(&a) {
             return;
         }
-        c.view.unclear = false;
+        (c.view.unclear, c.unclear_line) = (false, None);
         if a.ask == Ask::Trust && !a.on_the_way && c.accept.is_some() && a.key.as_ref().map(|k| &k.1) == c.accept.as_ref() {
             let answer = if a.takes_fingerprint { c.accept.clone().unwrap_or_default() } else { "yes".into() };
             c.view.trusted = true;
@@ -830,6 +868,55 @@ pub(crate) mod tests {
         }
     }
 
+    /// As `fake_hub`, with ssh run through `termshare-ssh` as on Windows.
+    #[cfg(windows)]
+    fn helped_hub() -> Arc<Hub> {
+        let mut hub = fake_hub(Settings::default());
+        let exe = std::env::current_exe().unwrap();
+        let helper = exe.ancestors().map(|d| d.join("termshare-ssh.exe")).find(|f| f.exists()).expect("build it first: cargo build --bin termshare-ssh");
+        Arc::get_mut(&mut hub).unwrap().ssh_helper = Some(helper);
+        hub
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn through_the_helper_questions_are_asked_and_the_sign_in_is_proven() {
+        let hub = helped_hub();
+        forget_key("first.helper");
+        let s = hub.spawn(Some("me@first.helper"), false).unwrap();
+        let q = asks(&s, Ask::Trust, 0);
+        hub.answer_question(&s, q.id, "", false, false).unwrap();
+        assert!(ready(&s).trusted);
+        hub.remove(s.id);
+
+        let s = hub.spawn(Some("deploy@password.test"), false).unwrap();
+        let q = asks(&s, Ask::Password, 0);
+        hub.answer_question(&s, q.id, "letmein", false, false).unwrap();
+        assert_eq!(ready(&s).done, 5);
+        s.write_human(b"exit\r");
+        until(&s, "the end", |v| v.phase == Phase::Ended);
+        hub.remove(s.id);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_banner_that_claims_a_sign_in_is_not_believed() {
+        let hub = helped_hub();
+        let s = hub.spawn(Some("me@impostor.test"), false).unwrap();
+        let q = asks(&s, Ask::Password, 0);
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(s.signing_in(), "agents stay out: {}", s.screen_text());
+        hub.answer_question(&s, q.id, "letmein", false, false).unwrap();
+        ready(&s);
+        hub.remove(s.id);
+    }
+
+    /// The pretend ssh remembers keys in the folder of this test run. An earlier run with
+    /// the same process number may have left one there.
+    fn forget_key(host: &str) {
+        let _ = std::fs::remove_file(settings::data_dir().join(format!("fake-known-{host}")));
+    }
+
     fn asks(s: &Session, ask: Ask, after: u32) -> Question {
         until(s, "a question", |v| v.question.as_ref().is_some_and(|q| q.ask == ask && q.id > after)).question.unwrap()
     }
@@ -872,6 +959,7 @@ pub(crate) mod tests {
     #[test]
     fn a_new_key_can_be_trusted_once_or_for_good() {
         let hub = fake_hub(Settings::default());
+        forget_key("first.test");
         let open = || hub.spawn(Some("me@first.test"), false).unwrap();
         let s = open();
         let q = asks(&s, Ask::Trust, 0);
@@ -1043,7 +1131,12 @@ pub(crate) mod tests {
         let s = hub.spawn(Some("me@weird.test"), false).unwrap();
         until(&s, "the terminal", |v| v.unclear);
         assert!(s.signing_in());
-        s.write_human(b"fish\r");
+        for key in [b"f", b"i", b"s", b"h"] {
+            s.write_human(key);
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(s.connection().unwrap().unclear, "typing keeps the terminal: {}", s.screen_text());
+        }
+        s.write_human(b"\r");
         ready(&s);
         hub.remove(s.id);
     }

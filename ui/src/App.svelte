@@ -13,6 +13,8 @@
   import HiddenApprovals from "./lib/shell/HiddenApprovals.svelte";
   import HostsSidebar from "./lib/shell/HostsSidebar.svelte";
   import Panel from "./lib/shell/Panel.svelte";
+  import QuickConnect from "./lib/shell/QuickConnect.svelte";
+  import { quick } from "./lib/shell/quick.svelte";
   import Rail from "./lib/shell/Rail.svelte";
   import TabColumn from "./lib/shell/TabColumn.svelte";
   import TitleBar from "./lib/shell/TitleBar.svelte";
@@ -22,6 +24,7 @@
   import Menu from "./lib/ui/Menu.svelte";
   import VaultLayer from "./lib/vault/VaultLayer.svelte";
 
+  app.newConnection = () => (quick.open = true);
   $effect(() => applyTokens(app.tokens));
   onMount(() => void api.pageReady());
 </script>
@@ -48,6 +51,7 @@
 <Dialogs />
 <HostsLayer />
 <ProfilesLayer />
+{#if quick.open}<QuickConnect />{/if}
 <VaultLayer />
 <LaunchLayer />
 {#if app.notice}

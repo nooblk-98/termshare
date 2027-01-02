@@ -2,6 +2,7 @@
 
 use super::{Hubs, Result};
 use crate::library::{Credential, Folder, Host, Id, Library, Target};
+use crate::paste::{self, Pasted};
 use crate::ssh_config::{self, Found};
 use crate::{library, profiles};
 
@@ -33,6 +34,23 @@ pub fn save_host(hub: Hubs, mut host: Host, key: Option<String>) -> Result<Id> {
         }
         lib.put_host(host, profiles)
     })
+}
+
+/// Private keys in the user's .ssh folder, to pick from. Only their names are read.
+#[tauri::command(async)]
+pub fn key_files() -> Vec<String> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    let Some(dir) = home.map(|h| std::path::PathBuf::from(h).join(".ssh")) else { return vec![] };
+    let mut found: Vec<String> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| !n.ends_with(".pub") && (n.starts_with("id_") || n.ends_with(".pem") || dir.join(format!("{n}.pub")).is_file()))
+        .map(|n| format!("~/.ssh/{n}"))
+        .collect();
+    found.sort();
+    found
 }
 
 #[tauri::command(async)]
@@ -84,10 +102,16 @@ fn forget(hub: &Hubs, id: Id) -> Result<()> {
     hub.secrets.remove(id, place).map_err(|e| format!("The saved password could not be removed: {e}."))
 }
 
-/// A typed address, such as "me@web-01 -p 2222", in its parts.
+/// What pasted or typed text says about one or more hosts.
 #[tauri::command(async)]
-pub fn read_address(address: String) -> Target {
-    Target::parse(&address)
+pub fn read_paste(hub: Hubs, text: String) -> Option<Pasted> {
+    let mut pasted = paste::read(&text)?;
+    let lib = library(&hub);
+    for h in &mut pasted.hosts {
+        let t = Target { user: h.user.clone(), address: h.address.clone(), port: h.port, key: String::new(), extra: String::new() };
+        h.known = lib.hosts.iter().any(|x| lib.is_target(x, &t));
+    }
+    Some(pasted)
 }
 
 /// Hosts in the SSH config of this user. The file is only read when the user asks for it.

@@ -9,6 +9,8 @@ mod hub;
 mod library;
 mod mcp;
 mod notify;
+mod paste;
+mod shells;
 mod profiles;
 mod recordings;
 mod reuse;
@@ -90,6 +92,7 @@ fn main() {
             commands::open_address,
             commands::open_host,
             commands::open_link,
+            commands::list_shells,
             commands::open_shell,
             commands::patch_settings,
             commands::pause_agent,
@@ -109,8 +112,9 @@ fn main() {
             commands::hosts::delete_credential,
             commands::hosts::delete_folder,
             commands::hosts::delete_host,
+            commands::hosts::key_files,
             commands::hosts::import_ssh_hosts,
-            commands::hosts::read_address,
+            commands::hosts::read_paste,
             commands::hosts::save_credential,
             commands::hosts::save_folder,
             commands::hosts::save_host,
