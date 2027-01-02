@@ -2,7 +2,7 @@
 import type { TunnelKind } from "./TunnelKind";
 
 /**
- * Remote access. It is always off when the app starts, so that is not saved.
+ * Remote access. It is off when the app starts unless `auto` is set.
  */
 export type RemotePrefs = { kind: TunnelKind, 
 /**
@@ -12,4 +12,20 @@ hostname: string,
 /**
  * Local port the tunnel points at. Not the port of local agents.
  */
-port: number, };
+port: number, 
+/**
+ * Remote agents follow the same approval rules as agents on this PC.
+ */
+unattended: boolean, 
+/**
+ * Turn remote access on when the app starts.
+ */
+auto: boolean, 
+/**
+ * While remote access is on, share sessions under this profile. Empty: do not.
+ */
+share: string, 
+/**
+ * It was connected before, so it can be offered again with one click.
+ */
+used: boolean, };

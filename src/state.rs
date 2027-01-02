@@ -188,7 +188,7 @@ pub fn live(hub: &Hub) -> Live {
             profile: p.ruling.as_ref().map(|r| r.profile.clone()),
             rule: p.ruling.as_ref().and_then(|r| r.rule.clone()),
             editable: p.editable,
-            remote: p.remote,
+            remote: hub.strict(p.remote),
             since: epoch_ms(p.since),
         }
     };

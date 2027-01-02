@@ -1,11 +1,13 @@
 //! Remote access: install the tunnel program, turn the tunnel on and off, and hand
 //! out what a remote agent needs.
 
+use crate::hub::Hub;
+use std::sync::Arc;
 use super::{Hubs, Result, setup::copy_secret};
 use crate::hub::Source;
 use crate::secrets::{self, Secret};
 use crate::settings::TunnelKind;
-use crate::tunnel::{Provider, TunnelState, cloudflared, install};
+use crate::tunnel::{Provider, SetupStep, TunnelState, cloudflared, install, setup};
 use std::sync::atomic::Ordering;
 
 /// Remote agents have a token of their own.
@@ -50,6 +52,11 @@ pub async fn remote_install(hub: Hubs<'_>) -> Result<()> {
 
 #[tauri::command(async)]
 pub fn remote_start(hub: Hubs) -> Result<()> {
+    connect(&hub)
+}
+
+/// Turn remote access on with the saved choices.
+pub fn connect(hub: &Arc<Hub>) -> Result<()> {
     let (prefs, local_port) = {
         let s = hub.settings.lock().unwrap_or_else(|e| e.into_inner());
         (s.remote.clone(), s.agent_port())
@@ -61,12 +68,19 @@ pub fn remote_start(hub: Hubs) -> Result<()> {
         TunnelKind::Quick => Box::new(cloudflared::Quick { config: install::empty_config() }),
         TunnelKind::Named => {
             let hostname = cloudflared::hostname(&prefs.hostname).ok_or("Enter the host name of your tunnel, such as term.example.com.")?;
-            let token = secrets::tunnel_token().map_err(|e| e.to_string())?.ok_or("Save the token of your tunnel first.")?;
-            Box::new(cloudflared::Named { hostname, token })
+            let dir = crate::settings::data_dir();
+            match setup::own(&dir).filter(|o| o.hostname == hostname) {
+                Some(own) => Box::new(cloudflared::Own { config: setup::run_config(&dir, &own, prefs.port)?, hostname }),
+                None => {
+                    let token = secrets::tunnel_token().map_err(|e| e.to_string())?.ok_or("Set up the tunnel with Cloudflare, or save its token, first.")?;
+                    Box::new(cloudflared::Named { hostname, token })
+                }
+            }
         }
     };
     let program = install::checked()?;
-    hub.tunnel.start(&hub, provider, &program, prefs.port, token())?;
+    hub.tunnel.start(hub, provider, &program, prefs.port, token())?;
+    hub.update_settings(|s| s.remote.used = true);
     hub.wake();
     Ok(())
 }
@@ -96,5 +110,51 @@ pub fn save_tunnel_token(hub: Hubs, token: Secret) -> Result<()> {
         "" => None,
         pasted => Some(Secret::new(cloudflared::token(pasted).ok_or("This is not a tunnel token. It starts with eyJ.")?)),
     };
-    secrets::keep_tunnel_token(new.as_ref()).map_err(|e| e.to_string())
+    secrets::keep_tunnel_token(new.as_ref()).map_err(|e| e.to_string())?;
+    // A token that was pasted now takes the place of a tunnel made before.
+    if new.is_some() {
+        setup::forget(&crate::settings::data_dir());
+    }
+    hub.wake();
+    Ok(())
+}
+
+/// Sign in to Cloudflare in the browser, then make the tunnel and its DNS record.
+#[tauri::command]
+pub async fn remote_cloudflare_setup(hub: Hubs<'_>, hostname: String) -> Result<()> {
+    let hub = hub.inner().clone();
+    let hostname = cloudflared::hostname(&hostname).ok_or("Type an address like agents.example.com.")?;
+    if matches!(hub.tunnel.view().state, TunnelState::Starting | TunnelState::On) {
+        return Err("Turn remote access off first.".into());
+    }
+    let program = install::checked()?;
+    {
+        let mut running = hub.tunnel.setup.lock().unwrap_or_else(|e| e.into_inner());
+        if running.is_some() {
+            return Err("The setup is already running.".into());
+        }
+        *running = Some(SetupStep { step: "Starting".into(), url: None });
+        hub.tunnel.cancel_setup.store(false, Ordering::SeqCst);
+    }
+    hub.wake();
+    let (worker, name) = (hub.clone(), hostname.clone());
+    let done = tauri::async_runtime::spawn_blocking(move || {
+        let config = install::empty_config();
+        let mut run = setup::cloudflared(&program, &config, &worker.tunnel.cancel_setup);
+        setup::make(&crate::settings::data_dir(), &name, &mut run, &mut |step, url| {
+            *worker.tunnel.setup.lock().unwrap_or_else(|e| e.into_inner()) = Some(SetupStep { step: step.into(), url: url.map(str::to_string) });
+            worker.wake();
+        })
+    })
+    .await;
+    *hub.tunnel.setup.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    hub.wake();
+    done.map_err(|e| format!("The setup stopped: {e}"))??;
+    hub.log(Source::System, "you", 0, format!("set up a Cloudflare tunnel for {hostname}"));
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn remote_cloudflare_cancel(hub: Hubs) {
+    hub.tunnel.cancel_setup.store(true, Ordering::SeqCst);
 }

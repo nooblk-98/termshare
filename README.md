@@ -92,15 +92,17 @@ An agent on another computer can work in your sessions through an HTTPS address 
 | Kind of tunnel | Address | What you need |
 | --- | --- | --- |
 | **Quick tunnel** | New every time you turn it on | Nothing |
-| **My own domain** | Stays the same | A Cloudflare account and a domain on Cloudflare. Create a tunnel in the dashboard, add a public host name with the service `http://127.0.0.1:47822`, and paste the tunnel token into TermShare |
+| **My own domain** | Stays the same | A Cloudflare account and a domain on Cloudflare. Type the address, click **Set up with Cloudflare** and allow it in your browser: TermShare makes the tunnel and the DNS record. Or make the tunnel in the dashboard, add a public host name with the service `http://127.0.0.1:47822`, and paste its token |
 
 A hosted address from TermShare is coming soon.
 
 Anyone with the address and the remote token can ask to run things on your PC, so:
 
-- It is off until you turn it on, and off again when TermShare restarts.
+- It is off until you turn it on, and off again when TermShare restarts, unless you switch on **Connect when TermShare starts**.
+- **Share sessions while it is on** can share your sessions under a profile you choose. They turn private again when remote access ends.
 - It has a port and a token of its own.
 - Every command, keystroke, new connection and closed session waits for your approval, in every mode, including **Auto** and **Unrestricted**.
+- You can switch on **Run without asking** (off by default). Remote agents then follow the same rules as agents on this PC, in every profile. Anyone who gets the address and token gets those rights, as whoever you are signed in as.
 - A remote agent can read the screen and output of sessions you shared, and list your saved hosts, without asking.
 
 ## What you can do

@@ -43,7 +43,7 @@
     {/if}
     {#if !compact || a.danger}<div class="mut">
       {#if a.danger}<span class="why">{sentence(a.danger)}.</span>{/if}
-      {#if compact}{:else if a.remote}Remote agents always need your answer.
+      {#if compact}{:else if a.remote}Remote agents need your answer.
       {:else if a.profile}
         Your <button type="button" class="link" onclick={() => (app.route = "profiles")}>{a.profile} profile</button>
         {#if a.rule}asks for anything matching <span class="mono rule">{a.rule}</span>{:else if a.editable}asks when no rule matches a command.{:else}asks before this.{/if}

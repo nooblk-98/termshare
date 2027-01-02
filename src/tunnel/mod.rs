@@ -6,6 +6,7 @@
 
 pub mod cloudflared;
 pub mod install;
+pub mod setup;
 
 use crate::hub::{Hub, Source};
 use serde::Serialize;
@@ -41,6 +42,18 @@ pub struct RemoteView {
     /// The tunnel program is on this PC.
     pub installed: bool,
     pub installing: bool,
+    /// Host name of the tunnel that "Set up with Cloudflare" made.
+    pub own: Option<String>,
+    /// That setup, while it runs.
+    pub setup: Option<SetupStep>,
+}
+
+#[derive(Serialize, ts_rs::TS, Clone, Debug, PartialEq)]
+#[ts(export)]
+pub struct SetupStep {
+    pub step: String,
+    /// The sign-in page, for when the browser did not open.
+    pub url: Option<String>,
 }
 
 /// What a line of the tunnel's output tells.
@@ -81,6 +94,8 @@ struct Inner {
 pub struct Tunnel {
     inner: Mutex<Inner>,
     pub installing: AtomicBool,
+    pub setup: Mutex<Option<SetupStep>>,
+    pub cancel_setup: AtomicBool,
 }
 
 impl Tunnel {
@@ -96,11 +111,21 @@ impl Tunnel {
             problem: inner.problem.clone(),
             installed: install::present(),
             installing: self.installing.load(Ordering::SeqCst),
+            own: setup::own(&crate::settings::data_dir()).map(|o| o.hostname),
+            setup: self.setup.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         }
     }
 
     pub fn log(&self) -> Vec<String> {
         self.lock().log.iter().cloned().collect()
+    }
+
+    /// Show why remote access could not be turned on.
+    pub fn fail(&self, problem: String) {
+        let mut inner = self.lock();
+        inner.state = TunnelState::Failed;
+        inner.url = None;
+        inner.problem = Some(problem);
     }
 
     /// Open the remote listener on `port`, then run the tunnel to it. Agents that come
@@ -180,6 +205,7 @@ fn watch(hub: &Hub, run: u64, provider: &dyn Provider, output: impl std::io::Rea
         if inner.run != run {
             return;
         }
+        let was_on = inner.state == TunnelState::On;
         for seen in provider.read(&line) {
             match seen {
                 Seen::Address(url) => inner.url = Some(url),
@@ -191,7 +217,13 @@ fn watch(hub: &Hub, run: u64, provider: &dyn Provider, output: impl std::io::Rea
             inner.log.pop_front();
         }
         inner.log.push_back(line.chars().take(500).collect());
+        let came_on = !was_on && inner.state == TunnelState::On;
         drop(inner);
+        if came_on {
+            for s in hub.sessions() {
+                hub.share_for_remote(&s);
+            }
+        }
         hub.wake();
     }
     // It ended by itself.

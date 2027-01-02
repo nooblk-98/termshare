@@ -4,6 +4,8 @@
   import type { TunnelKind } from "../bindings/TunnelKind";
   import { api } from "../api";
   import Icon from "../ui/Icon.svelte";
+
+  import Toggle from "../ui/Toggle.svelte";
   import { settingsApi } from "./api";
 
   const modes: [TunnelKind, string][] = [["quick", "Temporary"], ["named", "My domain"]];
@@ -54,11 +56,34 @@
 
   const install = () => app.do(settingsApi.remoteInstall());
 
+  /** The host name as typed, if it looks like one. */
+  function typed(): string | null {
+    const name = hostname.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "").toLowerCase();
+    const good = /^([a-z0-9-]+\.)+[a-z]{2,}$/.test(name);
+    problem = good ? "" : "Type an address like agents.example.com.";
+    return good ? name : null;
+  }
+
+  /** Sign in to Cloudflare, make the tunnel and connect. */
+  async function setUp() {
+    const name = typed();
+    if (!name) return;
+    try {
+      await api.patchSettings({ remote: { ...prefs, hostname: name } });
+      await settingsApi.cloudflareSetup(name);
+    } catch (e) {
+      return (problem = String(e));
+    }
+    // Switched off meanwhile: do not connect.
+    if (setting) await start();
+  }
+
+  /** Connect with a tunnel that is already there: the one made here, or a token's. */
   async function connect() {
-    const name = hostname.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
-    if (!/^([a-z0-9-]+\.)+[a-z]{2,}$/i.test(name)) return (problem = "Type an address like agents.example.com.");
-    if (!tokenSaved && !tunnelToken.trim()) return (problem = "Paste the tunnel token from Cloudflare.");
-    problem = "";
+    const name = typed();
+    if (!name) return;
+    const made = remote.own === name && !tunnelToken.trim();
+    if (!made && !tokenSaved && !tunnelToken.trim()) return (problem = "Paste the tunnel token from Cloudflare.");
     try {
       if (tunnelToken.trim()) {
         await settingsApi.saveTunnelToken(tunnelToken);
@@ -73,6 +98,7 @@
   }
 
   function turnOff() {
+    if (remote.setup) void app.do(settingsApi.cloudflareCancel());
     sure = picking = setting = false;
     log = null;
     void app.do(settingsApi.remoteStop());
@@ -121,10 +147,38 @@
     <div class="line">
       <div class="grow">
         <h2>Remote access</h2>
-        <p class="mut">{live ? "Every remote action waits for your OK. Turns off when TermShare closes." : "For agents on other computers."}</p>
+        <p class="mut">{!live ? "For agents on other computers." : prefs.unattended ? "Remote agents follow the same rules as local ones. Turns off when TermShare closes." : "Every remote action waits for your OK. Turns off when TermShare closes."}</p>
       </div>
+      {#if !on && prefs.used && remote.installed}<button class="btn tall solid" onclick={start}>Connect</button>{/if}
       <button class="switch" role="switch" aria-checked={on} aria-label="Remote access" onclick={flip}><span></span></button>
     </div>
+
+    {#if on || prefs.used}
+      <div class="line">
+        <div class="grow">
+          <span>Connect when TermShare starts</span>
+          <p class="mut small">With the connection chosen here.</p>
+        </div>
+        <Toggle on={prefs.auto} label="Connect when TermShare starts" change={(auto) => app.do(api.patchSettings({ remote: { ...prefs, auto } }))} />
+      </div>
+      <div class="line">
+        <div class="grow">
+          <label for="share-as">Share sessions while it is on</label>
+          <p class="mut small">A host or folder with its own profile keeps that one.</p>
+        </div>
+        <select id="share-as" class="field" value={prefs.share} onchange={(e) => app.do(api.patchSettings({ remote: { ...prefs, share: e.currentTarget.value } }))}>
+          <option value="">Don't share</option>
+          {#each app.config.profiles.filter((p) => p.name !== "Private") as p (p.name)}<option value={p.name}>{p.name}</option>{/each}
+        </select>
+      </div>
+      <div class="line">
+        <div class="grow">
+          <span>Run without asking</span>
+          <p class="mut small">Remote agents follow the same rules as agents on this PC. Anyone with the address and token gets them.</p>
+        </div>
+        <Toggle on={prefs.unattended} label="Let remote agents run without asking" change={(unattended) => app.do(api.patchSettings({ remote: { ...prefs, unattended } }))} />
+      </div>
+    {/if}
 
     {#if sure}
       <div class="box line" role="alert">
@@ -183,13 +237,34 @@
           <button class="btn tall solid go" onclick={start}>Connect</button>
         {/if}
 
-        {#if needDomain}
-          <form class="domain" onsubmit={(e) => (e.preventDefault(), void connect())}>
-            <label class="labelled"><span>Your address</span><input class="field mono" placeholder="agents.example.com" spellcheck="false" autocomplete="off" bind:value={hostname} /></label>
-            <label class="labelled"><span>Cloudflare tunnel token</span><input class="field mono" type="password" autocomplete="off" placeholder={tokenSaved ? "Saved. Paste to replace it" : ""} bind:value={tunnelToken} /></label>
-            <button class="btn tall solid">Connect</button>
+        {#if needDomain && remote.setup}
+          <div class="box line" role="status">
+            <span class="grow">{remote.setup.step}…</span>
+            {#if remote.setup.url}
+              {const page = $derived(remote.setup.url)}
+              <button class="btn tall" onclick={() => app.do(api.copyText(page))}><Icon name="copy" />Copy sign-in link</button>
+            {/if}
+            <button class="btn tall" onclick={() => app.do(settingsApi.cloudflareCancel())}>Cancel</button>
+          </div>
+        {:else if needDomain}
+          {const name = $derived(hostname.trim().toLowerCase())}
+          {const made = $derived(remote.own !== null && remote.own === name)}
+          {const ready = $derived(made || (tokenSaved && name === prefs.hostname.toLowerCase()))}
+          <form class="domain" onsubmit={(e) => (e.preventDefault(), void (ready || tunnelToken.trim() ? connect() : setUp()))}>
+            <label class="labelled grow"><span>Your address</span><input class="field mono" placeholder="agents.example.com" spellcheck="false" autocomplete="off" bind:value={hostname} /></label>
+            <button class="btn tall solid">{ready ? "Connect" : "Set up with Cloudflare"}</button>
           </form>
-          <p class="mut small">In the Cloudflare dashboard, point the tunnel's host name at <span class="mono pick">http://127.0.0.1:{prefs.port}</span>.</p>
+          <p class="mut small">{ready ? "The tunnel for this address is set up." : "Your browser opens for you to allow it once. TermShare then makes the tunnel and the DNS record."}</p>
+          {#if !ready}
+            <details>
+              <summary class="mut small">Use a tunnel token instead</summary>
+              <form class="domain" onsubmit={(e) => (e.preventDefault(), void connect())}>
+                <label class="labelled grow"><span>Cloudflare tunnel token</span><input class="field mono" type="password" autocomplete="off" placeholder={tokenSaved ? "Saved. Paste to replace it" : ""} bind:value={tunnelToken} /></label>
+                <button class="btn tall">Connect</button>
+              </form>
+              <p class="mut small">In the Cloudflare dashboard, point the tunnel's host name at <span class="mono pick">http://127.0.0.1:{prefs.port}</span>.</p>
+            </details>
+          {/if}
           {#if problem}<p class="no small" role="alert">{problem}</p>{/if}
         {/if}
 
@@ -203,6 +278,7 @@
 </div>
 
 <style>
+  .line select.field { width: 180px; flex: none; }
   .card { border: 1px solid var(--line); border-radius: 14px; background: var(--side); }
   .part { padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
   .part + .part { border-top: 1px solid var(--line); }
@@ -232,7 +308,10 @@
   .modes [aria-checked="true"] { background: var(--raise); color: var(--fg); }
   .small { font-size: 13px; }
   .go { align-self: flex-start; margin-top: 6px; }
-  .domain { display: grid; grid-template-columns: 1fr 1fr auto; align-items: end; gap: 12px; margin-top: 6px; }
+  .domain { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin-top: 6px; }
+  .domain .btn { height: 36px; }
+  summary { cursor: pointer; width: max-content; padding: 4px 0; }
+  details p { margin-top: 8px; }
   .show { align-self: flex-start; padding: 4px 0; text-decoration: underline; text-underline-offset: 3px; }
   pre { margin: 0; max-height: 220px; overflow: auto; padding: 12px 14px; border-radius: 9px; border: 1px solid var(--line); background: var(--term); font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
   .ok { color: var(--ok); }

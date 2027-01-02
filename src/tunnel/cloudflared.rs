@@ -19,6 +19,29 @@ pub struct Named {
     pub token: Secret,
 }
 
+/// A tunnel that "Set up with Cloudflare" made; `config` says where it leads.
+pub struct Own {
+    pub hostname: String,
+    pub config: PathBuf,
+}
+
+impl Provider for Own {
+    fn address(&self) -> Option<String> {
+        Some(format!("https://{}", self.hostname))
+    }
+
+    fn command(&self, program: &Path, _: u16) -> Command {
+        let mut c = Command::new(program);
+        c.args(["tunnel", "--no-autoupdate", "--config"]).arg(&self.config).arg("run");
+        c.env_remove("TUNNEL_TOKEN");
+        c
+    }
+
+    fn read(&self, line: &str) -> Vec<Seen> {
+        common(line)
+    }
+}
+
 impl Provider for Quick {
     fn address(&self) -> Option<String> {
         None

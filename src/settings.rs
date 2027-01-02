@@ -138,7 +138,7 @@ pub enum TunnelKind {
     Named,
 }
 
-/// Remote access. It is always off when the app starts, so that is not saved.
+/// Remote access. It is off when the app starts unless `auto` is set.
 #[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
 pub struct RemotePrefs {
@@ -147,11 +147,19 @@ pub struct RemotePrefs {
     pub hostname: String,
     /// Local port the tunnel points at. Not the port of local agents.
     pub port: u16,
+    /// Remote agents follow the same approval rules as agents on this PC.
+    pub unattended: bool,
+    /// Turn remote access on when the app starts.
+    pub auto: bool,
+    /// While remote access is on, share sessions under this profile. Empty: do not.
+    pub share: String,
+    /// It was connected before, so it can be offered again with one click.
+    pub used: bool,
 }
 
 impl Default for RemotePrefs {
     fn default() -> Self {
-        RemotePrefs { kind: TunnelKind::Quick, hostname: String::new(), port: DEFAULT_PORT + 1 }
+        RemotePrefs { kind: TunnelKind::Quick, hostname: String::new(), port: DEFAULT_PORT + 1, unattended: false, auto: false, share: String::new(), used: false }
     }
 }
 

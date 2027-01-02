@@ -431,12 +431,12 @@ async fn gate(hub: &Arc<Hub>, s: &Arc<Session>, agent: &str, remote: bool, reque
             Err(refused(&ruling))
         }
         // What a profile allows outright still asks a remote agent's user.
-        Verdict::Allow if !remote => {
+        Verdict::Allow if !hub.strict(remote) => {
             decide(&what, true, false);
             Ok((what, false))
         }
         // Hand-off: the text is only typed. The user decides by pressing Enter.
-        Verdict::Prompt if !remote && !closing && !matches!(class, Class::Dangerous(_)) && hub.profile(&ruling.profile).hand_off => {
+        Verdict::Prompt if !hub.strict(remote) && !closing && !matches!(class, Class::Dangerous(_)) && hub.profile(&ruling.profile).hand_off => {
             decide(&what, true, false);
             Ok((what, false))
         }
@@ -557,7 +557,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
             };
             let unset = (profiles::PRIVATE.to_string(), None);
             let moved = after.as_ref().is_some_and(|a| a != before.as_ref().unwrap_or(&unset));
-            if remote || moved || (before.is_none() && !Target::parse(&ssh_args).extra.is_empty()) {
+            if hub.strict(remote) || moved || (before.is_none() && !Target::parse(&ssh_args).extra.is_empty()) {
                 let what = format!("save host {} (ssh {ssh_args}) in folder \"{}\"", name.unwrap_or(&title), group.unwrap_or(""));
                 let ask = Ask { session: None, what, class: Class::Normal, ruling: None, editable: false, remote };
                 if hub.approve(agent, ask).await.is_none() {
@@ -647,7 +647,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                 None => "open a local shell".to_string(),
             };
             // Read before asking: only a connection that needed no approval inherits the mode.
-            if !remote && !own_profile && hub.is_unrestricted(None) {
+            if !hub.strict(remote) && !own_profile && hub.is_unrestricted(None) {
                 profile = hub.profile(profiles::UNRESTRICTED);
             }
             // Options such as ProxyCommand start programs on this PC, so they always ask.
@@ -655,7 +655,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
             let ruling = Ruling { verdict: profile.actions.open_connection, profile: profile.name.clone(), rule: None };
             match ruling.verdict {
                 Verdict::Deny => return refused(&ruling),
-                Verdict::Allow if !remote && (!risky || profile.name == profiles::UNRESTRICTED) => {}
+                Verdict::Allow if !hub.strict(remote) && (!risky || profile.name == profiles::UNRESTRICTED) => {}
                 _ => {
                     let ask = Ask { session: None, what, class: Class::Normal, ruling: Some(ruling), editable: false, remote };
                     if hub.approve(agent, ask).await.is_none() {
@@ -1012,6 +1012,41 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn sessions_are_shared_only_while_remote_access_is_on() {
+        let hub = Hub::new(Default::default(), "local".into());
+        hub.settings.lock().unwrap().remote.share = "Hand-off".into();
+        let mine = hub.spawn(None, false).unwrap();
+        assert_eq!(mine.profile_name(), "Private", "nothing is shared while it is off");
+        *hub.remote_token.lock().unwrap() = Some("remote".into());
+        hub.share_for_remote(&mine);
+        let new = hub.spawn(None, false).unwrap();
+        assert_eq!((mine.profile_name(), new.profile_name()), ("Hand-off".into(), "Hand-off".into()));
+        hub.set_profile(&new, "Read-only");
+        *hub.remote_token.lock().unwrap() = None;
+        hub.drop_remote_agents();
+        assert_eq!(mine.profile_name(), "Private");
+        assert_eq!(new.profile_name(), "Read-only", "what the user set stays");
+        close_all(&hub);
+    }
+
+    #[tokio::test]
+    async fn remote_agents_follow_the_normal_rules_when_chosen() {
+        let hub = Hub::new(Default::default(), "local".into());
+        let s = hub.spawn(None, false).unwrap();
+        *hub.remote_token.lock().unwrap() = Some("remote".into());
+        hub.set_profile(&s, "Hand-off");
+        assert!(hub.strict(true) && !hub.strict(false), "off unless the user switches it on");
+        hub.settings.lock().unwrap().remote.unattended = true;
+        // Hand-off types it and leaves Enter to the user, as for a local agent.
+        let typed = gate(&hub, &s, "a", true, Request::Run("echo hi"), "echo hi".into(), Class::Normal).await;
+        assert!(!typed.unwrap().1 && hub.pending.lock().unwrap().is_empty());
+        hub.set_profile(&s, "Unrestricted");
+        let run = gate(&hub, &s, "a", true, Request::Run("rm -rf /tmp/x"), "rm -rf /tmp/x".into(), Class::Dangerous("deletes files".into()));
+        assert!(run.await.is_ok() && hub.pending.lock().unwrap().is_empty());
+        close_all(&hub);
     }
 
     #[tokio::test(flavor = "multi_thread")]

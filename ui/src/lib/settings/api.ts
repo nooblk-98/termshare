@@ -17,6 +17,8 @@ export const settingsApi = {
   copyRemoteToken: (bearer = false) => invoke("copy_remote_token", { bearer }),
   newRemoteToken: () => invoke("new_remote_token"),
   remoteInstall: () => invoke("remote_install"),
+  cloudflareSetup: (hostname: string) => invoke("remote_cloudflare_setup", { hostname }),
+  cloudflareCancel: () => invoke("remote_cloudflare_cancel"),
   remoteStart: () => invoke("remote_start"),
   remoteStop: () => invoke("remote_stop"),
   remoteLog: () => invoke<string[]>("remote_log"),

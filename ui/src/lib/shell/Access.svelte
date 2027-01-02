@@ -128,6 +128,9 @@
         <span class={["turn mut", { open }]}><Icon name="down" /></span>
       </button>
     {/if}
+    {#if level?.name === "Unrestricted" && app.live.remote.state === "on" && !app.settings.remote.unattended}
+      <p class="note">{"Remote agents still ask. You can change this in Settings, Agents."}</p>
+    {/if}
     {#if open}
       <div class="list" role="listbox" aria-labelledby="level">
         {#each groups as [name, items] (name)}

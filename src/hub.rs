@@ -330,6 +330,8 @@ pub struct Session {
     pub shared: AtomicBool,
     /// AI may read but not type.
     pub read_only: AtomicBool,
+    /// Shared because remote access is on, so it turns private again when that ends.
+    auto_shared: AtomicBool,
     /// Exact commands the user chose "Allow for this session" for.
     pub allowed: Mutex<HashSet<String>>,
     /// What agents typed since the last Enter, so a command sent in pieces is judged whole.
@@ -564,6 +566,7 @@ impl Session {
 
     /// `earlier`: agents may read what was on screen before they got access.
     pub fn put_under(&self, p: &Profile, earlier: bool) {
+        self.auto_shared.store(false, Ordering::SeqCst);
         let was_private = self.mode() == SessionMode::Private;
         let mode = match p.name.as_str() {
             profiles::PRIVATE => SessionMode::Private,
@@ -1106,8 +1109,34 @@ impl Hub {
         self.remote_token.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
-    /// Cut off every agent that came over the internet and refuse what it waits for.
+    /// While remote access is on, share a private session under the profile the user
+    /// chose for that. A host or folder with a profile of its own keeps that one.
+    pub fn share_for_remote(&self, s: &Arc<Session>) {
+        let chosen = self.settings.lock().unwrap_or_else(|e| e.into_inner()).remote.share.clone();
+        if chosen.is_empty() || !self.remote_on() || s.mode() != SessionMode::Private {
+            return;
+        }
+        let host = s.link.lock().unwrap_or_else(|e| e.into_inner()).0;
+        let p = self.profile(&self.host_profile_name(host, &chosen));
+        if p.name == profiles::PRIVATE {
+            return;
+        }
+        s.put_under(&p, false);
+        s.hide_earlier();
+        s.auto_shared.store(true, Ordering::SeqCst);
+        self.log(Source::System, "system", s.id, format!("shared the session with the {} profile while remote access is on", p.name));
+    }
+
+    /// Cut off every agent that came over the internet, refuse what it waits for and
+    /// take back what was shared only because remote access was on.
     pub fn drop_remote_agents(&self) {
+        if let Some(private) = profiles::built_in(profiles::PRIVATE) {
+            for s in self.sessions().into_iter().filter(|s| s.auto_shared.load(Ordering::SeqCst)) {
+                s.set_profile(&private);
+                self.drop_waiting(s.id);
+                self.log(Source::System, "system", s.id, "made the session private again: remote access ended");
+            }
+        }
         let sids: Vec<String> = self.client_snapshot().into_iter().filter(|(_, c)| c.remote).map(|(sid, _)| sid).collect();
         for sid in sids {
             self.revoke_client(&sid);
@@ -1294,10 +1323,12 @@ impl Hub {
             record: AtomicBool::new(false),
             decided: Mutex::new(None),
             asked: AtomicBool::new(false),
+            auto_shared: AtomicBool::new(false),
         });
         session.set_profile(&self.profile(&o.profile));
         self.attach(&session)?;
         self.sessions.lock().unwrap_or_else(|e| e.into_inner()).push(session.clone());
+        self.share_for_remote(&session);
         self.persist();
         Ok(session)
     }
@@ -1542,24 +1573,31 @@ impl Hub {
         }
     }
 
+    /// Remote agents are asked about everything, unless the user lets them run
+    /// without asking. Then the same rules hold for them as for agents on this PC.
+    pub fn strict(&self, remote: bool) -> bool {
+        remote && !self.settings.lock().unwrap_or_else(|e| e.into_inner()).remote.unattended
+    }
+
     /// Ask the human to approve an AI action. Dangerous commands always ask,
-    /// except in Unrestricted sessions, where nothing does. Remote agents always
-    /// ask: no session mode, setting or earlier answer speaks for them.
+    /// except in Unrestricted sessions, where nothing does. Remote agents are
+    /// `strict`ly asked, whatever the mode or setting, unless the user chose otherwise.
     /// Returns the text to go ahead with (the user may have edited it), or `None`.
     pub async fn approve(&self, agent: &str, ask: Ask) -> Option<String> {
         let Ask { session, what, class, ruling, editable, remote } = ask;
         if self.paused.load(Ordering::SeqCst) || (remote && !self.remote_on()) {
             return None;
         }
-        if !remote && self.is_unrestricted(session) {
+        let strict = self.strict(remote);
+        if !strict && self.is_unrestricted(session) {
             return Some(what);
         }
         let dangerous = matches!(class, Class::Dangerous(_));
-        if !remote && !dangerous && !self.require_approval.load(Ordering::SeqCst) {
+        if !strict && !dangerous && !self.require_approval.load(Ordering::SeqCst) {
             return Some(what);
         }
         let target = session.and_then(|id| self.get(id));
-        if !remote && target.as_ref().is_some_and(|s| s.allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(&what)) {
+        if !strict && target.as_ref().is_some_and(|s| s.allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(&what)) {
             return Some(what);
         }
         let (tx, rx) = oneshot::channel();
@@ -1591,7 +1629,7 @@ impl Hub {
             Decision::Once => Some(what),
             Decision::Edited(text) => Some(text),
             Decision::Session => {
-                if let Some(s) = target.filter(|_| !remote) {
+                if let Some(s) = target.filter(|_| !strict) {
                     s.allowed.lock().unwrap_or_else(|e| e.into_inner()).insert(what.clone());
                 }
                 Some(what)
