@@ -1,5 +1,6 @@
 <script lang="ts">
   // Offered once a typed password has worked. It waits beside the terminal and takes no keys.
+  import { untrack } from "svelte";
   import { app } from "../app.svelte";
   import type { SessionView } from "../bindings/SessionView";
   import { connect } from "./api";
@@ -10,12 +11,16 @@
   let busy = $state(false);
 
   // Ticked on the question: it is saved already, so say so and be done.
+  const told = new Set<number>();
   $effect(() => {
-    for (const x of app.live.sessions) {
-      if (!x.connection?.offer?.saved) continue;
-      app.say("Password saved");
-      void app.do(connect.dismissOffer(x.id));
-    }
+    const saved = app.live.sessions.filter((x) => x.connection?.offer?.saved && !told.has(x.id));
+    untrack(() => {
+      for (const x of saved) {
+        told.add(x.id);
+        app.say("Password saved");
+        void app.do(connect.dismissOffer(x.id));
+      }
+    });
   });
 
   async function save() {

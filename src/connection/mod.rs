@@ -958,6 +958,8 @@ pub(crate) mod tests {
         assert!(s.connection().unwrap().offer.is_none(), "a refused password is not offered");
         hub.answer_question(&s, q.id, "letmein", false, save).unwrap();
         ready(&s);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!s.screen_text().contains("letmein"), "the password is on screen: {}", s.screen_text());
         s
     }
 

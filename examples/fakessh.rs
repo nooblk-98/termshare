@@ -50,13 +50,38 @@ fn wait(ms: u64) {
 }
 
 fn ask(prompt: &str) -> String {
+    // Like ssh: only the answer to yes or no shows while it is typed.
+    echo(prompt.contains("(yes/no"));
     print!("{prompt}");
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     if std::io::stdin().lock().read_line(&mut line).unwrap_or(0) == 0 {
         std::process::exit(255);
     }
+    echo(true);
     line.trim().to_string()
+}
+
+#[cfg(windows)]
+fn echo(on: bool) {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    const ECHO: u32 = 0x0004;
+    unsafe extern "system" {
+        fn GetConsoleMode(handle: RawHandle, mode: *mut u32) -> i32;
+        fn SetConsoleMode(handle: RawHandle, mode: u32) -> i32;
+    }
+    let handle = std::io::stdin().as_raw_handle();
+    let mut mode = 0;
+    unsafe {
+        if GetConsoleMode(handle, &mut mode) != 0 {
+            SetConsoleMode(handle, if on { mode | ECHO } else { mode & !ECHO });
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn echo(on: bool) {
+    let _ = std::process::Command::new("stty").arg(if on { "echo" } else { "-echo" }).status();
 }
 
 fn main() {
