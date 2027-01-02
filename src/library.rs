@@ -17,6 +17,8 @@ pub const FALLBACK_PROFILE: &str = "Private";
 const MAX_NAME: usize = 60;
 /// Longest time a join code may last: 30 days.
 const MAX_SHARE: u32 = 60 * 24 * 30;
+/// Far above the counted ids, and still exact as a number in the page.
+const RANDOM_IDS: std::ops::Range<Id> = 1 << 40..1 << 52;
 
 #[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -208,11 +210,22 @@ impl Library {
             .iter()
             .map(|f| f.id)
             .chain(self.hosts.iter().map(|h| h.id))
-            .chain(self.credentials.iter().map(|c| c.id))
+            .chain(self.credentials.iter().map(|c| c.id).filter(|id| *id < RANDOM_IDS.start))
             .max()
             .unwrap_or(0);
         self.next_id = self.next_id.max(used) + 1;
         self.next_id
+    }
+
+    /// An id for a new credential. Saved passwords are found by it, and they can outlive the
+    /// settings file: counting from 1 again would hand an old password to a new credential.
+    pub fn new_credential_id(&self) -> Id {
+        loop {
+            let id = rand::random_range(RANDOM_IDS);
+            if self.credential(id).is_none() {
+                return id;
+            }
+        }
     }
 
     pub fn folder(&self, id: Id) -> Option<&Folder> {
@@ -525,7 +538,7 @@ impl Library {
             _ => {}
         }
         if credential.id == 0 {
-            let id = self.new_id();
+            let id = self.new_credential_id();
             credential.id = id;
             self.credentials.push(credential);
             return Ok(id);
@@ -613,7 +626,7 @@ impl Library {
         if let Some(id) = found {
             return id;
         }
-        let id = self.new_id();
+        let id = self.new_credential_id();
         let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
         self.credentials.push(Credential {
             id,
@@ -957,6 +970,16 @@ mod tests {
         let (mut lib, ..) = sample();
         lib.remove_folder(lib.folders[0].id);
         assert_eq!((lib.folders[0].name.as_str(), lib.folders[0].color), ("Data", Some(0)));
+    }
+
+    #[test]
+    fn a_new_credential_never_gets_an_old_id() {
+        let key = || Credential { id: 0, name: "k".into(), user: "me".into(), auth: Auth::Agent };
+        let (a, b) = (Library::default().put_credential(key()).unwrap(), Library::default().put_credential(key()).unwrap());
+        assert!(a != b && RANDOM_IDS.contains(&a));
+        let mut lib = Library::default();
+        lib.put_credential(key()).unwrap();
+        assert_eq!(lib.new_id(), 1, "hosts and folders still count up");
     }
 
     #[test]
