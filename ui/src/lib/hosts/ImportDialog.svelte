@@ -12,10 +12,8 @@
   let chosen = $state<string[]>([]);
   let folder = $state(untrack(() => String(hosts.folder ?? "")));
   let error = $state("");
-  let added = $state<number | null>(null);
 
   const fresh = $derived(found?.filter((f) => !f.known) ?? []);
-  const known = $derived((found?.length ?? 0) - fresh.length);
   const close = () => (hosts.dialog = null);
 
   // Opening this window is the request to read the file.
@@ -25,13 +23,13 @@
   );
 
   async function submit() {
-    if (added !== null) {
-      app.route = "hosts";
-      hosts.pickFolder(folder ? +folder : null);
-      return close();
-    }
+    const to = folder ? +folder : null;
     try {
-      added = await hostsApi.importSshHosts(chosen, folder ? +folder : null);
+      const added = await hostsApi.importSshHosts(chosen, to);
+      app.route = "hosts";
+      hosts.pickFolder(to);
+      app.say(`${count(added, "host")} added. Nothing connects until you open it.`);
+      close();
     } catch (e) {
       error = String(e);
     }
@@ -42,14 +40,12 @@
 </script>
 
 {#snippet all()}
-  {#if added === null && fresh.length > 1}<button type="button" class="link" onclick={() => (chosen = chosen.length === fresh.length ? [] : fresh.map((f) => f.name))}>{chosen.length === fresh.length ? "Choose none" : "Choose all"}</button>{/if}
+  {#if fresh.length > 1}<button type="button" class="link" onclick={() => (chosen = chosen.length === fresh.length ? [] : fresh.map((f) => f.name))}>{chosen.length === fresh.length ? "Choose none" : "Choose all"}</button>{/if}
 {/snippet}
 
-<Modal title={added === null ? "Import from SSH config" : `${count(added, "host")} added`} {close} submit={(fresh.length || added !== null) ? submit : undefined} action={added === null ? `Add ${count(chosen.length, "host")}` : "See your hosts"} disabled={added === null && !chosen.length} width={580} extra={all}>
+<Modal title="Import from SSH config" {close} submit={fresh.length ? submit : undefined} action="Add {count(chosen.length, "host")}" disabled={!chosen.length} width={580} extra={all}>
   {#if error}
     <p class="error" role="alert">{error}</p>
-  {:else if added !== null}
-    <p class="mut">{known ? `${count(known, "host")} ${known === 1 ? "was" : "were"} already here, so ${known === 1 ? "it was" : "they were"} left as ${known === 1 ? "it is" : "they are"}. ` : ""}Nothing connects until you open it.</p>
   {:else if !found}
     <div class="wait" role="status"><Loader /><span class="mut">Reading your SSH config</span></div>
   {:else if !found.length}
