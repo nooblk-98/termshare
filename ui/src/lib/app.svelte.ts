@@ -52,11 +52,14 @@ class App {
   groups = $derived(this.live ? tabGroups(this.settings.library, this.live.sessions) : []);
   order = $derived(this.groups.flatMap((g) => g.sessions.map((s) => s.id)));
   current = $derived(this.live?.sessions.find((s) => s.id === this.selected));
-  hostsShown = $derived(this.width < NARROW ? (this.hostsForced ?? false) : !this.settings?.hosts_collapsed);
-  panelShown = $derived(!this.settings?.panel_collapsed && this.route === "sessions" && !!this.current);
+  hostsShown = $derived(this.width < NARROW ? (this.hostsForced ?? false) : !this.settings?.hosts_collapsed && this.settings?.hosts_side !== "hidden");
+  panelShown = $derived(!this.settings?.panel_collapsed && this.settings?.panel_side !== "hidden" && this.route === "sessions" && !!this.current);
   /** Approvals whose card is on screen. */
   cards = $derived(this.route === "sessions" && !this.live?.paused ? this.live.approvals.filter((a) => a.session === this.selected) : []);
   hidden = $derived(this.live?.paused ? [] : this.live.approvals.filter((a) => !this.cards.includes(a) && !this.later.includes(a.id)));
+
+  /** New keys for a shortcut are being pressed: none may fire. */
+  capturing = false;
 
   /** Shortcuts that belong to one area. True when the key was used. */
   extra: Partial<Record<ActionId, () => boolean>> = {};
@@ -178,12 +181,13 @@ class App {
 
   toggleHosts() {
     if (this.width < NARROW) this.hostsForced = !this.hostsShown;
-    else this.set({ hosts_collapsed: this.hostsShown });
+    // Asking for a sidebar that is set to hidden brings it back on the left.
+    else this.set({ hosts_collapsed: this.hostsShown, ...(this.settings.hosts_side === "hidden" ? { hosts_side: "left" } : {}) });
   }
 
   togglePanel(open = !this.panelShown) {
     if (open) this.route = "sessions";
-    this.set({ panel_collapsed: !open });
+    this.set({ panel_collapsed: !open, ...(open && this.settings.panel_side === "hidden" ? { panel_side: "right" } : {}) });
   }
 
   focusTerminal = () => this.selected !== null && this.terminals.get(this.selected)?.focus();
@@ -199,7 +203,7 @@ class App {
   }
 
   #key(e: KeyboardEvent) {
-    if (this.dialog) return;
+    if (this.dialog || this.capturing) return;
     const action = actionFor(this.settings.shortcuts, comboOf(e));
     if (action && this.#run(action, e)) {
       e.preventDefault();

@@ -1,5 +1,7 @@
 // Colours of the app and the terminal. Components use them as CSS variables.
 
+import type { TerminalTheme } from "./bindings/TerminalTheme";
+
 export type Tokens = {
   dark: boolean;
   /** Window background, input fields. */
@@ -126,9 +128,15 @@ export const TERMINAL_THEMES = [
   }),
 ];
 
-export function terminalColors(id: string, t: Tokens): TerminalColors {
+/** Colours of a theme: a fixed one, one the user loaded, or (any other id) those of the app. */
+export function terminalColors(id: string, t: Tokens, own: TerminalTheme[] = []): TerminalColors {
   const fixed = TERMINAL_THEMES.find((x) => x.id === id);
   if (fixed) return fixed.colors;
+  const o = own.find((x) => x.id === id);
+  if (o) {
+    const yellow = o.palette[3]!;
+    return { fg: o.fg, bg: o.bg, cursor: o.cursor, selection: o.selection, search: mix(o.bg, yellow, 0.35), searchCurrent: mix(o.bg, yellow, 0.62), palette: o.palette };
+  }
   const [blue, magenta, cyan] = t.dark ? ["#7FB2FF", "#D9A0E8", "#74CFDB"] : ["#1F5FB5", "#8A3A9C", "#126E80"];
   const lift = (c: string) => mix(c, t.fg, 0.25);
   const [black, white] = t.dark ? [mix(t.term, t.fg, 0.14), t.out] : [t.fg, mix(t.mut, t.term, 0.25)];

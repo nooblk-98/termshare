@@ -14,6 +14,7 @@
   import HostsSidebar from "./lib/shell/HostsSidebar.svelte";
   import Panel from "./lib/shell/Panel.svelte";
   import Rail from "./lib/shell/Rail.svelte";
+  import TabColumn from "./lib/shell/TabColumn.svelte";
   import TitleBar from "./lib/shell/TitleBar.svelte";
   import Workspace from "./lib/shell/Workspace.svelte";
   import { applyTokens } from "./lib/theme";
@@ -31,6 +32,7 @@
   <TitleBar />
   <div class="rest">
     <Rail />
+    {#if app.settings.tabs_on_side && app.route === "sessions"}<TabColumn />{/if}
     {#if app.hostsShown}<HostsSidebar />{/if}
     <Workspace />
     {#if app.route === "hosts"}<HostsScreen />
