@@ -1,146 +1,29 @@
 //! In-app updates: ask GitHub for the latest release, download the per-user
-//! installer and start it. The running app renames its own exe (Windows lets a
-//! running exe be renamed), so Setup can write the new `termshare.exe` while
+//! installer, check it and run it. The running app renames its own exe (Windows lets
+//! a running exe be renamed), so Setup can write the new `termshare.exe` while
 //! the current process keeps running with its live sessions. The new version
 //! starts the next time the user opens termshare.
 //!
 //! HTTP goes through `curl` (bundled with Windows 10 and later), so the app
 //! does not need a TLS stack of its own.
+//!
+//! Debug builds never reach the network and never replace anything, see `rehearsal`.
 
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 pub const REPO: &str = "nooblk-98/termshare";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Debug, Clone, PartialEq, Default)]
-pub enum Phase {
-    #[default]
-    Idle,
-    Checking,
-    UpToDate,
-    Available { version: String, url: String },
-    Downloading { version: String },
-    Ready { version: String, path: PathBuf },
-    Installing { version: String },
-    /// Installed in the background; the new version starts on the next launch.
-    Installed { version: String },
-    Failed(String),
-}
-
-enum Msg {
-    Checked(Result<Option<(String, String)>, String>),
-    Downloaded(Result<(String, PathBuf), String>),
-    Installing(Result<(), String>),
-}
-
-#[derive(Default)]
-pub struct Updater {
-    phase: Phase,
-    rx: Option<Receiver<Msg>>,
-}
-
-impl Updater {
-    pub fn phase(&self) -> &Phase {
-        &self.phase
-    }
-
-    pub fn busy(&self) -> bool {
-        matches!(self.phase, Phase::Checking | Phase::Downloading { .. } | Phase::Installing { .. })
-    }
-
-    /// Back to Idle, so the About page can check again.
-    pub fn reset(&mut self) {
-        if !self.busy() {
-            self.phase = Phase::Idle;
-        }
-    }
-
-    /// Ask GitHub for the latest release in the background.
-    pub fn check(&mut self) {
-        if self.busy() || matches!(self.phase, Phase::Ready { .. }) {
-            return;
-        }
-        self.phase = Phase::Checking;
-        let (tx, rx) = channel();
-        self.rx = Some(rx);
-        std::thread::spawn(move || {
-            let _ = tx.send(Msg::Checked(fetch_latest()));
-        });
-    }
-
-    /// Download the installer for `version` in the background.
-    pub fn download(&mut self, version: &str, url: &str) {
-        if self.busy() {
-            return;
-        }
-        self.phase = Phase::Downloading { version: version.to_string() };
-        let (tx, rx) = channel();
-        self.rx = Some(rx);
-        let (version, url) = (version.to_string(), url.to_string());
-        std::thread::spawn(move || {
-            let res = download_installer(&version, &url).map(|p| (version, p));
-            let _ = tx.send(Msg::Downloaded(res));
-        });
-    }
-
-    /// Start the downloaded installer in the background. The app keeps running
-    /// with its sessions; the new exe starts on the next launch.
-    pub fn install(&mut self, version: &str, path: &Path) {
-        if self.busy() {
-            return;
-        }
-        self.phase = Phase::Installing { version: version.to_string() };
-        let (tx, rx) = channel();
-        self.rx = Some(rx);
-        let path = path.to_path_buf();
-        std::thread::spawn(move || {
-            let _ = tx.send(Msg::Installing(run_installer(&path)));
-        });
-    }
-
-    /// Poll background work. Returns true when the update was just installed.
-    pub fn poll(&mut self) -> bool {
-        let Some(rx) = &self.rx else { return false };
-        match rx.try_recv() {
-            Ok(msg) => {
-                self.rx = None;
-                self.apply(msg)
-            }
-            Err(TryRecvError::Empty) => false,
-            Err(TryRecvError::Disconnected) => {
-                self.rx = None;
-                if self.busy() {
-                    self.phase = Phase::Failed("The update helper stopped.".into());
-                }
-                false
-            }
-        }
-    }
-
-    fn apply(&mut self, msg: Msg) -> bool {
-        match msg {
-            Msg::Checked(Ok(Some((version, url)))) => self.phase = Phase::Available { version, url },
-            Msg::Checked(Ok(None)) => self.phase = Phase::UpToDate,
-            Msg::Checked(Err(e)) => self.phase = Phase::Failed(e),
-            Msg::Downloaded(Ok((version, path))) => self.phase = Phase::Ready { version, path },
-            Msg::Downloaded(Err(e)) => self.phase = Phase::Failed(e),
-            Msg::Installing(Ok(())) => {
-                let version = match std::mem::take(&mut self.phase) {
-                    Phase::Installing { version } => version,
-                    other => {
-                        self.phase = other;
-                        String::new()
-                    }
-                };
-                self.phase = Phase::Installed { version };
-                return true;
-            }
-            Msg::Installing(Err(e)) => self.phase = Phase::Failed(e),
-        }
-        false
-    }
+/// A newer version and where its installer is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Update {
+    pub version: String,
+    pub url: String,
+    pub size: u64,
 }
 
 #[cfg(windows)]
@@ -158,6 +41,14 @@ fn hide_console(cmd: &mut Command) {
 #[cfg(not(windows))]
 fn hide_console(_cmd: &mut Command) {}
 
+/// curl that talks HTTPS only, also after a redirect.
+fn curl() -> Command {
+    let mut cmd = Command::new(CURL);
+    cmd.args(["-sS", "--proto", "=https", "--proto-redir", "=https", "-A"]).arg(format!("termshare/{CURRENT}"));
+    hide_console(&mut cmd);
+    cmd
+}
+
 fn curl_error(out: &std::process::Output) -> String {
     let err = String::from_utf8_lossy(&out.stderr);
     let line = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("network error").trim();
@@ -166,11 +57,8 @@ fn curl_error(out: &std::process::Output) -> String {
 
 /// GET a text URL. Returns (HTTP status, body).
 fn http_get(url: &str) -> Result<(u16, Vec<u8>), String> {
-    let ua = format!("termshare/{CURRENT}");
-    let mut cmd = Command::new(CURL);
-    cmd.args(["-sS", "--max-time", "30", "-H", &ua, "-H", "Accept: application/vnd.github+json", "-w", "\n%{http_code}"]);
-    cmd.arg(url);
-    hide_console(&mut cmd);
+    let mut cmd = curl();
+    cmd.args(["-L", "--max-time", "30", "-w", "\n%{http_code}"]).arg(url);
     let out = cmd.output().map_err(|e| format!("Could not run curl: {e}"))?;
     if !out.status.success() {
         return Err(curl_error(&out));
@@ -184,7 +72,11 @@ fn http_get(url: &str) -> Result<(u16, Vec<u8>), String> {
     Ok((code, body))
 }
 
-fn fetch_latest() -> Result<Option<(String, String)>, String> {
+/// The newest release, if it is newer than this app.
+pub fn latest() -> Result<Option<Update>, String> {
+    if cfg!(debug_assertions) {
+        return rehearsal::latest();
+    }
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let (status, body) = http_get(&url)?;
     match status {
@@ -210,11 +102,12 @@ struct Release {
 struct Asset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    size: u64,
 }
 
-/// Compare the GitHub release with `current`. Returns the newer version and
-/// its installer URL, or None when there is nothing newer to install.
-pub fn parse_release(body: &[u8], current: &str) -> Result<Option<(String, String)>, String> {
+/// Compare the GitHub release with `current`. None when there is nothing newer to install.
+fn parse_release(body: &[u8], current: &str) -> Result<Option<Update>, String> {
     let rel: Release = serde_json::from_slice(body).map_err(|e| format!("Unexpected GitHub reply ({e})"))?;
     if rel.draft || rel.prerelease {
         return Ok(None);
@@ -239,7 +132,7 @@ pub fn parse_release(body: &[u8], current: &str) -> Result<Option<(String, Strin
     if !is_release_asset_url(&asset.browser_download_url) {
         return Err("The release has an unexpected download link.".into());
     }
-    Ok(Some((version, asset.browser_download_url.clone())))
+    Ok(Some(Update { version, url: asset.browser_download_url.clone(), size: asset.size }))
 }
 
 fn parse_semver(v: &str) -> Option<(u64, u64, u64)> {
@@ -262,41 +155,68 @@ fn is_release_asset_url(url: &str) -> bool {
     url.starts_with(&format!("https://github.com/{REPO}/releases/download/"))
 }
 
-fn download_installer(version: &str, url: &str) -> Result<PathBuf, String> {
-    if parse_semver(version).is_none() || !is_release_asset_url(url) {
+/// Download the installer. `progress` hears how many bytes have arrived.
+pub fn download(u: &Update, progress: impl Fn(u64)) -> Result<PathBuf, String> {
+    if cfg!(debug_assertions) {
+        return rehearsal::download(u, progress);
+    }
+    if parse_semver(&u.version).is_none() || !is_release_asset_url(&u.url) {
         return Err("The release has an unexpected download link.".into());
     }
     let dir = std::env::temp_dir().join("termshare-update");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the temp folder: {e}"))?;
-    let path = dir.join(format!("termshare-setup-{version}.exe"));
+    let path = dir.join(format!("termshare-setup-{}.exe", u.version));
     let _ = std::fs::remove_file(&path);
-    let dest = path.to_string_lossy().to_string();
-    let mut cmd = Command::new(CURL);
-    cmd.args(["-fL", "-sS", "--retry", "2", "--max-time", "600", "-o", &dest, "-w", "%{http_code}"]);
-    cmd.arg(url);
-    hide_console(&mut cmd);
-    let out = cmd.output().map_err(|e| format!("Could not run curl: {e}"))?;
+    let mut cmd = curl();
+    cmd.args(["-fL", "--retry", "2", "--max-time", "600", "-w", "%{http_code}", "-o"]).arg(&path).arg(&u.url);
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Could not run curl: {e}"))?;
+    while let Ok(None) = child.try_wait() {
+        progress(std::fs::metadata(&path).map_or(0, |m| m.len()));
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let out = child.wait_with_output().map_err(|e| format!("Could not run curl: {e}"))?;
     if !out.status.success() {
-        let code = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        return Err(if code == "404" {
+        return Err(if String::from_utf8_lossy(&out.stdout).trim() == "404" {
             "Download failed (HTTP 404). The release asset was not found.".into()
         } else {
             format!("Download failed: {}", curl_error(&out))
         });
     }
-    let len = std::fs::metadata(&path).map_err(|_| "The installer did not download.".to_string())?.len();
-    if len < 100_000 {
+    Ok(path)
+}
+
+/// An installer that passed `verify`. Only such a file can be run.
+pub struct Installer(PathBuf);
+
+/// Make sure the file is the installer the release lists in its checksums.
+pub fn verify(u: &Update, path: PathBuf) -> Result<Installer, String> {
+    if cfg!(debug_assertions) {
+        return rehearsal::step().map(|()| Installer(path));
+    }
+    let Some((base, name)) = u.url.rsplit_once('/') else { return Err("The release has an unexpected download link.".into()) };
+    match http_get(&format!("{base}/SHA256SUMS.txt"))? {
+        (200, sums) => check_file(&path, name, &String::from_utf8_lossy(&sums)).map(|()| Installer(path)),
+        (status, _) => Err(format!("The checksums of the release could not be read (HTTP {status}).")),
+    }
+}
+
+fn check_file(path: &Path, name: &str, sums: &str) -> Result<(), String> {
+    let data = std::fs::read(path).map_err(|_| "Could not read the downloaded installer.".to_string())?;
+    if data.len() < 100_000 {
         return Err("The downloaded installer is too small.".into());
     }
-    use std::io::Read;
-    let mut head = [0u8; 2];
-    std::fs::File::open(&path)
-        .and_then(|mut f| f.read_exact(&mut head))
-        .map_err(|_| "Could not read the downloaded installer.".to_string())?;
-    if &head != b"MZ" {
+    if !data.starts_with(b"MZ") {
         return Err("The downloaded file is not a Windows installer.".into());
     }
-    Ok(path)
+    let Some(wanted) = sums.lines().filter_map(|l| l.split_once("  ")).find(|(_, n)| n.trim() == name).map(|(hash, _)| hash.trim()) else {
+        return Err("The release has no checksum for the installer.".into());
+    };
+    let hash: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
+    if !hash.eq_ignore_ascii_case(wanted) {
+        let _ = std::fs::remove_file(path);
+        return Err("The downloaded installer is damaged or was changed. It was deleted.".into());
+    }
+    Ok(())
 }
 
 /// Marker file that Setup writes before it asks running termshare windows to close.
@@ -310,6 +230,10 @@ fn setup_marker_path() -> PathBuf {
 
 /// True while termshare Setup is closing apps to install an update.
 pub fn setup_is_closing_apps() -> bool {
+    // Setup that runs behind this copy's back is no reason to close without asking.
+    if INSTALLING.load(Ordering::SeqCst) {
+        return false;
+    }
     let Ok(meta) = std::fs::metadata(setup_marker_path()) else {
         return false;
     };
@@ -319,27 +243,70 @@ pub fn setup_is_closing_apps() -> bool {
         .is_some_and(|age| age < std::time::Duration::from_secs(600))
 }
 
-fn run_installer(path: &Path) -> Result<(), String> {
+static INSTALLING: AtomicBool = AtomicBool::new(false);
+
+/// This copy was put here by the installer. A portable copy is never replaced unasked.
+pub fn installed() -> bool {
+    std::env::current_exe().is_ok_and(|exe| exe.with_file_name("unins000.exe").exists())
+}
+
+/// Run the installer and wait for it. The app keeps running with its sessions.
+pub fn install(installer: &Installer) -> Result<(), String> {
+    if cfg!(debug_assertions) {
+        return rehearsal::step();
+    }
     // Windows lets a running exe be renamed. Move the running app aside so
     // Setup can write the new termshare.exe while this process keeps running
     // with its live sessions. The old file is removed on the next launch.
     let exe = std::env::current_exe().map_err(|e| format!("Could not find the running app: {e}"))?;
     let old = exe.with_file_name(format!("termshare.old.{}.exe", std::process::id()));
-    if let Err(e) = std::fs::rename(&exe, &old) {
-        return Err(format!("Could not prepare the app for the update: {e}"));
-    }
-    let mut cmd = Command::new(path);
+    std::fs::rename(&exe, &old).map_err(|e| format!("Could not prepare the app for the update: {e}"))?;
+    let mut cmd = Command::new(&installer.0);
     // Per-user silent install. No RELAUNCH: the running app stays alive and the
     // new version starts the next time the user opens termshare.
     cmd.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/FORCECLOSEAPPLICATIONS"]);
     hide_console(&mut cmd);
-    match cmd.spawn() {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            // Put the app back if Setup could not start.
-            let _ = std::fs::rename(&old, &exe);
-            Err(format!("Could not start the installer: {e}"))
+    INSTALLING.store(true, Ordering::SeqCst);
+    let ran = cmd.status();
+    INSTALLING.store(false, Ordering::SeqCst);
+    // Setup failed, or it installs to another folder than this copy runs from.
+    if !exe.exists() {
+        let _ = std::fs::rename(&old, &exe);
+    }
+    match ran {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("The installer stopped with an error ({}).", s.code().unwrap_or(-1))),
+        Err(e) => Err(format!("Could not start the installer: {e}")),
+    }
+}
+
+/// What debug builds do instead: TERMSHARE_FAKE_UPDATE names a version, and every step
+/// only takes time. The version "fail" ends with an error.
+mod rehearsal {
+    use super::Update;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    fn fake() -> Option<String> {
+        std::env::var("TERMSHARE_FAKE_UPDATE").ok().filter(|v| !v.is_empty())
+    }
+
+    pub fn latest() -> Result<Option<Update>, String> {
+        step()?;
+        Ok(fake().map(|version| Update { version, url: String::new(), size: 18_400_000 }))
+    }
+
+    pub fn download(u: &Update, progress: impl Fn(u64)) -> Result<PathBuf, String> {
+        for i in 0..10 {
+            progress(u.size / 10 * i);
+            std::thread::sleep(Duration::from_millis(200));
         }
+        Ok(PathBuf::new())
+    }
+
+    pub fn step() -> Result<(), String> {
+        std::thread::sleep(Duration::from_millis(700));
+        if fake().as_deref() == Some("fail") { Err("Network request failed (no connection)".into()) } else { Ok(()) }
     }
 }
 
@@ -373,7 +340,7 @@ mod tests {
     fn newer_release_is_offered() {
         let body = release_json("v0.7.0", &[("termshare-0.7.0-windows-x64-portable.zip", "https://example.com/z.zip"), ("termshare-setup-0.7.0.exe", URL), ("SHA256SUMS.txt", "https://example.com/s.txt")]);
         let got = parse_release(body.as_bytes(), "0.6.0").unwrap();
-        assert_eq!(got, Some(("0.7.0".into(), URL.into())));
+        assert_eq!(got, Some(Update { version: "0.7.0".into(), url: URL.into(), size: 0 }));
     }
 
     #[test]
@@ -392,6 +359,24 @@ mod tests {
     fn foreign_download_link_is_rejected() {
         let body = release_json("v0.7.0", &[("termshare-setup-0.7.0.exe", "https://evil.example/termshare-setup-0.7.0.exe")]);
         assert!(parse_release(body.as_bytes(), "0.6.0").is_err());
+    }
+
+    #[test]
+    fn only_the_listed_installer_passes() {
+        let path = crate::settings::data_dir().join("setup.exe");
+        let mut data = b"MZ".to_vec();
+        data.resize(200_000, 7);
+        let sum = |d: &[u8]| Sha256::digest(d).iter().map(|b| format!("{b:02X}")).collect::<String>();
+        let sums = format!("{}  other.zip\r\n{}  setup.exe\r\n", sum(b"x"), sum(&data));
+        std::fs::write(&path, &data).unwrap();
+        assert_eq!(check_file(&path, "setup.exe", &sums), Ok(()));
+        assert!(check_file(&path, "missing.exe", &sums).is_err());
+        data[150_000] = 8;
+        std::fs::write(&path, &data).unwrap();
+        assert!(check_file(&path, "setup.exe", &sums).is_err());
+        assert!(!path.exists(), "a changed installer does not stay");
+        std::fs::write(&path, b"<html>").unwrap();
+        assert!(check_file(&path, "setup.exe", &sums).is_err());
     }
 
     #[test]

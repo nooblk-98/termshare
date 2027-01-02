@@ -4,9 +4,10 @@
 use crate::hub::Hub;
 use crate::{settings, state};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
+use tauri::window::Color;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
@@ -26,6 +27,7 @@ pub fn create(app: &App, hub: &Arc<Hub>) -> tauri::Result<()> {
         .zoom_hotkeys_enabled(false)
         // Shown by the page once it has drawn itself, so there is no white flash.
         .visible(false)
+        .background_color(background(&st.app_theme))
         .on_navigation(|url| matches!(url.scheme(), "tauri") || url.host_str().is_some_and(|h| h == "tauri.localhost" || (cfg!(debug_assertions) && h == "localhost")));
     if std::env::var("TERMSHARE_DATA").is_ok() {
         b = b.data_directory(settings::data_dir().join("webview"));
@@ -42,7 +44,28 @@ pub fn create(app: &App, hub: &Arc<Hub>) -> tauri::Result<()> {
     watch_window(&win, hub);
     tray(app, hub)?;
     feed_page(app.handle(), hub);
+    // A page that fails to load must not leave an invisible window.
+    let app = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        if !SHOWN.swap(true, Ordering::SeqCst) {
+            show(&app);
+        }
+    });
     Ok(())
+}
+
+/// The window was shown once.
+static SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// Window background of a theme (see theme.ts), for the moments before the page draws.
+fn background(theme: &str) -> Color {
+    match theme {
+        "paper" => Color(0xEE, 0xF1, 0xF5, 255),
+        "spruce" => Color(0x10, 0x21, 0x1F, 255),
+        "high-contrast" => Color(0, 0, 0, 255),
+        _ => Color(0x17, 0x1A, 0x20, 255),
+    }
 }
 
 /// A window left on a screen that is no longer connected would be out of reach.
@@ -61,12 +84,26 @@ pub fn show(app: &AppHandle) {
     }
 }
 
+pub fn hide(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.hide();
+    }
+}
+
+/// The window is on screen.
+pub fn is_seen(app: &AppHandle) -> bool {
+    app.get_webview_window(MAIN).is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
+}
+
 fn watch_window(win: &WebviewWindow, hub: &Arc<Hub>) {
     let (w, hub) = (win.clone(), hub.clone());
     // Number of the last move or resize; the place is saved once they stop.
     let moves = Arc::new(AtomicU64::new(0));
     win.on_window_event(move |ev| match ev {
-        WindowEvent::Focused(on) => hub.window_focused.store(*on, Ordering::SeqCst),
+        WindowEvent::Focused(on) => {
+            hub.window_focused.store(*on, Ordering::SeqCst);
+            hub.wake();
+        }
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
             let n = moves.fetch_add(1, Ordering::SeqCst) + 1;
             let (w, hub, moves) = (w.clone(), hub.clone(), moves.clone());
@@ -80,9 +117,15 @@ fn watch_window(win: &WebviewWindow, hub: &Arc<Hub>) {
         WindowEvent::CloseRequested { api, .. } => {
             save_place(&w, &hub);
             let to_tray = hub.settings.lock().unwrap_or_else(|e| e.into_inner()).close_to_tray;
-            if to_tray && !hub.quit_requested.load(Ordering::SeqCst) && !crate::update::setup_is_closing_apps() {
-                api.prevent_close();
+            // The installer never waits for an answer.
+            if hub.quit_requested.load(Ordering::SeqCst) || crate::update::setup_is_closing_apps() {
+                return;
+            }
+            api.prevent_close();
+            if to_tray {
                 let _ = w.hide();
+            } else {
+                crate::closing::request(w.app_handle(), &hub);
             }
         }
         _ => {}
@@ -122,10 +165,7 @@ fn tray(app: &App, hub: &Arc<Hub>) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, ev| match ev.id().as_ref() {
             "show" => show(app),
-            _ => {
-                hub.quit_requested.store(true, Ordering::SeqCst);
-                app.exit(0);
-            }
+            _ => crate::closing::request(app, &hub),
         })
         .on_tray_icon_event(|tray, ev| {
             if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
@@ -148,6 +188,7 @@ fn feed_page(app: &AppHandle, hub: &Arc<Hub>) {
             for id in hub.end_expired_access() {
                 let _ = app.emit("access-ended", id);
             }
+            hub.notify.tick(&hub);
             let v = hub.settings_version.load(Ordering::SeqCst);
             if version != Some(v) {
                 version = Some(v);
@@ -166,6 +207,7 @@ fn feed_page(app: &AppHandle, hub: &Arc<Hub>) {
 /// The page is drawn and can be seen.
 #[tauri::command]
 pub fn page_ready(window: WebviewWindow) {
+    SHOWN.store(true, Ordering::SeqCst);
     let _ = window.show();
     let _ = window.set_focus();
 }

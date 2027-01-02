@@ -343,6 +343,8 @@ pub struct Session {
     io: Mutex<Option<Io>>,
     size: Mutex<(u16, u16)>,
     last_human: Mutex<Instant>,
+    /// When Enter was pressed last, until the prompt comes back.
+    entered: Mutex<Option<Instant>>,
     input: Mutex<InputState>,
     holder: Mutex<Holder>,
     /// Held while an agent command runs, so two agents cannot mix their input.
@@ -361,6 +363,9 @@ impl Session {
     pub fn write(&self, data: &[u8]) {
         let offset = self.raw.lock().unwrap_or_else(|e| e.into_inner()).total();
         self.input.lock().unwrap_or_else(|e| e.into_inner()).note(data, offset);
+        if data.contains(&b'\r') {
+            *self.entered.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        }
         self.write_reply(data);
     }
 
@@ -553,16 +558,6 @@ fn describe_screen(s: &vt100::Screen, alive: bool) -> String {
     format!("{}\n--- cursor: row {row}, col {col} | {state} ---", s.contents().trim_end())
 }
 
-/// Toast text keeps the risk headline for destructive commands (the sidebar
-/// card already shows the risk label separately).
-pub fn approval_toast_text(class: &Class, what: &str) -> String {
-    match class {
-        Class::Dangerous(why) => format!("DANGEROUS ({why}): {what}"),
-        Class::ReadOnly => format!("Read-only: {what}"),
-        Class::Normal => what.to_string(),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
     Once,
@@ -658,7 +653,10 @@ pub struct Hub {
     /// Goes up with every saved change to the settings.
     pub settings_version: AtomicU64,
     next_log_id: AtomicU64,
+    next_approval: AtomicU32,
+    /// The list of open sessions is not saved now: they are being opened again, or the app is closing.
     restoring: AtomicBool,
+    pub notify: crate::notify::Notifier,
 }
 
 impl Hub {
@@ -683,7 +681,9 @@ impl Hub {
             no_approval_flag: AtomicBool::new(false),
             settings_version: AtomicU64::new(0),
             next_log_id: AtomicU64::new(1),
+            next_approval: AtomicU32::new(1),
             restoring: AtomicBool::new(false),
+            notify: Default::default(),
         })
     }
 
@@ -974,6 +974,19 @@ impl Hub {
         self.persist();
     }
 
+    /// End everything before the app closes. The list of open sessions stays saved.
+    pub fn shut_down(&self) {
+        self.restoring.store(true, Ordering::SeqCst);
+        self.paused.store(true, Ordering::SeqCst);
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.clients.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        for s in self.sessions() {
+            s.closed.store(true, Ordering::SeqCst);
+            s.kill();
+        }
+        self.notify.clear();
+    }
+
     pub fn rename(&self, id: u32, title: &str) {
         if let Some(s) = self.get(id) {
             let t = title.trim();
@@ -999,8 +1012,7 @@ impl Hub {
     }
 
     /// Re-open the sessions of the previous run, under the profile their host has now.
-    pub fn restore(self: &Arc<Self>) {
-        let list = self.settings.lock().unwrap_or_else(|e| e.into_inner()).last_sessions.clone();
+    pub fn restore(self: &Arc<Self>, list: Vec<SavedSession>) {
         self.restoring.store(true, Ordering::SeqCst);
         for s in list {
             // Older builds saved the raw ssh arguments as the title; treat that as
@@ -1107,6 +1119,7 @@ impl Hub {
             io: Mutex::new(None),
             size: Mutex::new((cols, rows)),
             last_human: Mutex::new(long_ago),
+            entered: Mutex::new(None),
             input: Mutex::new(InputState::default()),
             holder: Mutex::new(Holder::default()),
             run_lock: tokio::sync::Mutex::new(()),
@@ -1211,6 +1224,13 @@ impl Hub {
                                 if ev.len() > 64 {
                                     ev.remove(0);
                                 }
+                                drop(ev);
+                                // Agent commands are reported by `run_command`, with their text.
+                                if let Some(at) = s.entered.lock().unwrap_or_else(|e| e.into_inner()).take()
+                                    && s.running().is_none()
+                                {
+                                    hub.notify.finished(&hub, &s, None, at.elapsed(), Some(code));
+                                }
                             }
                         }
                         let keep = joined.len().min(24);
@@ -1289,6 +1309,10 @@ impl Hub {
                 }
             });
         } else {
+            let tries = s.attempts.load(Ordering::SeqCst);
+            if tries > 0 {
+                self.notify.lost(self, s, tries);
+            }
             s.feed_local("\r\n\x1b[2m[termshare] session ended\x1b[0m\r\n");
         }
     }
@@ -1328,17 +1352,10 @@ impl Hub {
             return Some(what);
         }
         let (tx, rx) = oneshot::channel();
-        let toast_text = approval_toast_text(&class, &what);
-        let id = {
-            let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            let id = p.iter().map(|x| x.id).max().unwrap_or(0) + 1;
-            p.push(Pending { id, session, agent: agent.to_string(), what: what.clone(), class, ruling, editable, since: Instant::now(), tx: Some(tx) });
-            id
-        };
+        // Never used twice, so a late answer cannot hit another request.
+        let id = self.next_approval.fetch_add(1, Ordering::SeqCst);
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).push(Pending { id, session, agent: agent.to_string(), what: what.clone(), class, ruling, editable, since: Instant::now(), tx: Some(tx) });
         self.wake();
-        if self.settings.lock().unwrap_or_else(|e| e.into_inner()).notifications && !self.window_focused.load(Ordering::SeqCst) {
-            crate::notify::approval_needed(agent, &toast_text);
-        }
         let decision = match tokio::time::timeout(Duration::from_secs(180), rx).await {
             Ok(Ok(d)) => d,
             _ => Decision::Deny,
@@ -1546,6 +1563,9 @@ impl Hub {
                 tokio::time::sleep(Duration::from_millis(80)).await;
             }
         };
+        if let Some(r) = s.running().filter(|r| result.done && r.stopped_at.is_none()) {
+            self.notify.finished(self, s, Some(cmd), r.started.elapsed(), result.code);
+        }
         let was_stopped = s.running.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|r| r.stopped_at.is_some());
         *s.running.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let mut result = result;
@@ -1891,14 +1911,6 @@ mod tests {
             h.current = Some(("a".into(), past));
             assert!(h.free_for("b"));
         }
-    }
-
-    #[test]
-    fn approval_toast_includes_risk_for_dangerous_commands() {
-        let dangerous = Class::Dangerous("recursive delete of /".into());
-        assert_eq!(approval_toast_text(&dangerous, "rm -rf /tmp/x"), "DANGEROUS (recursive delete of /): rm -rf /tmp/x");
-        assert_eq!(approval_toast_text(&Class::ReadOnly, "df -h"), "Read-only: df -h");
-        assert_eq!(approval_toast_text(&Class::Normal, "touch x"), "touch x");
     }
 
     #[test]
