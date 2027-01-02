@@ -1,7 +1,10 @@
-// Saved passwords and the vault. Passwords only go to the Rust side, never back.
+// Saved passwords and the vault. A password comes back from the Rust side in one way only,
+// `reveal`, which runs the check the user chose.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { Method } from "../bindings/Method";
+import type { Protection } from "../bindings/Protection";
 import type { SavedSecret } from "../bindings/SavedSecret";
 import type { SecretPlace } from "../bindings/SecretPlace";
 import type { SyncReport } from "../bindings/SyncReport";
@@ -24,10 +27,17 @@ export const vault = {
   setLockTime: (minutes: number | null) => invoke("set_lock_time", { minutes }),
 
   forget: (credential: number) => invoke("forget_secret", { credential }),
-  move: (credential: number, place: SecretPlace) => invoke("move_secret", { credential, place }),
+  move: (credential: number, place: SecretPlace, proof: string | null) => invoke("move_secret", { credential, place, proof }),
   keepNew: (place: SecretPlace) => invoke("set_keep_new", { place }),
 
-  syncConnect: (password: string) => invoke("sync_connect", { password }),
+  protection: () => invoke<Protection>("protection"),
+  /** `proof` passes the check that is on now. */
+  protect: (method: Method, next: string | null, proof: string | null) => invoke("set_protection", { method, new: next, proof }),
+  protectionOffAsAdmin: () => invoke("protection_off_as_admin"),
+  reveal: (credential: number, proof: string | null) => invoke<string>("reveal_secret", { credential, proof }),
+  copy: (credential: number, proof: string | null) => invoke("copy_saved_secret", { credential, proof }),
+
+  syncConnect: (password: string, proof: string | null) => invoke("sync_connect", { password, proof }),
   syncStop: () => invoke("sync_stop"),
   sync: () => invoke<SyncReport>("sync_vault"),
 };

@@ -28,10 +28,11 @@ tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "
 ts-rs = "12.0.1"
 vt100 = "0.18.1"
 zeroize = "1.9.2"
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
-windows = { version = "0.62.2", features = ["Data_Xml_Dom", "Foundation_Collections", "UI_Notifications", "Win32_System_Registry", "Win32_System_RemoteDesktop"] }
+windows = { version = "0.62.2", features = ["Data_Xml_Dom", "Foundation_Collections", "UI_Notifications", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_Foundation", "Win32_Networking_WindowsWebServices", "Win32_Security", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 tauri-build = "2.8.1"

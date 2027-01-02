@@ -4,6 +4,7 @@
   import type { Auth } from "../bindings/Auth";
   import type { Credential } from "../bindings/Credential";
   import type { SecretPlace } from "../bindings/SecretPlace";
+  import SavedPassword from "../vault/SavedPassword.svelte";
   import { hostsApi, type SecretState } from "./api";
   import { SIGN_IN } from "./inherit";
 
@@ -97,7 +98,11 @@
   </label>
   {#if place !== "ask"}
     {#if has}
-      <div class="kept"><span class="grow">{word} saved{kept === "locked" ? " in the locked vault" : ""}</span><button type="button" class="link" onclick={() => (replacing = true)}>Replace</button><button type="button" class="link" onclick={forget}>Forget</button></div>
+      <div class="kept">
+        <span class="grow">{word} saved{kept === "locked" ? " in the locked vault" : ""}</span>
+        <SavedPassword credential={saved!.id} {word} inVault={place === "vault"} />
+        <button type="button" class="link" onclick={() => (replacing = true)}>Replace</button><button type="button" class="link" onclick={forget}>Forget</button>
+      </div>
     {:else}
       <label class="labelled"><span>{same && kept === "saved" ? `New ${word.toLowerCase()}` : word}</span><input class="field" type="password" autocomplete="new-password" placeholder="Leave empty to type it when you connect" bind:value={secret} /></label>
     {/if}
@@ -108,6 +113,6 @@
 <style>
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .field.mono { font-size: 13px; }
-  .kept { min-height: 36px; display: flex; align-items: center; gap: 14px; }
+  .kept { min-height: 36px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
   .error { color: var(--no); font-size: 13px; }
 </style>

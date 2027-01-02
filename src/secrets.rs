@@ -1,7 +1,11 @@
 //! Passwords and key passphrases. They are kept in the system's credential store or
 //! in the encrypted vault, and never in settings, logs, recordings or exports.
 
+pub mod admin;
 mod bitwarden;
+pub mod guard;
+#[cfg(windows)]
+pub mod hello;
 mod sync;
 mod system;
 mod vault;
@@ -10,6 +14,7 @@ use crate::library::{Id, SecretPlace};
 use serde::Deserialize;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 pub use sync::{Login, SyncReport};
@@ -81,6 +86,12 @@ const LONGEST: usize = 4096;
 pub struct Secrets {
     system: system::Store,
     vault: Mutex<Vault>,
+    guard: Mutex<guard::Guard>,
+    /// The password last put on the clipboard, until it is taken off again.
+    copied: Mutex<Option<(u64, Secret)>>,
+    copies: AtomicU64,
+    /// Names this settings folder, for passkeys.
+    pub folder: String,
 }
 
 impl Default for Secrets {
@@ -90,8 +101,50 @@ impl Default for Secrets {
 }
 
 impl Secrets {
-    fn at(dir: PathBuf) -> Secrets {
-        Secrets { system: system::Store::new(&dir), vault: Mutex::new(Vault::at(dir.join("vault.bin"))) }
+    pub(crate) fn at(dir: PathBuf) -> Secrets {
+        Secrets {
+            system: system::Store::new(&dir),
+            vault: Mutex::new(Vault::at(dir.join("vault.bin"))),
+            guard: Mutex::new(guard::Guard::new(&dir)),
+            copied: Mutex::default(),
+            copies: AtomicU64::new(0),
+            folder: dir.to_string_lossy().into(),
+        }
+    }
+
+    /// The check before a password is shown. One caller at a time, so guesses cannot run side by side.
+    pub fn guard(&self) -> MutexGuard<'_, guard::Guard> {
+        self.guard.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Remember a password that was put on the clipboard. The number goes to `uncopy`.
+    pub fn copied(&self, secret: Secret) -> u64 {
+        let number = self.copies.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.copied.lock().unwrap_or_else(|e| e.into_inner()) = Some((number, secret));
+        number
+    }
+
+    /// Take the copied password off the clipboard, if it is still what is there.
+    /// With a number, only when nothing was copied after it.
+    pub fn uncopy(&self, number: Option<u64>) {
+        self.uncopy_with(number, || {
+            let clipboard = arboard::Clipboard::new().ok();
+            clipboard.map(|mut c| move |secret: &str| {
+                if c.get_text().is_ok_and(|now| now == secret) {
+                    let _ = c.clear();
+                }
+            })
+        });
+    }
+
+    fn uncopy_with<F: FnOnce(&str)>(&self, number: Option<u64>, clipboard: impl FnOnce() -> Option<F>) {
+        let mut copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
+        if copied.as_ref().is_some_and(|(n, _)| number.is_none_or(|want| want == *n))
+            && let Some((_, secret)) = copied.take()
+            && let Some(clear) = clipboard()
+        {
+            clear(secret.expose());
+        }
     }
 
     fn vault(&self) -> MutexGuard<'_, Vault> {
@@ -309,6 +362,21 @@ pub(crate) mod tests {
         assert!(secrets.lock_if_idle(Some(0)));
         assert!(!secrets.vault_open());
         assert!(!secrets.lock_if_idle(Some(0)), "only once");
+    }
+
+    #[test]
+    fn only_the_latest_copy_is_taken_off_the_clipboard() {
+        let secrets = Secrets::at(temp_dir("copy"));
+        let (a, b) = (random_secret(), random_secret());
+        let first = secrets.copied(a);
+        let second = secrets.copied(b.clone());
+        let cleared = std::cell::RefCell::new(vec![]);
+        let clipboard = || Some(|s: &str| cleared.borrow_mut().push(s.to_string()));
+        secrets.uncopy_with(Some(first), clipboard);
+        assert!(cleared.borrow().is_empty(), "the newer one keeps its own time");
+        secrets.uncopy_with(Some(second), clipboard);
+        secrets.uncopy_with(None, clipboard);
+        assert_eq!(*cleared.borrow(), [b.expose()]);
     }
 
     #[test]
