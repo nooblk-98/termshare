@@ -147,7 +147,7 @@
             <td class="where">{r.host}</td>
             <td>
               <div class={["what pick", { mono: r.outcome }]} title={r.text.length > 300 ? r.text.slice(0, 2000) : undefined}>{r.text}</div>
-              {#if r.agent && (agents.length || !r.outcome)}<div class="by">{r.agent}</div>{/if}
+              {#if r.agent}<div class="by">{r.agent}</div>{/if}
             </td>
             <td>
               {#if r.outcome}
