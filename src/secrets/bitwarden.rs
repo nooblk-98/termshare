@@ -240,7 +240,7 @@ fn base64(text: &[u8]) -> Zeroizing<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{random_secret, temp_dir};
+    use super::super::tests::random_secret;
     use super::*;
 
     #[test]
@@ -279,7 +279,7 @@ mod tests {
     /// A stand-in for `bw`: answers from files and writes down how it was called.
     #[cfg(windows)]
     fn stand_in(answers: &[(&str, Value)]) -> (Bitwarden, PathBuf) {
-        let dir = temp_dir("bw");
+        let dir = super::super::tests::temp_dir("bw");
         let script = "@echo off\r\n>>\"%~dp0args.txt\" echo %*\r\n\
             if \"%1\"==\"create\" findstr \"^\" >\"%~dp0input.txt\"\r\n\
             if \"%1\"==\"edit\" findstr \"^\" >\"%~dp0input.txt\"\r\n\
