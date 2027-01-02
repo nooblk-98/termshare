@@ -181,7 +181,10 @@ export class SessionTerminal implements TerminalHandle {
     clearTimeout(this.#resizeTimer);
     this.#resizeTimer = window.setTimeout(() => {
       if (this.#closed || !this.box.offsetWidth) return;
+      const { cols } = this.#term;
       this.#fit.fit();
+      // Lines wrap anew, so the marked places now hold other letters.
+      if (this.#term.cols !== cols) for (const m of this.#marks.splice(0)) m.marker.dispose();
       void api.resizeTerminal(this.id, this.#term.cols, this.#term.rows).catch(() => {});
     }, 60);
   }
