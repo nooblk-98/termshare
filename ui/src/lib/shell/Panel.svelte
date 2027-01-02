@@ -49,7 +49,7 @@
     <div class="log">
       {#each log as t (t.id)}
         <div class="entry">
-          <span class="mono pick">{t.cmd ?? t.text}</span>
+          <span class="mono pick">{t.cmd ?? (t.agent ? `${t.agent} ${t.text}` : t.text)}</span>
           <span class="row between"><span class={t.tone}>{t.mark}</span><span class="mut">{t.time.slice(0, 5)}</span></span>
         </div>
       {:else}
