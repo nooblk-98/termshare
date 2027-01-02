@@ -12,9 +12,16 @@
   let check = $state.raw<Check | null>(null);
   let timer = 0;
 
+  /** The window lost focus while the check ran. */
+  let left = false;
+
   function hide() {
     clearTimeout(timer);
     shown = "";
+  }
+  function blur() {
+    left = true;
+    hide();
   }
   $effect(() => hide);
 
@@ -24,7 +31,10 @@
     if (shown) return hide();
     if (inVault && !(await app.unlockVault())) return;
     check = await checked(`View the ${what}`, "View", async (proof) => {
+      left = false;
       const password = await vault.reveal(credential, proof);
+      // Windows takes the focus for a passkey. After typing, losing it means they left.
+      if (left && proof !== null) return;
       hide();
       shown = password;
       timer = window.setTimeout(hide, 30_000);
@@ -40,7 +50,7 @@
   }
 </script>
 
-<svelte:window onblur={hide} />
+<svelte:window onblur={blur} />
 
 <button type="button" class="link" aria-label="{shown ? 'Hide' : 'View'} the {what}" onclick={view}>{shown ? "Hide" : "View"}</button>
 <button type="button" class="link" aria-label="Copy the {what}" onclick={copy}>Copy</button>

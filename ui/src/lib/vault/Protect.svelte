@@ -66,7 +66,7 @@
     }
     const proof = typedNow ? present : null;
     present = "";
-    void run(() => vault.protect(method, typedNew ? next : null, proof), method === "off" ? "Passwords are shown without asking." : `termshare now asks for your ${NAMES[method].toLowerCase()}.`);
+    void run(() => vault.protect(method, typedNew ? next : null, proof), method === "off" ? "Passwords are shown without asking." : `termshare now asks for your ${method === "pin" ? "PIN" : NAMES[method].toLowerCase()}.`);
   }
 
   function admin() {
@@ -85,7 +85,7 @@
     <div class="setting">
       <Segmented label="Ask before showing passwords" value={now} {options} change={(m) => m !== now && ask(m)} />
       <span class="grow"></span>
-      {#if now !== "off"}<button class="btn small" onclick={() => ask(now)}>New {NAMES[now].toLowerCase()}</button>{/if}
+      {#if now !== "off"}<button class="btn small" onclick={() => ask(now)}>New {now === "pin" ? "PIN" : NAMES[now].toLowerCase()}</button>{/if}
     </div>
   {:else if info}
     <div class="setting">
@@ -102,7 +102,7 @@
 
 {#if asked}
   <Modal
-    title={asked === now ? `New ${NAMES[asked].toLowerCase()}` : asked === "off" ? "Stop asking?" : `Ask for a ${NAMES[asked].toLowerCase()}`}
+    title={asked === now ? `New ${asked === "pin" ? "PIN" : NAMES[asked].toLowerCase()}` : asked === "off" ? "Stop asking?" : `Ask for a ${asked === "pin" ? "PIN" : NAMES[asked].toLowerCase()}`}
     {close}
     submit={confirm}
     action={asked === "off" ? "Turn off" : busy ? "Working…" : asked === "passkey" ? "Continue" : "Save"}
