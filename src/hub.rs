@@ -2,6 +2,7 @@
 //! between the human (GUI) and AI agents (MCP). Every session keeps a vt100
 //! screen model plus a raw output log so both sides see the same shell.
 
+use crate::connection::Conn;
 use crate::reuse::{self, HOLD, InputState};
 use crate::safety::Class;
 use crate::library::{Id, Origin};
@@ -348,8 +349,9 @@ pub struct Session {
     /// Held while an agent command runs, so two agents cannot mix their input.
     pub run_lock: tokio::sync::Mutex<()>,
     born: Mutex<Instant>,
-    attempts: AtomicU32,
     recorder: Mutex<Option<Recorder>>,
+    /// `None` for a local shell.
+    pub conn: Option<Mutex<Conn>>,
 }
 
 impl Session {
@@ -375,7 +377,17 @@ impl Session {
     /// Keystrokes typed by the human: also marks "the human is typing".
     pub fn write_human(&self, data: &[u8]) {
         *self.last_human.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        self.human_typed(data);
         self.write(data);
+    }
+
+    /// Typed for an agent: never while ssh is signing in, as it would answer its questions.
+    fn write_agent(&self, data: &[u8]) -> bool {
+        let ok = !self.signing_in();
+        if ok {
+            self.write(data);
+        }
+        ok
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
@@ -423,7 +435,7 @@ impl Session {
         at
     }
 
-    fn feed_local(&self, text: &str) {
+    pub(crate) fn feed_local(&self, text: &str) {
         self.push_output(text.as_bytes());
         self.parser.lock().unwrap_or_else(|e| e.into_inner()).process(text.as_bytes());
     }
@@ -438,7 +450,7 @@ impl Session {
 
     /// Nothing runs here: the session's own shell waits at an empty prompt.
     pub fn is_idle(&self) -> bool {
-        if !self.alive.load(Ordering::SeqCst) || self.run_lock.try_lock().is_err() || self.is_typing() {
+        if !self.alive.load(Ordering::SeqCst) || self.run_lock.try_lock().is_err() || self.is_typing() || self.signing_in() {
             return false;
         }
         let line = self.cursor_line();
@@ -659,6 +671,8 @@ pub struct Hub {
     pub settings_version: AtomicU64,
     next_log_id: AtomicU64,
     restoring: AtomicBool,
+    /// The ssh client. Debug builds may name another one in TERMSHARE_SSH, for tests.
+    pub ssh_program: String,
 }
 
 impl Hub {
@@ -684,6 +698,7 @@ impl Hub {
             settings_version: AtomicU64::new(0),
             next_log_id: AtomicU64::new(1),
             restoring: AtomicBool::new(false),
+            ssh_program: std::env::var("TERMSHARE_SSH").ok().filter(|p| cfg!(debug_assertions) && !p.is_empty()).unwrap_or_else(|| "ssh".into()),
         })
     }
 
@@ -971,6 +986,8 @@ impl Hub {
             s.kill();
         }
         self.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|s| s.id != id);
+        // A connection that was closed half way leaves its log behind.
+        crate::connection::remove_logs(id);
         self.persist();
     }
 
@@ -1073,6 +1090,7 @@ impl Hub {
             _ => "local shell".to_string(),
         };
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let conn = ssh_args.as_deref().map(|a| Mutex::new(Conn::new(a)));
         let long_ago = Instant::now().checked_sub(Duration::from_secs(60)).unwrap_or_else(Instant::now);
         let session = Arc::new(Session {
             id,
@@ -1111,8 +1129,8 @@ impl Hub {
             holder: Mutex::new(Holder::default()),
             run_lock: tokio::sync::Mutex::new(()),
             born: Mutex::new(Instant::now()),
-            attempts: AtomicU32::new(0),
             recorder: Mutex::new(None),
+            conn,
         });
         session.set_profile(&self.profile(&o.profile));
         self.attach(&session)?;
@@ -1124,10 +1142,14 @@ impl Hub {
     /// Manual "Reconnect" for a session whose process ended.
     pub fn reconnect(self: &Arc<Self>, id: u32) {
         if let Some(s) = self.get(id)
+            && s.conn.is_some()
+        {
+            return self.reconnect_now(&s);
+        }
+        if let Some(s) = self.get(id)
             && !s.alive.load(Ordering::SeqCst)
         {
-            s.attempts.store(0, Ordering::SeqCst);
-            s.feed_local("\r\n\x1b[2m[termshare] reconnecting…\x1b[0m\r\n");
+            s.feed_local("\r\n\x1b[2m[termshare] starting again…\x1b[0m\r\n");
             if let Err(e) = self.attach(&s) {
                 s.feed_local(&format!("\x1b[31m[termshare] reconnect failed: {e}\x1b[0m\r\n"));
             }
@@ -1135,13 +1157,12 @@ impl Hub {
         }
     }
 
-    fn build_cmd(ssh_args: &Option<String>) -> CommandBuilder {
-        let mut cmd = match ssh_args {
-            Some(args) => {
-                let mut c = CommandBuilder::new("ssh");
-                for a in split_args(args) {
-                    c.arg(a);
-                }
+    fn build_cmd(&self, s: &Session) -> CommandBuilder {
+        let ssh = s.ssh_args.as_deref().zip(s.conn.as_ref());
+        let mut cmd = match ssh {
+            Some((args, conn)) => {
+                let mut c = CommandBuilder::new(&self.ssh_program);
+                c.args(conn.lock().unwrap_or_else(|e| e.into_inner()).begin(s.id, args));
                 c
             }
             None => {
@@ -1168,10 +1189,10 @@ impl Hub {
     }
 
     /// Start (or restart) the process behind a session and its reader thread.
-    fn attach(self: &Arc<Self>, s: &Arc<Session>) -> anyhow::Result<()> {
+    pub(crate) fn attach(self: &Arc<Self>, s: &Arc<Session>) -> anyhow::Result<()> {
         let (cols, rows) = *s.size.lock().unwrap_or_else(|e| e.into_inner());
         let pair = native_pty_system().openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
-        let child = pair.slave.spawn_command(Self::build_cmd(&s.ssh_args))?;
+        let child = pair.slave.spawn_command(self.build_cmd(s))?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
@@ -1185,9 +1206,10 @@ impl Hub {
         let record = self.settings.lock().unwrap_or_else(|e| e.into_inner()).record_sessions;
         *s.recorder.lock().unwrap_or_else(|e| e.into_inner()) = if record { Recorder::open(s.id, &s.name(), cols, rows) } else { None };
 
-        Self::close_when_ended(s, pid);
+        self.close_when_ended(s, pid);
         let hub = self.clone();
         let s = s.clone();
+        let round = s.round();
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             let mut carry: Vec<u8> = Vec::new();
@@ -1195,7 +1217,12 @@ impl Hub {
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let data = &buf[..n];
+                        // ssh writes its log before it shows a prompt, so read that first.
+                        if s.signing_in() {
+                            hub.observe(&s);
+                        }
+                        let shown = s.screened(&buf[..n]);
+                        let data: &[u8] = &shown;
                         let before = s.push_output(data);
                         if let Some(r) = s.recorder.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                             r.output(data);
@@ -1223,26 +1250,36 @@ impl Hub {
                             let (r, c) = p.screen().cursor_position();
                             drop(p);
                             s.write_reply(format!("\x1b[{};{}R", r + 1, c + 1).as_bytes());
+                        } else {
+                            drop(p);
+                        }
+                        if s.signing_in() {
+                            hub.observe(&s);
                         }
                         hub.wake();
                     }
                 }
             }
-            s.alive.store(false, Ordering::SeqCst);
-            hub.on_exit(&s);
-            hub.wake();
+            // Not when another process took over in the meantime.
+            if s.round() == round {
+                s.alive.store(false, Ordering::SeqCst);
+                hub.on_exit(&s);
+                hub.wake();
+            }
         });
         Ok(())
     }
 
     /// Close the terminal once its process has ended. ConPTY keeps the output open
     /// after that, so the reader alone would never learn that a connection is lost.
-    fn close_when_ended(s: &Arc<Session>, pid: Option<u32>) {
+    fn close_when_ended(self: &Arc<Self>, s: &Arc<Session>, pid: Option<u32>) {
         let s = Arc::downgrade(s);
+        let hub = self.clone();
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_millis(250));
                 let Some(s) = s.upgrade() else { return };
+                hub.observe(&s);
                 let mut io = s.io.lock().unwrap_or_else(|e| e.into_inner());
                 // Another process means the session was started again in the meantime.
                 let Some(now) = io.as_mut().filter(|io| io.child.process_id() == pid || io.child.process_id().is_none()) else { return };
@@ -1264,33 +1301,10 @@ impl Hub {
         if s.closed.load(Ordering::SeqCst) {
             return;
         }
-        let lived = s.born.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
-        if lived > Duration::from_secs(60) {
-            s.attempts.store(0, Ordering::SeqCst);
+        if s.conn.is_some() {
+            return self.connection_ended(s);
         }
-        let auto = self.settings.lock().unwrap_or_else(|e| e.into_inner()).auto_reconnect
-            && s.ssh_args.is_some()
-            && lived > Duration::from_secs(10)
-            && s.attempts.load(Ordering::SeqCst) < 3;
-        if auto {
-            let n = s.attempts.fetch_add(1, Ordering::SeqCst) + 1;
-            let wait = [2u64, 5, 10][(n as usize - 1).min(2)];
-            s.feed_local(&format!(
-                "\r\n\x1b[33m[termshare] connection lost; reconnecting in {wait}s (attempt {n}/3)…\x1b[0m\r\n"
-            ));
-            let (hub, s) = (self.clone(), s.clone());
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(wait));
-                if !s.closed.load(Ordering::SeqCst) && !s.alive.load(Ordering::SeqCst) {
-                    if let Err(e) = hub.attach(&s) {
-                        s.feed_local(&format!("\x1b[31m[termshare] reconnect failed: {e}\x1b[0m\r\n"));
-                    }
-                    hub.wake();
-                }
-            });
-        } else {
-            s.feed_local("\r\n\x1b[2m[termshare] session ended\x1b[0m\r\n");
-        }
+        s.feed_local("\r\n\x1b[2m[termshare] session ended\x1b[0m\r\n");
     }
 
     // ---------- approvals ----------
@@ -1413,7 +1427,9 @@ impl Hub {
         let delay = (2500 / n).clamp(2, 28);
         let mut buf = [0u8; 4];
         for ch in text.chars() {
-            s.write(ch.encode_utf8(&mut buf).as_bytes());
+            if !s.write_agent(ch.encode_utf8(&mut buf).as_bytes()) {
+                break;
+            }
             if ch != '\r' && ch != '\n' {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
@@ -1453,7 +1469,10 @@ impl Hub {
         }
         self.wait_idle(s).await;
         let start = s.raw.lock().unwrap_or_else(|e| e.into_inner()).total();
-        s.write(format!("{}\r", init_line(s.shell)).as_bytes());
+        if !s.write_agent(format!("{}\r", init_line(s.shell)).as_bytes()) {
+            s.hook.store(HOOK_NONE, Ordering::SeqCst);
+            return false;
+        }
         let deadline = Instant::now() + Duration::from_secs(4);
         let mut ok = false;
         while Instant::now() < deadline {
@@ -1522,8 +1541,10 @@ impl Hub {
                     let text = clean(&bytes[..upto.min(bytes.len())]);
                     break RunResult { output: trim_echo(&text, "", cmd), code: Some(ev.code), done: true, stopped: false };
                 }
-                if Instant::now() > deadline || !s.alive.load(Ordering::SeqCst) || stop_grace_over() {
+                if Instant::now() > deadline || !s.alive.load(Ordering::SeqCst) || s.signing_in() || stop_grace_over() {
                     let (bytes, _) = s.raw.lock().unwrap_or_else(|e| e.into_inner()).since(start);
+                    // What shows while ssh signs in again is not the agent's to read.
+                    let bytes = if s.signing_in() { vec![] } else { bytes };
                     break RunResult { output: trim_echo(&clean(&bytes), "", cmd), code: None, done: false, stopped: false };
                 }
                 tokio::time::sleep(Duration::from_millis(60)).await;
@@ -1532,7 +1553,7 @@ impl Hub {
             // Legacy path: type a printf marker after the command (POSIX shells only).
             let tag = format!("{:08x}", rand::random::<u32>());
             self.type_live(s, agent, &format!("{cmd}\r")).await;
-            s.write(format!(" printf '\\n__TS_END_%s_%d__\\n' {tag} $?\r").as_bytes());
+            s.write_agent(format!(" printf '\\n__TS_END_%s_%d__\\n' {tag} $?\r").as_bytes());
             let needle = format!("__TS_END_{tag}_");
             loop {
                 let (bytes, _) = s.raw.lock().unwrap_or_else(|e| e.into_inner()).since(start);
@@ -1540,7 +1561,8 @@ impl Hub {
                 if let Some((before, code)) = find_marker(&text, &needle) {
                     break RunResult { output: trim_echo(&before, &tag, cmd), code, done: true, stopped: false };
                 }
-                if Instant::now() > deadline || !s.alive.load(Ordering::SeqCst) || stop_grace_over() {
+                if Instant::now() > deadline || !s.alive.load(Ordering::SeqCst) || s.signing_in() || stop_grace_over() {
+                    let text = if s.signing_in() { String::new() } else { text };
                     break RunResult { output: trim_echo(&text, &tag, cmd), code: None, done: false, stopped: false };
                 }
                 tokio::time::sleep(Duration::from_millis(80)).await;
@@ -1581,6 +1603,9 @@ impl Hub {
         loop {
             let (bytes, _) = s.raw.lock().unwrap_or_else(|e| e.into_inner()).since(start);
             let text = clean(&bytes);
+            if s.signing_in() {
+                return (false, String::new());
+            }
             if text.contains(pattern) {
                 return (true, text);
             }

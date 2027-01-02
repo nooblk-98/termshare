@@ -3,6 +3,7 @@
 
 mod agent_setup;
 mod commands;
+mod connection;
 mod hub;
 mod library;
 mod mcp;
@@ -24,6 +25,7 @@ fn main() {
     settings::install_panic_hook();
     remove_old_versions();
     let crashed = settings::take_crash_flag();
+    connection::tidy();
     let cfg = settings::Settings::load();
     let port: u16 = std::env::var("TERMSHARE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(cfg.port);
 
@@ -92,6 +94,11 @@ fn main() {
             // hosts
             // profiles
             // connect
+            commands::connect::allow_weak,
+            commands::connect::answer_question,
+            commands::connect::replace_key,
+            commands::connect::retry_saved,
+            commands::connect::stop_retrying,
             // vault
             // setup
             // activity

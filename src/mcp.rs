@@ -364,6 +364,10 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
         return text("The user has paused AI access in termshare. Wait for them to resume it.", true);
     }
     let session = sid.and_then(|i| hub.get_shared(i));
+    // Passwords, codes and "is this the right server?" are for the user alone.
+    if matches!(name, "run_command" | "send_input" | "read_screen" | "read_output" | "wait_for") && session.as_ref().is_some_and(|s| s.signing_in()) {
+        return text("termshare is not signed in to this server yet, so you cannot read or type here. Only the user can answer what ssh asks. Wait, then try again.", true);
+    }
     let denied = || text("Denied by user (or timed out).", true);
 
     match name {
@@ -376,7 +380,8 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                     json!({
                         "id": s.id, "name": s.name(), "alive": s.alive.load(Ordering::SeqCst),
                         "read_only": s.read_only.load(Ordering::SeqCst), "ssh_args": s.ssh_args,
-                        "idle": s.is_idle(), "in_use_by_other_agent": !s.free_for(client), "prompt": s.cursor_line()
+                        "idle": s.is_idle(), "in_use_by_other_agent": !s.free_for(client),
+                        "signing_in": s.signing_in(), "prompt": if s.signing_in() { String::new() } else { s.cursor_line() }
                     })
                 })
                 .collect();
