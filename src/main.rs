@@ -12,6 +12,7 @@ mod reuse;
 mod safety;
 mod secrets;
 mod settings;
+mod ssh_config;
 mod state;
 mod timeline;
 mod update;
@@ -90,6 +91,16 @@ fn main() {
             commands::write_terminal,
             window::page_ready,
             // hosts
+            commands::hosts::delete_credential,
+            commands::hosts::delete_folder,
+            commands::hosts::delete_host,
+            commands::hosts::import_ssh_hosts,
+            commands::hosts::read_address,
+            commands::hosts::save_credential,
+            commands::hosts::save_folder,
+            commands::hosts::save_host,
+            commands::hosts::session_peek,
+            commands::hosts::ssh_config_hosts,
             // profiles
             // connect
             // vault
