@@ -22,6 +22,7 @@ mod ssh_config;
 mod state;
 mod theme_file;
 mod timeline;
+mod tunnel;
 mod update;
 mod window;
 
@@ -189,6 +190,17 @@ fn main() {
             commands::setup::import_theme,
             commands::setup::remove_theme,
             commands::setup::reset_appearance,
+            // remote access
+            commands::remote::copy_remote_token,
+            commands::remote::new_remote_token,
+            commands::remote::remote_cloudflare_setup,
+            commands::remote::remote_cloudflare_cancel,
+            commands::remote::remote_install,
+            commands::remote::remote_start,
+            commands::remote::remote_stop,
+            commands::remote::remote_log,
+            commands::remote::tunnel_token_saved,
+            commands::remote::save_tunnel_token,
             // activity
             commands::activity::activity,
             commands::activity::export_runbook,
@@ -224,6 +236,15 @@ fn main() {
             }
             for_setup.notify.start(&for_setup, app.handle());
             window::create(app, &for_setup)?;
+            if for_setup.settings.lock().unwrap_or_else(|e| e.into_inner()).remote.auto {
+                let hub = for_setup.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(why) = commands::remote::connect(&hub) {
+                        hub.tunnel.fail(why);
+                        hub.wake();
+                    }
+                });
+            }
             // Old recordings go now and then, also while the app stays open for days.
             let hub = for_setup.clone();
             std::thread::spawn(move || {

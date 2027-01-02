@@ -13,6 +13,7 @@ Add termshare as an HTTP MCP server. The user can copy the exact endpoint, heade
 
 - Endpoint: `http://127.0.0.1:47821/mcp` (the port may differ if it was busy; the app shows it)
 - Header: `Authorization: Bearer <token>`
+- From another computer the user gives you an `https://…/mcp` address and a separate remote token (Settings → Agents). There, everything you run or type waits for the user to allow it, so expect calls to take a while.
 - Claude Code: `claude mcp add --transport http termshare http://127.0.0.1:47821/mcp --header "Authorization: Bearer <token>"`
 - Restart the chat after adding a server. If the tools are not visible, the server is not registered in this chat yet.
 - No MCP support? Ask the user for "Copy instructions for any AI" and call the endpoint with HTTP POST JSON-RPC.

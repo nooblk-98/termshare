@@ -4,11 +4,25 @@
   import { app } from "../app.svelte";
   import Icon from "../ui/Icon.svelte";
   import TabCluster from "./TabCluster.svelte";
+  import { settingsApi } from "../settings/api";
 
   const win = getCurrentWindow();
   let maximized = $state(false);
   const check = async () => (maximized = await win.isMaximized());
   void check();
+
+  const remote = $derived(app.live.remote.state);
+  const far = $derived(app.live.agents.filter((a) => a.remote).length);
+  const label = $derived(
+    remote === "on" ? (far ? `Remote: ${far} ${far === 1 ? "agent" : "agents"}` : "Remote on") : remote === "starting" ? "Connecting" : remote === "failed" ? "Remote offline" : "Remote off",
+  );
+  const offline = $derived(remote === "off" || remote === "failed");
+
+  /** Offline and set up before: connect. Anything else: show the settings. */
+  function remoteClick() {
+    if (offline && app.settings.remote.used) void app.do(settingsApi.remoteStart());
+    else app.openSettings("agents");
+  }
 </script>
 
 <svelte:window onresize={check} />
@@ -23,6 +37,9 @@
     <button class="h icon plus" aria-label="New connection" title="New connection" onclick={() => app.newConnection()}><Icon name="plus" /></button>
   </div>
 
+  <button class="h remote" title={offline && app.settings.remote.used ? "Turn remote access on" : "Remote access settings"} onclick={remoteClick}>
+    <span class={remote}><Icon name="web" /></span>{label}
+  </button>
   <button class={["btn pause", { on: app.live.paused }]} aria-pressed={app.live.paused} title={app.live.paused ? "Let agents work again" : "Stop every agent from reading or running anything"} onclick={() => app.do(api.setPaused(!app.live.paused))}>
     <Icon name={app.live.paused ? "play" : "pause"} />{app.live.paused ? "Agents paused" : "Pause agents"}
   </button>
@@ -41,6 +58,11 @@
   .strip { flex: 1 1 0; min-width: 0; height: 44px; display: flex; align-items: flex-end; gap: 6px; padding-left: 8px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
   .strip::-webkit-scrollbar { display: none; }
   .plus { width: 28px; height: 28px; margin-bottom: 5px; }
+  .remote { height: 30px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 11px; border-radius: 8px; white-space: nowrap; font-size: 13px; }
+  .remote .on { color: var(--ok); }
+  .remote .starting { color: var(--ask); }
+  .remote .off { color: var(--mut); }
+  .remote .failed { color: var(--no, #e5534b); }
   .pause { height: 28px; padding: 0 11px; margin: 0 4px; gap: 7px; }
   .pause.on { background: var(--ask); border-color: var(--ask); color: var(--onask); }
   .pause.on:hover { filter: brightness(1.1); }

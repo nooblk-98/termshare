@@ -110,6 +110,24 @@ impl AutoSync {
     }
 }
 
+/// The token of the user's Cloudflare tunnel, in Windows Credential Manager. It has
+/// names of its own there, so it cannot meet the password of a login.
+fn tunnel_store() -> system::Store {
+    system::Store::new(&crate::settings::data_dir().join("tunnel"))
+}
+
+pub fn tunnel_token() -> Result<Option<Secret>> {
+    tunnel_store().load(1)
+}
+
+/// Keep the token, or forget it.
+pub fn keep_tunnel_token(token: Option<&Secret>) -> Result<()> {
+    match token {
+        Some(t) => tunnel_store().save(1, t),
+        None => tunnel_store().remove(1),
+    }
+}
+
 /// Every place a secret can be stored, behind one interface.
 pub struct Secrets {
     system: system::Store,

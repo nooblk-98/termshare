@@ -42,6 +42,7 @@ fn repoint(s: &mut Settings, from: &str, to: &str) {
     s.library.hosts.iter_mut().filter_map(|h| h.profile.as_mut()).for_each(swap);
     swap(&mut s.default_profile);
     swap(&mut s.agent_session_profile);
+    swap(&mut s.remote.share);
 }
 
 /// Where the user's profile `name` is in the list.

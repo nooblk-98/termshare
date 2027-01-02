@@ -11,4 +11,8 @@ danger: string | null,
 /**
  * Profile and rule pattern that asked.
  */
-profile: string | null, rule: string | null, editable: boolean, since: number, };
+profile: string | null, rule: string | null, editable: boolean, 
+/**
+ * Asked over the internet.
+ */
+remote: boolean, since: number, };

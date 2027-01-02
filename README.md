@@ -42,7 +42,7 @@ termshare is a Windows app for SSH and local terminals. Open a session, hand it 
 - **One shared terminal.** You and the agent see the same screen. Type whenever you like.
 - **You decide how much the AI can do.** Choose an access level per session, from "agent can't see it" to "full access".
 - **Approve before it runs.** Commands wait for your Allow or Deny, and dangerous ones (like `rm -rf`) always ask.
-- **Private by design.** Everything stays on your PC. Your SSH passwords are never shown to the AI.
+- **Private by design.** Everything stays on your PC unless you turn on remote access. Your SSH passwords are never shown to the AI.
 - **A full terminal app.** Tabs, saved servers, search, session recordings and automatic updates.
 
 ## Install
@@ -85,6 +85,26 @@ Outside Auto and Unrestricted, you approve each command in a card showing who as
 
 Closing a session asks in every mode except Unrestricted. While an Unrestricted session is open, agents can also open new sessions without asking, and those start Unrestricted. Use it only where a mistake is acceptable. **Pause agents** stops all agents at once.
 
+## Remote access
+
+An agent on another computer can work in your sessions through an HTTPS address that leads to your PC. Open **Settings → Agents**, turn on **Remote access** (the first time it installs `cloudflared`), and run the copied `claude mcp add` command on the other computer.
+
+| Kind of tunnel | Address | What you need |
+| --- | --- | --- |
+| **Quick tunnel** | New every time you turn it on | Nothing |
+| **My own domain** | Stays the same | A Cloudflare account and a domain on Cloudflare. Type the address, click **Set up with Cloudflare** and allow it in your browser: TermShare makes the tunnel and the DNS record. Or make the tunnel in the dashboard, add a public host name with the service `http://127.0.0.1:47822`, and paste its token |
+
+A hosted address from TermShare is coming soon.
+
+Anyone with the address and the remote token can ask to run things on your PC, so:
+
+- It is off until you turn it on, and off again when TermShare restarts, unless you switch on **Connect when TermShare starts**.
+- **Share sessions while it is on** can share your sessions under a profile you choose. They turn private again when remote access ends.
+- It has a port and a token of its own.
+- Every command, keystroke, new connection and closed session waits for your approval, in every mode, including **Auto** and **Unrestricted**.
+- You can switch on **Run without asking** (off by default). Remote agents then follow the same rules as agents on this PC, in every profile. Anyone who gets the address and token gets those rights, as whoever you are signed in as.
+- A remote agent can read the screen and output of sessions you shared, and list your saved hosts, without asking.
+
 ## What you can do
 
 - **Saved servers.** Keep hosts in folders and import them from `~/.ssh/config`.
@@ -118,7 +138,7 @@ Closing a session asks in every mode except Unrestricted. While an Unrestricted 
 
 ## Safety and privacy
 
-- The agent connection only works on your own computer and needs a secret token.
+- The agent connection needs a secret token and only works on your own computer, unless you turn on [Remote access](#remote-access).
 - Your SSH passwords and key passphrases are never given to the AI.
 - A typed address or `ssh` command that could run a program or weaken security (such as `ProxyCommand`) is not run. Save it as a host if you need it.
 - Every agent action is logged in **Activity**. Your own keystrokes are not.

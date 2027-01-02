@@ -43,7 +43,8 @@
     {/if}
     {#if !compact || a.danger}<div class="mut">
       {#if a.danger}<span class="why">{sentence(a.danger)}.</span>{/if}
-      {#if compact}{:else if a.profile}
+      {#if compact}{:else if a.remote}Remote agents need your answer.
+      {:else if a.profile}
         Your <button type="button" class="link" onclick={() => (app.route = "profiles")}>{a.profile} profile</button>
         {#if a.rule}asks for anything matching <span class="mono rule">{a.rule}</span>{:else if a.editable}asks when no rule matches a command.{:else}asks before this.{/if}
       {:else}This always needs your answer.{/if}
@@ -55,7 +56,7 @@
       <button type="button" class="btn tall" onclick={cancel}>Cancel</button>
     {:else}
       <button type="button" class="btn solid tall" onclick={() => app.answer(a, true)}>Allow once {#if keys && !compact && a.session !== null}<kbd>{comboFor(app.settings.shortcuts, "allow")}</kbd>{/if}</button>
-      {#if a.session !== null && a.editable && a.danger === null}<button type="button" class="btn tall" onclick={() => app.do(api.answer(a.id, { kind: "session" }))}>Allow for this session</button>{/if}
+      {#if a.session !== null && a.editable && a.danger === null && !a.remote}<button type="button" class="btn tall" onclick={() => app.do(api.answer(a.id, { kind: "session" }))}>Allow for this session</button>{/if}
       {#if a.editable}<button type="button" class="btn tall" onclick={() => (edit = a.what)}>Edit command</button>{/if}
       <span class="grow"></span>
       <button type="button" class="btn tall danger" onclick={() => app.answer(a, false)}>Deny {#if keys && !compact && a.session !== null}<kbd class="mut">{comboFor(app.settings.shortcuts, "deny")}</kbd>{/if}</button>

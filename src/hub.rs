@@ -56,6 +56,8 @@ pub struct ClientInfo {
     pub calls: u64,
     pub sessions: Vec<u32>,
     pub paused: bool,
+    /// It came in over the internet, through the remote access tunnel.
+    pub remote: bool,
 }
 
 /// Agents never say goodbye reliably, so one that was silent this long is
@@ -78,6 +80,7 @@ impl ClientInfo {
             calls: 0,
             sessions: vec![],
             paused: false,
+            remote: false,
         }
     }
 
@@ -97,7 +100,7 @@ impl ClientInfo {
 /// What the MCP server should do with an incoming `Mcp-Session-Id`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientAccess {
-    Active { name: String, paused: bool },
+    Active { name: String, paused: bool, remote: bool },
     Revoked,
     Unknown,
 }
@@ -327,6 +330,8 @@ pub struct Session {
     pub shared: AtomicBool,
     /// AI may read but not type.
     pub read_only: AtomicBool,
+    /// Shared because remote access is on, so it turns private again when that ends.
+    auto_shared: AtomicBool,
     /// Exact commands the user chose "Allow for this session" for.
     pub allowed: Mutex<HashSet<String>>,
     /// What agents typed since the last Enter, so a command sent in pieces is judged whole.
@@ -561,6 +566,7 @@ impl Session {
 
     /// `earlier`: agents may read what was on screen before they got access.
     pub fn put_under(&self, p: &Profile, earlier: bool) {
+        self.auto_shared.store(false, Ordering::SeqCst);
         let was_private = self.mode() == SessionMode::Private;
         let mode = match p.name.as_str() {
             profiles::PRIVATE => SessionMode::Private,
@@ -671,6 +677,8 @@ pub struct Ask {
     pub ruling: Option<Ruling>,
     /// The user may change the text before it runs.
     pub editable: bool,
+    /// Asked over the internet: nothing may answer it but the user.
+    pub remote: bool,
 }
 
 pub struct Pending {
@@ -681,6 +689,7 @@ pub struct Pending {
     pub class: Class,
     pub ruling: Option<Ruling>,
     pub editable: bool,
+    pub remote: bool,
     pub since: Instant,
     tx: Option<oneshot::Sender<Decision>>,
 }
@@ -727,6 +736,10 @@ pub struct Hub {
     pub revoked_clients: Mutex<HashSet<String>>,
     /// Current MCP bearer token (rotatable from the connect wizard).
     pub token: Mutex<String>,
+    /// Token of agents that come over the internet. `None` while remote access is off.
+    pub remote_token: Mutex<Option<String>>,
+    /// The tunnel that makes this PC reachable for them.
+    pub tunnel: crate::tunnel::Tunnel,
     pub quit_requested: AtomicBool,
     pub window_focused: AtomicBool,
     /// True when the app was started with `--no-approval`.
@@ -763,6 +776,8 @@ impl Hub {
             clients: Mutex::new(HashMap::new()),
             revoked_clients: Mutex::new(HashSet::new()),
             token: Mutex::new(token),
+            remote_token: Mutex::new(None),
+            tunnel: Default::default(),
             quit_requested: AtomicBool::new(false),
             window_focused: AtomicBool::new(true),
             no_approval_flag: AtomicBool::new(false),
@@ -779,14 +794,14 @@ impl Hub {
 
     // ---------- connected MCP clients ----------
 
-    pub fn client_connected(&self, sid: &str, name: &str) {
+    pub fn client_connected(&self, sid: &str, name: &str, remote: bool) {
         let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         if clients.len() >= 200
             && let Some(oldest) = clients.iter().min_by_key(|(_, c)| c.last_seen).map(|(k, _)| k.clone())
         {
             clients.remove(&oldest);
         }
-        clients.insert(sid.to_string(), ClientInfo::new(name));
+        clients.insert(sid.to_string(), ClientInfo { remote, ..ClientInfo::new(name) });
         drop(clients);
         self.revoked_clients.lock().unwrap_or_else(|e| e.into_inner()).remove(sid);
         self.wake();
@@ -805,7 +820,7 @@ impl Hub {
             match clients.get_mut(sid) {
                 Some(info) => {
                     info.record_call(session);
-                    ClientAccess::Active { name: info.name.clone(), paused: info.paused }
+                    ClientAccess::Active { name: info.name.clone(), paused: info.paused, remote: info.remote }
                 }
                 None => ClientAccess::Unknown,
             }
@@ -1090,8 +1105,51 @@ impl Hub {
         self.persist();
     }
 
+    pub fn remote_on(&self) -> bool {
+        self.remote_token.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    /// While remote access is on, share a private session under the profile the user
+    /// chose for that. A host or folder with a profile of its own keeps that one.
+    pub fn share_for_remote(&self, s: &Arc<Session>) {
+        let chosen = self.settings.lock().unwrap_or_else(|e| e.into_inner()).remote.share.clone();
+        if chosen.is_empty() || !self.remote_on() || s.mode() != SessionMode::Private {
+            return;
+        }
+        let host = s.link.lock().unwrap_or_else(|e| e.into_inner()).0;
+        let p = self.profile(&self.host_profile_name(host, &chosen));
+        if p.name == profiles::PRIVATE {
+            return;
+        }
+        s.put_under(&p, false);
+        s.hide_earlier();
+        s.auto_shared.store(true, Ordering::SeqCst);
+        self.log(Source::System, "system", s.id, format!("shared the session with the {} profile while remote access is on", p.name));
+    }
+
+    /// Cut off every agent that came over the internet, refuse what it waits for and
+    /// take back what was shared only because remote access was on.
+    pub fn drop_remote_agents(&self) {
+        if let Some(private) = profiles::built_in(profiles::PRIVATE) {
+            for s in self.sessions().into_iter().filter(|s| s.auto_shared.load(Ordering::SeqCst)) {
+                s.set_profile(&private);
+                self.drop_waiting(s.id);
+                self.log(Source::System, "system", s.id, "made the session private again: remote access ended");
+            }
+        }
+        let sids: Vec<String> = self.client_snapshot().into_iter().filter(|(_, c)| c.remote).map(|(sid, _)| sid).collect();
+        for sid in sids {
+            self.revoke_client(&sid);
+        }
+        let waiting: Vec<u32> = self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|p| p.remote).map(|p| p.id).collect();
+        for id in waiting {
+            self.resolve(id, Decision::Deny);
+        }
+    }
+
     /// End everything before the app closes. The list of open sessions stays saved.
     pub fn shut_down(&self) {
+        self.tunnel.stop(self);
         self.restoring.store(true, Ordering::SeqCst);
         self.paused.store(true, Ordering::SeqCst);
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -1265,10 +1323,12 @@ impl Hub {
             record: AtomicBool::new(false),
             decided: Mutex::new(None),
             asked: AtomicBool::new(false),
+            auto_shared: AtomicBool::new(false),
         });
         session.set_profile(&self.profile(&o.profile));
         self.attach(&session)?;
         self.sessions.lock().unwrap_or_else(|e| e.into_inner()).push(session.clone());
+        self.share_for_remote(&session);
         self.persist();
         Ok(session)
     }
@@ -1513,29 +1573,37 @@ impl Hub {
         }
     }
 
+    /// Remote agents are asked about everything, unless the user lets them run
+    /// without asking. Then the same rules hold for them as for agents on this PC.
+    pub fn strict(&self, remote: bool) -> bool {
+        remote && !self.settings.lock().unwrap_or_else(|e| e.into_inner()).remote.unattended
+    }
+
     /// Ask the human to approve an AI action. Dangerous commands always ask,
-    /// except in Unrestricted sessions, where nothing does.
+    /// except in Unrestricted sessions, where nothing does. Remote agents are
+    /// `strict`ly asked, whatever the mode or setting, unless the user chose otherwise.
     /// Returns the text to go ahead with (the user may have edited it), or `None`.
     pub async fn approve(&self, agent: &str, ask: Ask) -> Option<String> {
-        let Ask { session, what, class, ruling, editable } = ask;
-        if self.paused.load(Ordering::SeqCst) {
+        let Ask { session, what, class, ruling, editable, remote } = ask;
+        if self.paused.load(Ordering::SeqCst) || (remote && !self.remote_on()) {
             return None;
         }
-        if self.is_unrestricted(session) {
+        let strict = self.strict(remote);
+        if !strict && self.is_unrestricted(session) {
             return Some(what);
         }
         let dangerous = matches!(class, Class::Dangerous(_));
-        if !dangerous && !self.require_approval.load(Ordering::SeqCst) {
+        if !strict && !dangerous && !self.require_approval.load(Ordering::SeqCst) {
             return Some(what);
         }
         let target = session.and_then(|id| self.get(id));
-        if target.as_ref().is_some_and(|s| s.allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(&what)) {
+        if !strict && target.as_ref().is_some_and(|s| s.allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(&what)) {
             return Some(what);
         }
         let (tx, rx) = oneshot::channel();
         // Never used twice, so a late answer cannot hit another request.
         let id = self.next_approval.fetch_add(1, Ordering::SeqCst);
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).push(Pending { id, session, agent: agent.to_string(), what: what.clone(), class, ruling, editable, since: Instant::now(), tx: Some(tx) });
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).push(Pending { id, session, agent: agent.to_string(), what: what.clone(), class, ruling, editable, remote, since: Instant::now(), tx: Some(tx) });
         self.wake();
         let decision = match tokio::time::timeout(Duration::from_secs(180), rx).await {
             Ok(Ok(d)) => d,
@@ -1561,7 +1629,7 @@ impl Hub {
             Decision::Once => Some(what),
             Decision::Edited(text) => Some(text),
             Decision::Session => {
-                if let Some(s) = target {
+                if let Some(s) = target.filter(|_| !strict) {
                     s.allowed.lock().unwrap_or_else(|e| e.into_inner()).insert(what.clone());
                 }
                 Some(what)
@@ -1640,9 +1708,10 @@ impl Hub {
         self.wake();
     }
 
-    pub async fn send_input(&self, s: &Arc<Session>, agent: &str, text: &str) {
+    /// `allowed`: the user just allowed this text, so their Enter is not needed too.
+    pub async fn send_input(&self, s: &Arc<Session>, agent: &str, text: &str, allowed: bool) {
         self.wait_idle(s).await;
-        let manual = s.manual_enter.load(Ordering::SeqCst);
+        let manual = !allowed && s.manual_enter.load(Ordering::SeqCst);
         let text = if manual { text.trim_end_matches(['\r', '\n']) } else { text };
         self.log(Source::Ai, agent, s.id, format!("input: {}", text.escape_debug()));
         self.type_live(s, agent, text).await;
@@ -1697,7 +1766,8 @@ impl Hub {
     }
 
     /// Run a command in the shared shell and wait for it to finish.
-    pub async fn run_command(&self, s: &Arc<Session>, agent: &str, cmd: &str, timeout: Duration) -> RunResult {
+    /// `allowed` as in `send_input`.
+    pub async fn run_command(&self, s: &Arc<Session>, agent: &str, cmd: &str, timeout: Duration, allowed: bool) -> RunResult {
         let log_idx = self.log(Source::Ai, agent, s.id, format!("$ {cmd}"));
         self.wait_idle(s).await;
         let hooked = self.ensure_hook(s).await;
@@ -1705,7 +1775,7 @@ impl Hub {
         s.push_output(format!("\x1b]{MARK_OSC};{}\x07", cmd.lines().next().unwrap_or("").chars().count()).as_bytes());
         let mark_start = s.abs_cursor();
         let start = s.raw.lock().unwrap_or_else(|e| e.into_inner()).total();
-        let manual = s.manual_enter.load(Ordering::SeqCst);
+        let manual = !allowed && s.manual_enter.load(Ordering::SeqCst);
         let timeout = if manual { timeout.max(Duration::from_secs(180)) } else { timeout };
         let deadline = Instant::now() + timeout;
         let stop_grace_over = || {
@@ -2020,10 +2090,10 @@ mod tests {
     fn client_registry_tracks_activity_pause_and_revoke() {
         let hub = Hub::new(Settings::default(), "tok".into());
         assert_eq!(hub.client_request("sid-1", None), ClientAccess::Unknown);
-        hub.client_connected("sid-1", "Claude Code");
-        assert_eq!(hub.client_request("sid-1", Some(2)), ClientAccess::Active { name: "Claude Code".into(), paused: false });
-        assert_eq!(hub.client_request("sid-1", Some(2)), ClientAccess::Active { name: "Claude Code".into(), paused: false });
-        assert_eq!(hub.client_request("sid-1", Some(4)), ClientAccess::Active { name: "Claude Code".into(), paused: false });
+        hub.client_connected("sid-1", "Claude Code", false);
+        assert_eq!(hub.client_request("sid-1", Some(2)), ClientAccess::Active { name: "Claude Code".into(), paused: false, remote: false });
+        assert_eq!(hub.client_request("sid-1", Some(2)), ClientAccess::Active { name: "Claude Code".into(), paused: false, remote: false });
+        assert_eq!(hub.client_request("sid-1", Some(4)), ClientAccess::Active { name: "Claude Code".into(), paused: false, remote: false });
         {
             let clients = hub.clients.lock().unwrap_or_else(|e| e.into_inner());
             let c = clients.get("sid-1").unwrap();
@@ -2032,7 +2102,7 @@ mod tests {
             assert!(c.last_seen >= c.first_seen);
         }
         assert!(hub.set_client_paused("sid-1", true));
-        assert_eq!(hub.client_request("sid-1", None), ClientAccess::Active { name: "Claude Code".into(), paused: true });
+        assert_eq!(hub.client_request("sid-1", None), ClientAccess::Active { name: "Claude Code".into(), paused: true, remote: false });
         assert!(hub.set_client_paused("sid-1", false));
         assert_eq!(hub.client_snapshot().len(), 1);
 
@@ -2040,8 +2110,8 @@ mod tests {
         assert!(hub.client_snapshot().is_empty());
         assert_eq!(hub.client_request("sid-1", Some(1)), ClientAccess::Revoked);
         // Re-initializing under the same id clears the revoked marker.
-        hub.client_connected("sid-1", "Claude Code");
-        assert_eq!(hub.client_request("sid-1", None), ClientAccess::Active { name: "Claude Code".into(), paused: false });
+        hub.client_connected("sid-1", "Claude Code", false);
+        assert_eq!(hub.client_request("sid-1", None), ClientAccess::Active { name: "Claude Code".into(), paused: false, remote: false });
     }
 
     #[test]

@@ -36,6 +36,8 @@ pub struct Live {
     pub server: String,
     /// Grows with every line in the activity log, and when one changes.
     pub log_seq: u64,
+    /// Remote access through a tunnel.
+    pub remote: crate::tunnel::RemoteView,
 }
 
 #[derive(Serialize, TS, Clone, Debug, PartialEq)]
@@ -86,6 +88,8 @@ pub struct Approval {
     pub profile: Option<String>,
     pub rule: Option<String>,
     pub editable: bool,
+    /// Asked over the internet.
+    pub remote: bool,
     pub since: u64,
 }
 
@@ -99,6 +103,8 @@ pub struct Agent {
     pub last_seen: u64,
     pub idle: bool,
     pub paused: bool,
+    /// It came in over the internet.
+    pub remote: bool,
     /// Sessions it has worked in.
     pub sessions: Vec<u32>,
 }
@@ -182,6 +188,7 @@ pub fn live(hub: &Hub) -> Live {
             profile: p.ruling.as_ref().map(|r| r.profile.clone()),
             rule: p.ruling.as_ref().and_then(|r| r.rule.clone()),
             editable: p.editable,
+            remote: hub.strict(p.remote),
             since: epoch_ms(p.since),
         }
     };
@@ -191,11 +198,12 @@ pub fn live(hub: &Hub) -> Live {
         agents: hub
             .client_snapshot()
             .into_iter()
-            .map(|(sid, c)| Agent { sid, idle: c.is_idle(), first_seen: epoch_ms(c.first_seen), last_seen: epoch_ms(c.last_seen), name: c.name, paused: c.paused, sessions: c.sessions })
+            .map(|(sid, c)| Agent { sid, idle: c.is_idle(), first_seen: epoch_ms(c.first_seen), last_seen: epoch_ms(c.last_seen), name: c.name, paused: c.paused, remote: c.remote, sessions: c.sessions })
             .collect(),
         paused: hub.paused.load(Ordering::SeqCst),
         server: hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         log_seq: hub.log_version.load(Ordering::SeqCst),
+        remote: hub.tunnel.view(),
     }
 }
 

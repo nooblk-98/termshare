@@ -4,6 +4,7 @@ import type { CursorStyle } from "./CursorStyle";
 import type { Library } from "./Library";
 import type { NotifyPrefs } from "./NotifyPrefs";
 import type { Profile } from "./Profile";
+import type { RemotePrefs } from "./RemotePrefs";
 import type { SavedHost } from "./SavedHost";
 import type { SavedSession } from "./SavedSession";
 import type { Side } from "./Side";
@@ -91,7 +92,7 @@ default_profile: string,
 /**
  * Profile for sessions an agent opens on such a host, after you approve it.
  */
-agent_session_profile: string, vault: VaultPrefs, 
+agent_session_profile: string, vault: VaultPrefs, remote: RemotePrefs, 
 /**
  * App theme id (see `theme::APP_THEMES`).
  */
