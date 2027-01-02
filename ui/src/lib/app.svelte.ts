@@ -19,7 +19,7 @@ export type MenuItem = { label: string; run: () => void; danger?: boolean } | "l
 export type Dialog = { kind: "rename"; id: number; name: string } | { kind: "paste"; id: number; text: string };
 
 /** What a terminal on screen can do for the shortcuts. */
-export type TerminalHandle = { focus(): void; copy(): boolean; paste(): void; insert(text: string): void };
+export type TerminalHandle = { focus(): void; copy(): boolean; paste(): void; insert(text: string): void; /** Pixels from the top of the terminal to the end of the cursor's line. */ cursorBottom(): number };
 
 /** Below this width the hosts sidebar makes room for the terminal. */
 const NARROW = 1000;
@@ -54,8 +54,11 @@ class App {
   current = $derived(this.live?.sessions.find((s) => s.id === this.selected));
   hostsShown = $derived(this.width < NARROW ? (this.hostsForced ?? false) : !this.settings?.hosts_collapsed);
   panelShown = $derived(!this.settings?.panel_collapsed && this.route === "sessions" && !!this.current);
-  /** Approvals whose card is on screen. */
-  cards = $derived(this.route === "sessions" && !this.live?.paused ? this.live.approvals.filter((a) => a.session === this.selected) : []);
+  /** Sessions side by side. The selected one is the active part. */
+  split = $state<number[]>([]);
+  shown = $derived(this.selected === null ? [] : this.split.includes(this.selected) ? this.split : [this.selected]);
+  /** Approvals whose card is on screen, those of the active part first. */
+  cards = $derived(this.route === "sessions" && !this.live?.paused ? [...new Set([this.selected, ...this.shown])].flatMap((id) => this.live.approvals.filter((a) => id !== null && a.session === id)) : []);
   hidden = $derived(this.live?.paused ? [] : this.live.approvals.filter((a) => !this.cards.includes(a) && !this.later.includes(a.id)));
 
   /** Shortcuts that belong to one area. True when the key was used. */
@@ -67,6 +70,9 @@ class App {
   addHost: (address?: string, folder?: number) => void = () => {};
   /** Show the share dialog of a session. */
   openShare: (id: number) => void = () => this.togglePanel(true);
+
+  /** Keys of the user went to a session's terminal. */
+  onTyped: (id: number) => void = () => {};
 
   terminals = new Map<number, TerminalHandle>();
   /** When each approval card came on screen. */
@@ -107,7 +113,9 @@ class App {
     this.live = live;
     const open = (id: number) => live.sessions.some((s) => s.id === id);
     // An agent or the other end may close the session on screen.
-    if (this.selected !== null && before.includes(this.selected) && !open(this.selected)) this.selected = neighbour(before, this.selected);
+    if (this.selected !== null && before.includes(this.selected) && !open(this.selected)) this.selected = (this.split.includes(this.selected) ? this.split.find(open) : undefined) ?? neighbour(before, this.selected);
+    if (!this.split.every(open)) this.split = this.split.filter(open);
+    if (this.split.length === 1) this.split = [];
     this.selected ??= this.order[0] ?? null;
   }
 
@@ -172,7 +180,7 @@ class App {
   }
 
   close(id: number) {
-    if (this.selected === id) this.selected = neighbour(this.order, id);
+    if (this.selected === id) this.selected = this.shown.find((x) => x !== id) ?? neighbour(this.order, id);
     void this.do(api.closeSession(id));
   }
 
@@ -199,7 +207,8 @@ class App {
   }
 
   #key(e: KeyboardEvent) {
-    if (this.dialog) return;
+    // A dialog hides the cards and takes the keys.
+    if (this.dialog || document.querySelector("dialog[open]")) return;
     const action = actionFor(this.settings.shortcuts, comboOf(e));
     if (action && this.#run(action, e)) {
       e.preventDefault();
@@ -232,7 +241,7 @@ class App {
       case "paste": return inTerminal && (terminal?.paste(), true);
       case "hosts": return this.toggleHosts(), true;
       case "panel": return !!this.current && (this.togglePanel(), true);
-      case "share": return !!this.current && (this.togglePanel(true), true);
+      case "share": return !!this.current && (this.show(this.current.id), this.openShare(this.current.id), true);
       case "pause": return e.repeat || (void this.do(api.setPaused(!this.live.paused)), true);
       case "allow":
       case "deny": {

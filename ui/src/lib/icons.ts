@@ -32,6 +32,7 @@ export const ICONS = {
   import: [16, 1.4, "M8 2.5v8M5 7.7l3 3 3-3M2.5 11v2.5h11V11"],
   export: [16, 1.4, "M8 10V2.5M5 5.3l3-3 3 3M2.5 11v2.5h11V11"],
   gear: [16, 1.4, "M5.9 8a2.1 2.1 0 1 0 4.2 0a2.1 2.1 0 1 0-4.2 0zM6.9 1.8h2.2l.4 1.7 1.3.75 1.7-.5 1.1 1.9-1.3 1.2v1.5l1.3 1.2-1.1 1.9-1.7-.5-1.3.75-.4 1.7H6.9l-.4-1.7-1.3-.75-1.7.5-1.1-1.9 1.3-1.2v-1.5L2.4 5.65l1.1-1.9 1.7.5 1.3-.75z"],
+  split: [15, 1.4, "M3.5 2h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM7.5 2v11"],
 } as const satisfies Record<string, readonly [number, number, string]>;
 
 export type IconName = keyof typeof ICONS;

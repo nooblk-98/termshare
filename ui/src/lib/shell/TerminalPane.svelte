@@ -6,7 +6,8 @@
   import { terminalColors } from "../theme";
   import SearchBar from "./SearchBar.svelte";
 
-  let { s, visible }: { s: SessionView; visible: boolean } = $props();
+  /** `active`: this one takes the search bar and the keys. */
+  let { s, visible, active }: { s: SessionView; visible: boolean; active: boolean } = $props();
   const theme = $derived(app.settings.library.hosts.find((h) => h.id === s.host)?.terminal_theme ?? app.settings.theme);
   const look = $derived<Look>({
     colors: terminalColors(theme, app.tokens),
@@ -14,6 +15,7 @@
     size: app.settings.font_size,
     spacing: app.settings.line_spacing,
     cursor: app.settings.cursor_style,
+    agent: app.tokens.agent,
   });
   let terminal = $state.raw<SessionTerminal>();
 
@@ -48,7 +50,7 @@
 </script>
 
 <div class={["pane", { visible }]} style:background={look.colors.bg}>
-  {#if visible && app.searching && terminal}<SearchBar {terminal} />{/if}
+  {#if visible && active && app.searching && terminal}<SearchBar {terminal} />{/if}
   <div class={["box", { gone: !s.alive }]} role="presentation" oncontextmenu={menu}><div class="term" {@attach (el) => untrack(() => mount(el))}></div></div>
 </div>
 

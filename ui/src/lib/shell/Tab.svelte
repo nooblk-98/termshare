@@ -5,7 +5,7 @@
   import Icon from "../ui/Icon.svelte";
 
   let { s, color }: { s: SessionView; color: string | null } = $props();
-  const on = $derived(app.selected === s.id && app.route === "sessions");
+  const on = $derived(app.shown.includes(s.id) && app.route === "sessions");
   const waiting = $derived(app.waitingIn(s.id));
   const working = $derived(s.running !== null);
   const label = $derived(!s.alive ? "Disconnected" : s.shared ? "Shared with agents" : "Private");

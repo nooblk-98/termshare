@@ -3,8 +3,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Answer } from "./bindings/Answer";
 import type { Boot } from "./bindings/Boot";
-import type { Item } from "./bindings/Item";
 import type { Settings } from "./bindings/Settings";
+import type { Turn } from "./bindings/Turn";
 
 export const api = {
   boot: () => invoke<Boot>("boot"),
@@ -28,7 +28,7 @@ export const api = {
   setPaused: (paused: boolean) => invoke("set_paused", { paused }),
   pauseAgent: (sid: string, paused: boolean) => invoke("pause_agent", { sid, paused }),
   stopAgent: (id: number) => invoke<boolean>("stop_agent", { id }),
-  sessionLog: (id: number) => invoke<Item[]>("session_log", { id }),
+  sessionLog: (id: number) => invoke<Turn[]>("session_log", { id }),
 
   patchSettings: (patch: Partial<Settings>) => invoke("patch_settings", { patch }),
   copyText: (text: string) => invoke("copy_text", { text }),
