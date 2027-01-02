@@ -115,7 +115,7 @@
   .body { padding: 20px 24px 24px; display: flex; flex-direction: column; gap: 20px; }
   .body.done { gap: 18px; }
   h2 { margin-bottom: 8px; }
-  .profiles { display: flex; flex-direction: column; gap: 6px; max-height: 262px; overflow: auto; padding: 3px; margin: -3px; }
+  .profiles { display: flex; flex-direction: column; gap: 6px; max-height: min(262px, calc(100vh - 430px)); min-height: 104px; overflow: auto; padding: 3px; margin: -3px; }
   .choices { display: flex; flex-wrap: wrap; gap: 6px; }
   .choice { min-height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line); font-weight: 500; }
   .choice:hover { background: color-mix(in srgb, var(--raise) 50%, transparent); }
