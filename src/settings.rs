@@ -1,11 +1,12 @@
 //! Persistent settings, crash log, and single-instance helpers.
 
-use crate::library::{Id, Library};
+use crate::library::{Id, Library, SecretPlace};
 use crate::profiles::Profile;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub const DEFAULT_PORT: u16 = 47821;
@@ -64,6 +65,15 @@ pub enum AgentView {
     Manual,
 }
 
+/// When a command may be allowed from the notification itself.
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AllowFromToast {
+    WhenItFits,
+    NotProduction,
+    Never,
+}
+
 /// Which Windows notifications are shown while the app is in the background.
 #[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(default)]
@@ -77,6 +87,7 @@ pub struct NotifyPrefs {
     pub command_stopped: bool,
     /// Leave host names and commands out of notifications on the lock screen.
     pub hide_when_locked: bool,
+    pub allow: AllowFromToast,
 }
 
 impl Default for NotifyPrefs {
@@ -90,6 +101,7 @@ impl Default for NotifyPrefs {
             connection_lost: true,
             command_stopped: false,
             hide_when_locked: true,
+            allow: AllowFromToast::WhenItFits,
         }
     }
 }
@@ -103,11 +115,13 @@ pub struct VaultPrefs {
     /// Password manager the vault syncs with ("bitwarden"), if any.
     pub sync_with: Option<String>,
     pub last_sync: Option<String>,
+    /// Where a password goes when it is saved for a login that so far asks every time.
+    pub keep_new: SecretPlace,
 }
 
 impl Default for VaultPrefs {
     fn default() -> Self {
-        VaultPrefs { lock_after_minutes: Some(15), sync_with: None, last_sync: None }
+        VaultPrefs { lock_after_minutes: Some(15), sync_with: None, last_sync: None, keep_new: if cfg!(windows) { SecretPlace::System } else { SecretPlace::Vault } }
     }
 }
 
@@ -138,6 +152,8 @@ pub struct Settings {
     pub recent_hosts: Vec<String>,
     /// Terminal colour theme preset id (fallback: harbor).
     pub theme: String,
+    /// Terminal themes the user loaded from a file.
+    pub terminal_themes: Vec<crate::theme_file::TerminalTheme>,
     /// Interface colours: "light" or "dark".
     pub ui_theme: String,
     /// Terminal font preset id (fallback: cascadia-mono / system monospace).
@@ -220,6 +236,7 @@ impl Default for Settings {
             hosts_collapsed: false,
             recent_hosts: vec![],
             theme: "app".to_string(),
+            terminal_themes: vec![],
             ui_theme: "dark".to_string(),
             font_family: "jetbrains-mono".to_string(),
             window_pos: None,
@@ -280,6 +297,11 @@ fn settings_path() -> PathBuf {
     data_dir().join("settings.json")
 }
 
+/// The settings as they were when the app last started with a file it could read.
+fn backup_path() -> PathBuf {
+    data_dir().join("settings.backup.json")
+}
+
 /// Path of the file that holds the port the MCP server actually bound.
 pub fn port_file() -> PathBuf {
     data_dir().join("port")
@@ -328,6 +350,8 @@ pub fn parse_settings(text: &str) -> Settings {
         s.window_pos = None;
     }
     s.collapsed_host_groups.retain(|g| !g.trim().is_empty());
+    // The file may be edited by hand, and these colours go into the page.
+    s.terminal_themes.retain(|t| t.is_valid());
     s
 }
 
@@ -347,6 +371,12 @@ fn upgrade(s: &mut Settings, has: impl Fn(&str) -> bool) {
     }
     if !has("library") {
         s.library = Library::from_legacy(&s.hosts, &s.host_groups);
+        // Permission profiles decide this now, and no screen could turn it on again.
+        s.require_approval = true;
+    }
+    // Recordings were kept for good before: do not delete any without being told to.
+    if !has("keep_recordings_days") {
+        s.keep_recordings_days = None;
     }
     // Someone who already used the app does not need the first-run welcome.
     if !has("welcomed") {
@@ -354,29 +384,70 @@ fn upgrade(s: &mut Settings, has: impl Fn(&str) -> bool) {
     }
 }
 
+/// The settings file could not be read.
+#[derive(Serialize, ts_rs::TS, Clone, Debug)]
+#[ts(export)]
+pub struct Damage {
+    pub detail: String,
+    /// When the copy that can be used instead was made.
+    pub copy_from: Option<u64>,
+}
+
+/// Until the user has chosen what to do about a damaged file, nothing is written over it.
+static UNDECIDED: AtomicBool = AtomicBool::new(false);
+
 impl Settings {
-    pub fn load() -> Settings {
-        let path = settings_path();
-        match std::fs::read_to_string(&path) {
-            Ok(t) => {
-                let s = parse_settings(&t);
-                if serde_json::from_str::<Settings>(&t).is_err() {
-                    // The next save would overwrite the file, and the saved hosts with it.
-                    let kept = path.with_extension(format!("unreadable-{}.json", chrono::Local::now().format("%Y%m%d-%H%M%S")));
-                    let _ = std::fs::copy(&path, &kept);
-                    log_error(format!("settings file {} could not be read; using defaults. A copy is in {}", path.display(), kept.display()));
+    pub fn load() -> (Settings, Option<Damage>) {
+        let (settings, damage) = Settings::load_from(&settings_path(), &backup_path());
+        UNDECIDED.store(damage.is_some(), Ordering::SeqCst);
+        (settings, damage)
+    }
+
+    fn load_from(path: &Path, backup: &Path) -> (Settings, Option<Damage>) {
+        let detail = match std::fs::read_to_string(path) {
+            Ok(t) => match serde_json::from_str::<Settings>(&t) {
+                Ok(_) => {
+                    if let Err(e) = write_atomic(backup, t.as_bytes()) {
+                        log_error(format!("could not keep a copy of the settings: {e}"));
+                    }
+                    return (parse_settings(&t), None);
                 }
-                s
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
-            Err(e) => {
-                log_error(format!("could not read {}: {e}; using defaults", path.display()));
-                Settings::default()
-            }
-        }
+                Err(e) => e.to_string(),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Settings::default(), None),
+            Err(e) => e.to_string(),
+        };
+        let kept = path.with_extension(format!("unreadable-{}.json", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+        let _ = std::fs::copy(path, &kept);
+        log_error(format!("settings file {} could not be read: {detail}. A copy is in {}", path.display(), kept.display()));
+        let copy_from = Settings::read_copy(backup).and_then(|_| std::fs::metadata(backup).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
+        (Settings::default(), Some(Damage { detail: format!("settings.json: {detail}"), copy_from }))
+    }
+
+    /// The copy from the last start that went well.
+    pub fn backup() -> Option<Settings> {
+        Settings::read_copy(&backup_path())
+    }
+
+    fn read_copy(path: &Path) -> Option<Settings> {
+        let t = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str::<Settings>(&t).ok().map(|_| parse_settings(&t))
+    }
+
+    /// The user has chosen: the damaged file may be replaced.
+    pub fn decided() {
+        UNDECIDED.store(false, Ordering::SeqCst);
+    }
+
+    /// Port of the agent server.
+    pub fn agent_port(&self) -> u16 {
+        std::env::var("TERMSHARE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(self.port)
     }
 
     pub fn save(&self) {
+        if UNDECIDED.load(Ordering::SeqCst) {
+            return;
+        }
         match serde_json::to_string_pretty(self) {
             Ok(t) => {
                 if let Err(e) = write_atomic(&settings_path(), t.as_bytes()) {
@@ -539,6 +610,11 @@ pub fn install_panic_hook() {
     }));
 }
 
+/// The app is closing normally, so an error on the way did no harm.
+pub fn closed_well() {
+    let _ = std::fs::remove_file(crash_marker());
+}
+
 /// True once if the previous run crashed (clears the marker).
 pub fn take_crash_flag() -> bool {
     let p = crash_marker();
@@ -659,11 +735,12 @@ mod tests {
 
     #[test]
     fn upgrades_run_once_and_keep_the_old_hosts() {
-        let old = r#"{"ui_theme":"light","hosts":[{"name":"web","args":"u@web -p 2222","group":"prod"}],"host_groups":["prod"]}"#;
+        let old = r#"{"ui_theme":"light","require_approval":false,"hosts":[{"name":"web","args":"u@web -p 2222","group":"prod"}],"host_groups":["prod"]}"#;
         let mut s = parse_settings(old);
         assert_eq!(s.library.hosts.len(), 1);
         assert_eq!(s.library.hosts[0].port, 2222);
         assert_eq!(s.hosts.len(), 1, "kept for older versions");
+        assert!(s.require_approval && s.keep_recordings_days.is_none());
         // Changes made after the upgrade survive a restart.
         s.library.hosts.clear();
         s.app_theme = "spruce".into();
@@ -734,6 +811,21 @@ mod tests {
         assert_eq!(clamped.collapsed_host_groups, ["prod"]);
         let tiny = parse_settings(r#"{"window_size":[0.0,-3.0]}"#);
         assert_eq!(tiny.window_size, Some(MIN_WINDOW_SIZE));
+    }
+
+    #[test]
+    fn a_damaged_file_stays_until_the_user_decides() {
+        // Its own files: other tests write the real settings file of the test folder.
+        let dir = data_dir().join("damaged");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, backup) = (dir.join("settings.json"), dir.join("settings.backup.json"));
+        std::fs::write(&path, r#"{"port": 50123}"#).unwrap();
+        assert!(Settings::load_from(&path, &backup).1.is_none());
+        std::fs::write(&path, r#"{"port": 50"#).unwrap();
+        let (s, damage) = Settings::load_from(&path, &backup);
+        assert_eq!(s.port, DEFAULT_PORT);
+        assert!(damage.unwrap().copy_from.is_some());
+        assert_eq!(Settings::read_copy(&backup).unwrap().port, 50123);
     }
 
     #[test]

@@ -7,6 +7,7 @@ import type { Profile } from "./Profile";
 import type { SavedHost } from "./SavedHost";
 import type { SavedSession } from "./SavedSession";
 import type { Side } from "./Side";
+import type { TerminalTheme } from "./TerminalTheme";
 import type { VaultPrefs } from "./VaultPrefs";
 
 export type Settings = { font_size: number, port: number, require_approval: boolean, 
@@ -34,6 +35,10 @@ recent_hosts: Array<string>,
  * Terminal colour theme preset id (fallback: harbor).
  */
 theme: string, 
+/**
+ * Terminal themes the user loaded from a file.
+ */
+terminal_themes: Array<TerminalTheme>, 
 /**
  * Interface colours: "light" or "dark".
  */

@@ -29,6 +29,12 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 [Files]
 Source: "..\target\release\termshare.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\assets\icon.png"; DestDir: "{app}"; Flags: ignoreversion
+
+[Registry]
+; The name and picture Windows shows on notifications (see APP_ID in src\notify.rs).
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\io.github.nooblk98.termshare"; ValueType: string; ValueName: "DisplayName"; ValueData: "TermShare"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\io.github.nooblk98.termshare"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\icon.png"
 
 [Icons]
 Name: "{autoprograms}\termshare"; Filename: "{app}\termshare.exe"

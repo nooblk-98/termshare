@@ -31,6 +31,11 @@ class App {
   config = $state.raw<Config>()!;
   version = "";
   windows = true;
+  crashed = false;
+  /** The screen a test instance asked for. */
+  screen = "";
+  /** A scene covers the window, so no shortcut may act on what is behind it. */
+  covered = false;
 
   route = $state<Route>("sessions");
   settingsPage = $state<SettingsPage>("appearance");
@@ -52,11 +57,14 @@ class App {
   groups = $derived(this.live ? tabGroups(this.settings.library, this.live.sessions) : []);
   order = $derived(this.groups.flatMap((g) => g.sessions.map((s) => s.id)));
   current = $derived(this.live?.sessions.find((s) => s.id === this.selected));
-  hostsShown = $derived(this.width < NARROW ? (this.hostsForced ?? false) : !this.settings?.hosts_collapsed);
-  panelShown = $derived(!this.settings?.panel_collapsed && this.route === "sessions" && !!this.current);
+  hostsShown = $derived(this.width < NARROW ? (this.hostsForced ?? false) : !this.settings?.hosts_collapsed && this.settings?.hosts_side !== "hidden");
+  panelShown = $derived(!this.settings?.panel_collapsed && this.settings?.panel_side !== "hidden" && this.route === "sessions" && !!this.current);
   /** Approvals whose card is on screen. */
   cards = $derived(this.route === "sessions" && !this.live?.paused ? this.live.approvals.filter((a) => a.session === this.selected) : []);
   hidden = $derived(this.live?.paused ? [] : this.live.approvals.filter((a) => !this.cards.includes(a) && !this.later.includes(a.id)));
+
+  /** New keys for a shortcut are being pressed: none may fire. */
+  capturing = false;
 
   /** Shortcuts that belong to one area. True when the key was used. */
   extra: Partial<Record<ActionId, () => boolean>> = {};
@@ -67,6 +75,8 @@ class App {
   addHost: (address?: string, folder?: number) => void = () => {};
   /** Show the settings of a saved host. */
   editHost: (id: number) => void = () => (this.route = "hosts");
+  /** Pick hosts from the SSH config file. */
+  importHosts: () => void = () => {};
   /** Show the share dialog of a session. */
   openShare: (id: number) => void = () => this.togglePanel(true);
 
@@ -84,6 +94,8 @@ class App {
     const boot = await api.boot();
     this.version = boot.version;
     this.windows = boot.windows;
+    this.crashed = boot.crashed;
+    this.screen = boot.screen ?? "";
     this.config = boot.config;
     this.#setLive(boot.live);
     this.selected = this.order[0] ?? null;
@@ -93,7 +105,6 @@ class App {
       this.route = route as Route;
       if (page) this.settingsPage = page as SettingsPage;
     }
-    if (boot.crashed) this.say("termshare closed unexpectedly last time. Your sessions were opened again.");
     setInterval(() => (this.clock = Date.now()), 1000);
     window.addEventListener("resize", () => {
       if (window.innerWidth >= NARROW) this.hostsForced = null;
@@ -180,12 +191,13 @@ class App {
 
   toggleHosts() {
     if (this.width < NARROW) this.hostsForced = !this.hostsShown;
-    else this.set({ hosts_collapsed: this.hostsShown });
+    // Asking for a sidebar that is set to hidden brings it back on the left.
+    else this.set({ hosts_collapsed: this.hostsShown, ...(this.settings.hosts_side === "hidden" ? { hosts_side: "left" } : {}) });
   }
 
   togglePanel(open = !this.panelShown) {
     if (open) this.route = "sessions";
-    this.set({ panel_collapsed: !open });
+    this.set({ panel_collapsed: !open, ...(open && this.settings.panel_side === "hidden" ? { panel_side: "right" } : {}) });
   }
 
   focusTerminal = () => this.selected !== null && this.terminals.get(this.selected)?.focus();
@@ -201,8 +213,9 @@ class App {
   }
 
   #key(e: KeyboardEvent) {
-    if (this.dialog) return;
-    const action = actionFor(this.settings.shortcuts, comboOf(e));
+    if (this.capturing || this.covered) return;
+    // Behind a dialog, an approval card cannot be seen and a session should not close.
+    const action = document.querySelector("dialog[open]") ? undefined : actionFor(this.settings.shortcuts, comboOf(e));
     if (action && this.#run(action, e)) {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -211,6 +224,9 @@ class App {
       e.preventDefault();
     }
   }
+
+  /** Do what a shortcut does, for the command palette. */
+  perform = (action: ActionId) => void this.#run(action, new KeyboardEvent("keydown"));
 
   /** False lets the key through to the terminal or text field. */
   #run(action: ActionId, e: KeyboardEvent): boolean {

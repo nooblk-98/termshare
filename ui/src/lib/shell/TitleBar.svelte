@@ -20,7 +20,7 @@
   <button class="h icon tool" aria-label="Show or hide the hosts sidebar" title="Show or hide the hosts sidebar" aria-expanded={app.hostsShown} onclick={() => app.toggleHosts()}><Icon name="leftbar" /></button>
 
   <div class="strip" data-tauri-drag-region onwheel={(e) => (e.currentTarget.scrollLeft += e.deltaY + e.deltaX)}>
-    {#each app.groups as g (g.folder?.id ?? 0)}
+    {#each app.settings.tabs_on_side ? [] : app.groups as g (g.folder?.id ?? 0)}
       {const color = $derived(g.folder && groupColor(g.folder.color, app.tokens.dark))}
       {const folded = $derived(!!g.folder && app.foldedGroups.includes(g.folder.id))}
       {#if g.folder}

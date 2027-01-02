@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod agent_setup;
+mod closing;
 mod commands;
 mod connection;
 mod hub;
@@ -9,11 +10,14 @@ mod library;
 mod mcp;
 mod notify;
 mod profiles;
+mod recordings;
 mod reuse;
 mod safety;
 mod secrets;
 mod settings;
+mod ssh_config;
 mod state;
+mod theme_file;
 mod timeline;
 mod update;
 mod window;
@@ -26,8 +30,8 @@ fn main() {
     remove_old_versions();
     let crashed = settings::take_crash_flag();
     connection::tidy();
-    let cfg = settings::Settings::load();
-    let port: u16 = std::env::var("TERMSHARE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(cfg.port);
+    let (cfg, damage) = settings::Settings::load();
+    let port = cfg.agent_port();
 
     // One window per MCP port: a second launch just brings the first one forward.
     let app_handle: Arc<OnceLock<tauri::AppHandle>> = Arc::default();
@@ -51,22 +55,28 @@ fn main() {
         hub.no_approval_flag.store(true, Ordering::SeqCst);
         hub.log(hub::Source::System, "system", 0, "approvals are OFF (--no-approval launch flag)");
     }
-    {
-        let hub = hub.clone();
-        std::thread::spawn(move || {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(mcp::serve(hub, port));
-        });
+    // With a damaged file the port is not known until the user has chosen what to do.
+    let damaged = damage.is_some();
+    if !damaged {
+        mcp::start(&hub, port);
     }
+    let last = {
+        let st = hub.settings.lock().unwrap_or_else(|e| e.into_inner());
+        if st.restore_sessions && std::env::var("TERMSHARE_NO_RESTORE").is_err() { st.last_sessions.clone() } else { vec![] }
+    };
+    // After a crash the page asks before it opens them again.
+    let (ask, reopen) = if crashed { (last, vec![]) } else { (vec![], last) };
 
     let for_setup = hub.clone();
+    let at_exit = hub.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(hub)
         .manage(commands::Crashed(crashed))
+        .manage(commands::activity::History::default())
+        .manage(commands::launch::Launch { damage: damage.into(), reopen: ask.into() })
+        .manage(commands::launch::Updates::default())
+        .manage(closing::Question::default())
         .invoke_handler(tauri::generate_handler![
             commands::answer,
             commands::attach_terminal,
@@ -92,6 +102,16 @@ fn main() {
             commands::write_terminal,
             window::page_ready,
             // hosts
+            commands::hosts::delete_credential,
+            commands::hosts::delete_folder,
+            commands::hosts::delete_host,
+            commands::hosts::import_ssh_hosts,
+            commands::hosts::read_address,
+            commands::hosts::save_credential,
+            commands::hosts::save_folder,
+            commands::hosts::save_host,
+            commands::hosts::session_peek,
+            commands::hosts::ssh_config_hosts,
             // profiles
             // connect
             commands::connect::allow_weak,
@@ -100,21 +120,87 @@ fn main() {
             commands::connect::retry_saved,
             commands::connect::stop_retrying,
             // vault
+            commands::vault::change_vault_password,
+            commands::vault::create_vault,
+            commands::vault::forget_secret,
+            commands::vault::lock_vault,
+            commands::vault::move_secret,
+            commands::vault::save_secret,
+            commands::vault::saved_secrets,
+            commands::vault::secret_state,
+            commands::vault::set_keep_new,
+            commands::vault::set_lock_time,
+            commands::vault::start_vault_over,
+            commands::vault::sync_connect,
+            commands::vault::sync_stop,
+            commands::vault::sync_vault,
+            commands::vault::unlock_vault,
+            commands::vault::vault_state,
             // setup
+            commands::setup::agent_setup,
+            commands::setup::copy_agent_setup,
+            commands::setup::copy_token,
+            commands::setup::replace_token,
+            commands::setup::disconnect_agent,
+            commands::setup::test_agent_server,
+            commands::setup::import_theme,
+            commands::setup::remove_theme,
+            commands::setup::reset_appearance,
             // activity
+            commands::activity::activity,
+            commands::activity::export_runbook,
+            commands::activity::list_recordings,
+            commands::activity::read_recording,
+            commands::activity::recordings_folder,
+            commands::activity::open_recordings,
+            commands::activity::old_recordings,
+            commands::activity::keep_recordings,
             // launch
+            closing::close_anyway,
+            closing::close_question_shown,
+            closing::keep_running,
+            commands::launch::check_update,
+            commands::launch::diagnostics,
+            commands::launch::install_update,
+            commands::launch::launch_state,
+            commands::launch::open_crash_log,
+            commands::launch::open_data_folder,
+            commands::launch::open_project,
+            commands::launch::platform,
+            commands::launch::reopen_sessions,
+            commands::launch::replace_settings,
+            commands::launch::suggest_port,
+            commands::launch::test_notification,
+            commands::launch::update_state,
+            commands::launch::use_port,
         ])
         .setup(move |app| {
             let _ = app_handle.set(app.handle().clone());
-            let restore = for_setup.settings.lock().unwrap_or_else(|e| e.into_inner()).restore_sessions && std::env::var("TERMSHARE_NO_RESTORE").is_err();
-            if restore {
-                for_setup.restore();
+            if !reopen.is_empty() {
+                for_setup.restore(reopen);
             }
+            for_setup.notify.start(&for_setup, app.handle());
             window::create(app, &for_setup)?;
+            // Old recordings go now and then, also while the app stays open for days.
+            let hub = for_setup.clone();
+            std::thread::spawn(move || {
+                loop {
+                    recordings::clean_up(&hub);
+                    std::thread::sleep(std::time::Duration::from_secs(6 * 60 * 60));
+                }
+            });
+            commands::launch::watch_updates(app.handle());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("the window could not be opened");
+        .build(tauri::generate_context!())
+        .expect("the window could not be opened")
+        .run(move |_, event| {
+            // Every way out passes here, also when Windows shuts down or Setup closes the app.
+            if let tauri::RunEvent::Exit = event {
+                at_exit.shut_down();
+                settings::closed_well();
+            }
+        });
 }
 
 /// Remove old exe files left behind by a background update.

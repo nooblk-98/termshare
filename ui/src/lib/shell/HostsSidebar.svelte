@@ -2,6 +2,7 @@
   import { api } from "../api";
   import { app } from "../app.svelte";
   import { treeRows, type Row } from "../library";
+  import { hosts } from "../hosts/hosts.svelte";
   import { groupColor } from "../theme";
   import Icon from "../ui/Icon.svelte";
 
@@ -13,7 +14,9 @@
   const q = $derived(query.trim());
   const rows = $derived(treeRows(lib, app.settings.folded, q));
   const isAddress = $derived(q.includes("@"));
-  const openIn = (host: number) => app.live.sessions.findLast((s) => s.host === host);
+  const openIn = hosts.sessionOf;
+  /** The session on screen, when it goes to an address that is not saved. */
+  const unsaved = $derived(app.current?.host === null && app.current.ssh_args ? app.current : undefined);
 
   function connect(call: Promise<number>) {
     query = "";
@@ -34,20 +37,20 @@
     picked = r.id;
   }
   function menu(e: MouseEvent, r: Row) {
-    e.preventDefault();
-    const host = lib.hosts.find((h) => h.id === r.id);
-    if (!r.kind || !host) return;
-    const logins = lib.credentials.filter((c) => host.credentials.includes(c.id));
-    const items = logins.length > 1
-      ? logins.map((c) => ({ label: `Connect as ${c.user} (${c.name})`, run: () => connect(api.openHost(r.id, c.id)) }))
-      : [{ label: "Connect", run: () => connect(api.openHost(r.id)) }];
-    app.menu = { x: e.clientX, y: e.clientY, items };
+    const host = r.kind && lib.hosts.find((h) => h.id === r.id);
+    const folder = !r.kind && lib.folders.find((f) => f.id === r.id);
+    if (host) hosts.menu(e, hosts.hostMenu(host));
+    else if (folder) hosts.menu(e, hosts.folderMenu(folder));
   }
 </script>
 
 <aside aria-label="Hosts" class={{ right: app.settings.hosts_side === "right", compact: app.settings.compact }}>
   <form class="top" onsubmit={submit}>
-    <h2>Hosts</h2>
+    <div class="row head">
+      <h2 class="grow">Hosts</h2>
+      <button type="button" class="h icon tool" aria-label="New folder" title="New folder" onclick={() => (hosts.dialog = { kind: "new-folder", parent: null })}><Icon name="addfolder" /></button>
+      <button type="button" class="h icon tool" aria-label="Add host" title="Add host" onclick={() => hosts.add()}><Icon name="plus" /></button>
+    </div>
     <input class="field" aria-label="Search hosts or type an SSH address" placeholder="Search, or user@host to connect" spellcheck="false" autocomplete="off" bind:value={query} onkeydown={(e) => e.key === "Escape" && (query = "")} />
   </form>
   <div class="tree">
@@ -74,7 +77,12 @@
       </button>
     {/each}
   </div>
-  <div class="foot"><button class="btn" onclick={() => app.open(api.openShell())}>Local shell</button></div>
+  <div class="foot">
+    {#if unsaved}
+      <button class="btn" title="Keep this address with your hosts" onclick={() => app.addHost(unsaved.ssh_args!)}><Icon name="plus" /><span class="cut">Save {unsaved.address} as a host</span></button>
+    {/if}
+    <button class="btn" onclick={() => app.open(api.openShell())}>Local shell</button>
+  </div>
 </aside>
 
 <style>
@@ -95,5 +103,8 @@
   .gone { background: var(--no); }
   .note { max-width: 96px; font-weight: 400; }
   .foot { padding: 8px 12px; border-top: 1px solid var(--line); }
+  .foot { display: flex; flex-direction: column; gap: 8px; }
   .foot .btn { width: 100%; }
+  .head { gap: 2px; }
+  .tool { width: 28px; height: 28px; }
 </style>

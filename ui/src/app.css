@@ -72,3 +72,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .setting { display: flex; align-items: center; gap: 16px; min-height: 36px; }
 select.field { height: 36px; padding: 0 8px; }
 @keyframes page-in { from { opacity: 0; transform: translateY(6px); } }
+
+/* A form field with its label above it. */
+.labelled { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.labelled > span:first-child { font-size: 13px; color: var(--mut); }
+.labelled .field { height: 36px; }

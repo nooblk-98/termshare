@@ -582,6 +582,9 @@ impl Hub {
         }
         if c.view.phase == Phase::Down {
             self.log(crate::hub::Source::System, "system", s.id, "connection lost");
+            if c.tries > 0 {
+                self.notify.lost(self, s, c.tries as u32);
+            }
         }
     }
 

@@ -263,8 +263,20 @@ struct Io {
     child: Box<dyn Child + Send + Sync>,
 }
 
+/// Who let an agent's request through or stopped it, for the activity log.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub struct Decided {
+    pub allowed: bool,
+    pub by_user: bool,
+    /// Empty when no profile was asked.
+    pub profile: String,
+    pub rule: Option<String>,
+    pub agent: String,
+}
+
 /// asciicast v2 writer (output only, so typed passwords are never recorded).
 struct Recorder {
+    path: std::path::PathBuf,
     file: std::fs::File,
     t0: Instant,
 }
@@ -275,14 +287,16 @@ impl Recorder {
         std::fs::create_dir_all(&dir).ok()?;
         let safe: String = title.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).take(30).collect();
         let name = format!("{}-{}-{}.cast", chrono::Local::now().format("%Y%m%d-%H%M%S"), id, safe);
-        let mut file = std::fs::File::create(dir.join(name)).ok()?;
+        let path = dir.join(name);
+        // A name taken a moment ago is left alone; the next output tries again.
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).ok()?;
         let header = serde_json::json!({
             "version": 2, "width": cols, "height": rows,
             "timestamp": chrono::Utc::now().timestamp(), "title": title,
             "env": { "TERM": "xterm-256color" }
         });
         writeln!(file, "{header}").ok()?;
-        Some(Recorder { file, t0: Instant::now() })
+        Some(Recorder { path, file, t0: Instant::now() })
     }
 
     fn output(&mut self, data: &[u8]) {
@@ -344,6 +358,8 @@ pub struct Session {
     io: Mutex<Option<Io>>,
     size: Mutex<(u16, u16)>,
     last_human: Mutex<Instant>,
+    /// When Enter was pressed last, until the prompt comes back.
+    entered: Mutex<Option<Instant>>,
     input: Mutex<InputState>,
     holder: Mutex<Holder>,
     /// Held while an agent command runs, so two agents cannot mix their input.
@@ -352,6 +368,12 @@ pub struct Session {
     recorder: Mutex<Option<Recorder>>,
     /// `None` for a local shell.
     pub conn: Option<Mutex<Conn>>,
+    /// Recording was on when this session started.
+    record: AtomicBool,
+    /// The decision for the next activity line with this text.
+    decided: Mutex<Option<(String, Decided)>>,
+    /// The user answered the last question about this session.
+    pub asked: AtomicBool,
 }
 
 impl Session {
@@ -359,10 +381,18 @@ impl Session {
         self.title.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Keep a decision for the log line of what it is about.
+    pub fn decide(&self, event: String, decided: Decided) {
+        *self.decided.lock().unwrap_or_else(|e| e.into_inner()) = Some((event, decided));
+    }
+
     /// Typed input (AI side and internal use).
     pub fn write(&self, data: &[u8]) {
         let offset = self.raw.lock().unwrap_or_else(|e| e.into_inner()).total();
         self.input.lock().unwrap_or_else(|e| e.into_inner()).note(data, offset);
+        if data.contains(&b'\r') {
+            *self.entered.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        }
         self.write_reply(data);
     }
 
@@ -565,16 +595,6 @@ fn describe_screen(s: &vt100::Screen, alive: bool) -> String {
     format!("{}\n--- cursor: row {row}, col {col} | {state} ---", s.contents().trim_end())
 }
 
-/// Toast text keeps the risk headline for destructive commands (the sidebar
-/// card already shows the risk label separately).
-pub fn approval_toast_text(class: &Class, what: &str) -> String {
-    match class {
-        Class::Dangerous(why) => format!("DANGEROUS ({why}): {what}"),
-        Class::ReadOnly => format!("Read-only: {what}"),
-        Class::Normal => what.to_string(),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
     Once,
@@ -670,9 +690,12 @@ pub struct Hub {
     /// Goes up with every saved change to the settings.
     pub settings_version: AtomicU64,
     next_log_id: AtomicU64,
+    next_approval: AtomicU32,
+    /// The list of open sessions is not saved now: they are being opened again, or the app is closing.
     restoring: AtomicBool,
     /// The ssh client. Debug builds may name another one in TERMSHARE_SSH, for tests.
     pub ssh_program: String,
+    pub notify: crate::notify::Notifier,
 }
 
 impl Hub {
@@ -697,8 +720,10 @@ impl Hub {
             no_approval_flag: AtomicBool::new(false),
             settings_version: AtomicU64::new(0),
             next_log_id: AtomicU64::new(1),
+            next_approval: AtomicU32::new(1),
             restoring: AtomicBool::new(false),
             ssh_program: std::env::var("TERMSHARE_SSH").ok().filter(|p| cfg!(debug_assertions) && !p.is_empty()).unwrap_or_else(|| "ssh".into()),
+            notify: Default::default(),
         })
     }
 
@@ -789,14 +814,15 @@ impl Hub {
 
     /// Rotate the MCP token: write the token file, update server auth, and clear
     /// live client sessions (old tokens are refused immediately).
-    pub fn rotate_token(&self) -> String {
+    pub fn rotate_token(&self) -> std::io::Result<()> {
         let t = crate::mcp::new_token();
-        let _ = crate::mcp::save_token(&t);
-        *self.token.lock().unwrap_or_else(|e| e.into_inner()) = t.clone();
+        // Saved first: a token that cannot be kept would be lost at the next start.
+        crate::mcp::save_token(&t)?;
+        *self.token.lock().unwrap_or_else(|e| e.into_inner()) = t;
         self.clients.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.revoked_clients.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.wake();
-        t
+        Ok(())
     }
 
     /// Stop the agent command running on a session: send Ctrl-C and log it.
@@ -842,6 +868,13 @@ impl Hub {
 
     pub fn log(&self, source: Source, agent: &str, session: u32, text: impl Into<String>) -> u64 {
         let text = text.into();
+        let decided = self.get(session).and_then(|s| s.decided.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(event, _)| *event == text)).map(|(_, d)| d);
+        self.log_decided(source, agent, session, text, decided)
+    }
+
+    fn log_decided(&self, source: Source, agent: &str, session: u32, text: String, decided: Option<Decided>) -> u64 {
+        // The activity screen still names the session after it is closed.
+        let place = self.get(session).map(|s| s.name());
         let time = chrono::Local::now().format("%H:%M:%S").to_string();
         let idx = {
             let mut a = self.activity.lock().unwrap_or_else(|e| e.into_inner());
@@ -854,7 +887,7 @@ impl Hub {
             id
         };
         audit(serde_json::json!({
-            "ts": chrono::Local::now().to_rfc3339(), "id": idx, "who": agent, "session": session, "event": text
+            "ts": chrono::Local::now().to_rfc3339(), "id": idx, "who": agent, "session": session, "place": place.unwrap_or_default(), "event": text, "decided": decided
         }));
         self.wake();
         idx
@@ -991,6 +1024,20 @@ impl Hub {
         self.persist();
     }
 
+    /// End everything before the app closes. The list of open sessions stays saved.
+    pub fn shut_down(&self) {
+        self.restoring.store(true, Ordering::SeqCst);
+        self.paused.store(true, Ordering::SeqCst);
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.clients.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        for s in self.sessions() {
+            s.closed.store(true, Ordering::SeqCst);
+            s.kill();
+        }
+        self.secrets.lock_vault();
+        self.notify.clear();
+    }
+
     pub fn rename(&self, id: u32, title: &str) {
         if let Some(s) = self.get(id) {
             let t = title.trim();
@@ -1016,8 +1063,7 @@ impl Hub {
     }
 
     /// Re-open the sessions of the previous run, under the profile their host has now.
-    pub fn restore(self: &Arc<Self>) {
-        let list = self.settings.lock().unwrap_or_else(|e| e.into_inner()).last_sessions.clone();
+    pub fn restore(self: &Arc<Self>, list: Vec<SavedSession>) {
         self.restoring.store(true, Ordering::SeqCst);
         for s in list {
             // Older builds saved the raw ssh arguments as the title; treat that as
@@ -1125,12 +1171,16 @@ impl Hub {
             io: Mutex::new(None),
             size: Mutex::new((cols, rows)),
             last_human: Mutex::new(long_ago),
+            entered: Mutex::new(None),
             input: Mutex::new(InputState::default()),
             holder: Mutex::new(Holder::default()),
             run_lock: tokio::sync::Mutex::new(()),
             born: Mutex::new(Instant::now()),
             recorder: Mutex::new(None),
             conn,
+            record: AtomicBool::new(false),
+            decided: Mutex::new(None),
+            asked: AtomicBool::new(false),
         });
         session.set_profile(&self.profile(&o.profile));
         self.attach(&session)?;
@@ -1203,8 +1253,9 @@ impl Hub {
         s.hook.store(HOOK_NONE, Ordering::SeqCst);
         s.events.lock().unwrap_or_else(|e| e.into_inner()).clear();
         *s.input.lock().unwrap_or_else(|e| e.into_inner()) = InputState::default();
-        let record = self.settings.lock().unwrap_or_else(|e| e.into_inner()).record_sessions;
-        *s.recorder.lock().unwrap_or_else(|e| e.into_inner()) = if record { Recorder::open(s.id, &s.name(), cols, rows) } else { None };
+        s.record.store(self.settings.lock().unwrap_or_else(|e| e.into_inner()).record_sessions, Ordering::SeqCst);
+        // A new recording for every start of the session.
+        *s.recorder.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
         self.close_when_ended(s, pid);
         let hub = self.clone();
@@ -1224,9 +1275,7 @@ impl Hub {
                         let shown = s.screened(&buf[..n]);
                         let data: &[u8] = &shown;
                         let before = s.push_output(data);
-                        if let Some(r) = s.recorder.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                            r.output(data);
-                        }
+                        hub.record(&s, data);
                         // prompt-completion markers (OSC 133;D) may straddle reads
                         let mut joined = carry.clone();
                         joined.extend_from_slice(data);
@@ -1237,6 +1286,13 @@ impl Hub {
                                 ev.push(PromptEvent { at: base + start as u64, code });
                                 if ev.len() > 64 {
                                     ev.remove(0);
+                                }
+                                drop(ev);
+                                // Agent commands are reported by `run_command`, with their text.
+                                if let Some(at) = s.entered.lock().unwrap_or_else(|e| e.into_inner()).take()
+                                    && s.running().is_none()
+                                {
+                                    hub.notify.finished(&hub, &s, None, at.elapsed(), Some(code));
                                 }
                             }
                         }
@@ -1268,6 +1324,37 @@ impl Hub {
             }
         });
         Ok(())
+    }
+
+    /// Write output to the recording, starting or ending one as the settings say.
+    fn record(&self, s: &Session, data: &[u8]) {
+        let (on, only_agent) = {
+            let st = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+            (st.record_sessions, st.record_only_with_agent)
+        };
+        let wanted = on && s.record.load(Ordering::SeqCst) && (!only_agent || self.has_agent(s));
+        let mut recorder = s.recorder.lock().unwrap_or_else(|e| e.into_inner());
+        if !wanted {
+            *recorder = None;
+            return;
+        }
+        if recorder.is_none() {
+            let (cols, rows) = *s.size.lock().unwrap_or_else(|e| e.into_inner());
+            *recorder = Recorder::open(s.id, &s.name(), cols, rows);
+        }
+        if let Some(r) = recorder.as_mut() {
+            r.output(data);
+        }
+    }
+
+    /// An agent works here and still has access.
+    fn has_agent(&self, s: &Session) -> bool {
+        s.shared.load(Ordering::SeqCst) && self.clients.lock().unwrap_or_else(|e| e.into_inner()).values().any(|c| c.sessions.contains(&s.id))
+    }
+
+    /// Files that are being written.
+    pub fn recording_now(&self) -> Vec<std::path::PathBuf> {
+        self.sessions().iter().filter_map(|s| s.recorder.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|r| r.path.clone())).collect()
     }
 
     /// Close the terminal once its process has ended. ConPTY keeps the output open
@@ -1342,21 +1429,24 @@ impl Hub {
             return Some(what);
         }
         let (tx, rx) = oneshot::channel();
-        let toast_text = approval_toast_text(&class, &what);
-        let id = {
-            let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            let id = p.iter().map(|x| x.id).max().unwrap_or(0) + 1;
-            p.push(Pending { id, session, agent: agent.to_string(), what: what.clone(), class, ruling, editable, since: Instant::now(), tx: Some(tx) });
-            id
-        };
+        // Never used twice, so a late answer cannot hit another request.
+        let id = self.next_approval.fetch_add(1, Ordering::SeqCst);
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).push(Pending { id, session, agent: agent.to_string(), what: what.clone(), class, ruling, editable, since: Instant::now(), tx: Some(tx) });
         self.wake();
-        if self.settings.lock().unwrap_or_else(|e| e.into_inner()).notifications && !self.window_focused.load(Ordering::SeqCst) {
-            crate::notify::approval_needed(agent, &toast_text);
-        }
         let decision = match tokio::time::timeout(Duration::from_secs(180), rx).await {
             Ok(Ok(d)) => d,
-            _ => Decision::Deny,
+            Ok(Err(_)) => Decision::Deny,
+            Err(_) => {
+                let waiting = self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|p| p.id == id).map(|p| decided_for(p, false, false));
+                self.log_decided(Source::System, "system", session.unwrap_or(0), format!("no answer to {what}"), waiting);
+                Decision::Deny
+            }
         };
+        if !matches!(decision, Decision::Deny)
+            && let Some(s) = &target
+        {
+            s.asked.store(true, Ordering::SeqCst);
+        }
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p.id != id);
         self.wake();
         match decision {
@@ -1377,13 +1467,14 @@ impl Hub {
             let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             match pending.iter().position(|p| p.id == id) {
                 Some(i) if pending[i].tx.is_some() => {
-                    let p = pending.remove(i);
-                    p.tx.map(|tx| (tx, p.what, p.session))
+                    let mut p = pending.remove(i);
+                    let decided = decided_for(&p, !matches!(d, Decision::Deny), true);
+                    p.tx.take().map(|tx| (tx, p.what, p.session, decided))
                 }
                 _ => None,
             }
         };
-        if let Some((tx, what, session)) = taken {
+        if let Some((tx, what, session, decided)) = taken {
             let said = match &d {
                 Decision::Deny => format!("denied {what}"),
                 Decision::Once => format!("allowed {what}"),
@@ -1391,7 +1482,7 @@ impl Hub {
                 Decision::Edited(text) => format!("changed {what} to {text} and allowed it"),
             };
             let _ = tx.send(d);
-            self.log(Source::System, "you", session.unwrap_or(0), format!("you {said}"));
+            self.log_decided(Source::System, "you", session.unwrap_or(0), format!("you {said}"), Some(decided));
             self.wake();
         }
     }
@@ -1568,6 +1659,9 @@ impl Hub {
                 tokio::time::sleep(Duration::from_millis(80)).await;
             }
         };
+        if let Some(r) = s.running().filter(|r| result.done && r.stopped_at.is_none()) {
+            self.notify.finished(self, s, Some(cmd), r.started.elapsed(), result.code);
+        }
         let was_stopped = s.running.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|r| r.stopped_at.is_some());
         *s.running.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let mut result = result;
@@ -1650,6 +1744,11 @@ pub(crate) fn split_args(s: &str) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+fn decided_for(p: &Pending, allowed: bool, by_user: bool) -> Decided {
+    let (profile, rule) = p.ruling.as_ref().map_or_else(Default::default, |r| (r.profile.clone(), r.rule.clone()));
+    Decided { allowed, by_user, profile, rule, agent: p.agent.clone() }
 }
 
 /// 6 characters from an alphabet without look-alikes (no 0/O/1/I).
@@ -1916,14 +2015,6 @@ mod tests {
             h.current = Some(("a".into(), past));
             assert!(h.free_for("b"));
         }
-    }
-
-    #[test]
-    fn approval_toast_includes_risk_for_dangerous_commands() {
-        let dangerous = Class::Dangerous("recursive delete of /".into());
-        assert_eq!(approval_toast_text(&dangerous, "rm -rf /tmp/x"), "DANGEROUS (recursive delete of /): rm -rf /tmp/x");
-        assert_eq!(approval_toast_text(&Class::ReadOnly, "df -h"), "Read-only: df -h");
-        assert_eq!(approval_toast_text(&Class::Normal, "touch x"), "touch x");
     }
 
     #[test]

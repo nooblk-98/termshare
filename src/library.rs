@@ -13,6 +13,13 @@ pub type Id = u64;
 /// Profile used when neither the host nor any parent folder sets one.
 pub const FALLBACK_PROFILE: &str = "Private";
 
+/// Longest name of a host, folder or credential.
+const MAX_NAME: usize = 60;
+/// Longest time a join code may last: 30 days.
+const MAX_SHARE: u32 = 60 * 24 * 30;
+/// Far above the counted ids, and still exact as a number in the page.
+const RANDOM_IDS: std::ops::Range<Id> = 1 << 40..1 << 52;
+
 #[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum HostKind {
@@ -203,11 +210,22 @@ impl Library {
             .iter()
             .map(|f| f.id)
             .chain(self.hosts.iter().map(|h| h.id))
-            .chain(self.credentials.iter().map(|c| c.id))
+            .chain(self.credentials.iter().map(|c| c.id).filter(|id| *id < RANDOM_IDS.start))
             .max()
             .unwrap_or(0);
         self.next_id = self.next_id.max(used) + 1;
         self.next_id
+    }
+
+    /// An id for a new credential. Saved passwords are found by it, and they can outlive the
+    /// settings file: counting from 1 again would hand an old password to a new credential.
+    pub fn new_credential_id(&self) -> Id {
+        loop {
+            let id = rand::random_range(RANDOM_IDS);
+            if self.credential(id).is_none() {
+                return id;
+            }
+        }
     }
 
     pub fn folder(&self, id: Id) -> Option<&Folder> {
@@ -393,7 +411,7 @@ impl Library {
         })
     }
 
-    fn is_target(&self, h: &Host, t: &Target) -> bool {
+    pub fn is_target(&self, h: &Host, t: &Target) -> bool {
         let same_user = t.user.is_empty()
             || h.user == t.user
             || self.offers(h).iter().any(|o| self.credential(o.id).is_some_and(|c| c.user == t.user));
@@ -428,14 +446,125 @@ impl Library {
 
     /// Remove a folder. Its hosts and subfolders move up to its parent.
     pub fn remove_folder(&mut self, id: Id) {
-        let parent = self.folder(id).and_then(|f| f.parent);
+        let (parent, color) = self.folder(id).map_or((None, None), |f| (f.parent, f.color));
         for f in self.folders.iter_mut().filter(|f| f.parent == Some(id)) {
             f.parent = parent;
+            f.color = f.color.or(color);
         }
         for h in self.hosts.iter_mut().filter(|h| h.folder == Some(id)) {
             h.folder = parent;
         }
         self.folders.retain(|f| f.id != id);
+    }
+
+    /// Remove a folder with every host and folder inside it.
+    pub fn remove_folder_with_contents(&mut self, id: Id) {
+        let inside: Vec<Id> = self.folders.iter().filter(|f| self.is_within(Some(f.id), id)).map(|f| f.id).collect();
+        self.hosts.retain(|h| h.folder.is_none_or(|f| !inside.contains(&f)));
+        self.folders.retain(|f| !inside.contains(&f.id));
+    }
+
+    // ---------- changes made by the user, checked ----------
+
+    /// Save a host the user filled in. Id 0 adds a new one.
+    pub fn put_host(&mut self, mut host: Host, profiles: &[String]) -> Result<Id, String> {
+        // "me@web-01" in the address field is what people paste.
+        if let Some((user, address)) = host.address.trim().rsplit_once('@') {
+            (host.user, host.address) = (user.to_string(), address.to_string());
+        }
+        host.user = clean_user(&host.user)?;
+        host.address = clean_address(&host.address)?;
+        host.name = clean_name(if host.name.trim().is_empty() { &host.address } else { &host.name })?;
+        host.extra_args = clean_options(&host.extra_args)?;
+        if host.port == 0 {
+            return Err("The port must be between 1 and 65535.".into());
+        }
+        if host.share_minutes.is_some_and(|m| m == 0 || m > MAX_SHARE) {
+            return Err("A join code can last from 1 minute to 30 days.".into());
+        }
+        if host.terminal_theme.as_ref().is_some_and(|t| t.len() > MAX_NAME || t.contains(char::is_control)) {
+            return Err("This terminal theme does not exist.".into());
+        }
+        self.check_links(host.folder, &host.profile, &mut host.credentials, profiles)?;
+        // A login picked from a folder is no longer on offer after the host moves away.
+        host.default_credential = host.default_credential.filter(|d| self.offers(&host).iter().any(|o| o.id == *d));
+        if host.id == 0 {
+            let id = self.new_id();
+            host.id = id;
+            host.last_used = None;
+            self.hosts.push(host);
+            return Ok(id);
+        }
+        let old = self.host_mut(host.id).ok_or("This host is no longer saved.")?;
+        host.last_used = old.last_used.take();
+        *old = host;
+        Ok(old.id)
+    }
+
+    /// Save a folder the user filled in. Id 0 adds a new one.
+    pub fn put_folder(&mut self, mut folder: Folder, profiles: &[String]) -> Result<Id, String> {
+        folder.name = clean_name(&folder.name)?;
+        self.check_links(folder.parent, &folder.profile, &mut folder.credentials, profiles)?;
+        if folder.id != 0 && self.is_within(folder.parent, folder.id) {
+            return Err("A folder cannot be inside itself.".into());
+        }
+        // Folders inside another one show the colour of the top one.
+        folder.color = folder.color.filter(|c| folder.parent.is_none() && *c < 8);
+        if folder.id == 0 {
+            let id = self.add_folder(&folder.name, folder.parent);
+            folder.color = folder.color.or(self.folder(id).and_then(|f| f.color));
+            folder.id = id;
+        }
+        let id = folder.id;
+        *self.folder_mut(id).ok_or("This folder is no longer saved.")? = folder;
+        Ok(id)
+    }
+
+    /// Save a credential the user filled in. Id 0 adds a new one.
+    pub fn put_credential(&mut self, mut credential: Credential) -> Result<Id, String> {
+        credential.name = clean_name(&credential.name)?;
+        credential.user = clean_user(&credential.user)?;
+        match &mut credential.auth {
+            Auth::Key { path, .. } => {
+                *path = path.trim().trim_matches('"').to_string();
+                if path.is_empty() {
+                    return Err("Say where the key file is.".into());
+                }
+                if path.contains(char::is_control) || path.starts_with('-') {
+                    return Err("This is not a path to a key file.".into());
+                }
+            }
+            Auth::Password { .. } if credential.user.is_empty() => return Err("A password needs a user name.".into()),
+            _ => {}
+        }
+        if credential.id == 0 {
+            let id = self.new_credential_id();
+            credential.id = id;
+            self.credentials.push(credential);
+            return Ok(id);
+        }
+        let old = self.credentials.iter_mut().find(|c| c.id == credential.id).ok_or("This credential is no longer saved.")?;
+        *old = credential;
+        Ok(old.id)
+    }
+
+    /// The folder, profile and credentials that a host or folder points at must exist.
+    fn check_links(&self, folder: Option<Id>, profile: &Option<String>, credentials: &mut Vec<Id>, profiles: &[String]) -> Result<(), String> {
+        if folder.is_some_and(|f| self.folder(f).is_none()) {
+            return Err("This folder is no longer saved.".into());
+        }
+        if let Some(p) = profile.as_ref().filter(|p| !profiles.contains(p)) {
+            return Err(format!("There is no permission profile \"{p}\"."));
+        }
+        if credentials.iter().any(|c| self.credential(*c).is_none()) {
+            return Err("This credential is no longer saved.".into());
+        }
+        let mut seen = vec![];
+        credentials.retain(|c| !seen.contains(c) && {
+            seen.push(*c);
+            true
+        });
+        Ok(())
     }
 
     /// Remove a credential and every reference to it.
@@ -487,7 +616,8 @@ impl Library {
         (id, false)
     }
 
-    fn ensure_key(&mut self, user: &str, path: &str) -> Id {
+    /// The credential for this user and key file, added when missing.
+    pub fn ensure_key(&mut self, user: &str, path: &str) -> Id {
         let found = self
             .credentials
             .iter()
@@ -496,7 +626,7 @@ impl Library {
         if let Some(id) = found {
             return id;
         }
-        let id = self.new_id();
+        let id = self.new_credential_id();
         let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
         self.credentials.push(Credential {
             id,
@@ -524,12 +654,87 @@ impl Library {
 }
 
 /// Quote a value so `hub::split_args` reads it back as one argument.
-fn quote(v: &str) -> String {
-    if v.contains(char::is_whitespace) { format!("\"{v}\"") } else { v.to_string() }
+pub fn quote(v: &str) -> String {
+    if !v.is_empty() && !v.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'') {
+        return v.to_string();
+    }
+    v.split('"').map(|part| format!("\"{part}\"")).collect::<Vec<_>>().join("'\"'")
+}
+
+fn clean_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give it a name.".into());
+    }
+    if name.chars().count() > MAX_NAME {
+        return Err(format!("The name is too long. Use {MAX_NAME} letters at most."));
+    }
+    if name.contains(char::is_control) {
+        return Err("The name has characters that cannot be shown.".into());
+    }
+    Ok(name.to_string())
+}
+
+/// ssh reads anything that starts with "-" as an option, even in the place of an address.
+pub fn clean_address(address: &str) -> Result<String, String> {
+    let a = address.trim();
+    if a.is_empty() {
+        return Err("Type the address of the server.".into());
+    }
+    if a.starts_with('-') || a.len() > 255 || a.contains(|c: char| c.is_whitespace() || c.is_control() || "\"'@/\\".contains(c)) {
+        return Err("This is not a server address. Use a name such as web-01.example.com, or an IP address.".into());
+    }
+    Ok(a.to_string())
+}
+
+pub fn clean_user(user: &str) -> Result<String, String> {
+    let u = user.trim();
+    if u.starts_with('-') || u.len() > 255 || u.contains(|c: char| c.is_control() || c == '"' || c == '\'') {
+        return Err("This is not a user name.".into());
+    }
+    Ok(u.to_string())
+}
+
+/// Options that take a value, and those that do not, as `ssh` reads them.
+const VALUE_OPTS: &str = "BbcDEeFIiJLlmOopQRSWw";
+const PLAIN_OPTS: &str = "46AaCfGgKkMNnqsTtVvXxYy";
+
+/// Other ssh options, as typed. Only options are allowed: a stray word or an open quote
+/// would take the place of the address.
+pub fn clean_options(options: &str) -> Result<String, String> {
+    let options = options.trim();
+    if options.contains(char::is_control) || options.len() > 2000 {
+        return Err("These SSH options cannot be used.".into());
+    }
+    // With an open quote the extra word would end up inside it.
+    if crate::hub::split_args(&format!("{options} end")).last().is_none_or(|w| w != "end") {
+        return Err("A quote is not closed in the SSH options.".into());
+    }
+    let mut words = crate::hub::split_args(options).into_iter();
+    while let Some(word) = words.next() {
+        let letters = word.strip_prefix('-').filter(|l| !l.is_empty()).ok_or_else(|| format!("\"{word}\" is not an SSH option. Options start with -."))?;
+        for (at, c) in letters.char_indices() {
+            match c {
+                'p' => return Err("Set the port in its own field.".into()),
+                'i' => return Err("Add the key file as a credential.".into()),
+                'l' => return Err("Set the user in its own field.".into()),
+                _ if PLAIN_OPTS.contains(c) => {}
+                _ if VALUE_OPTS.contains(c) => {
+                    if letters[at + 1..].is_empty() && words.next().is_none_or(|v| v.is_empty() || v.starts_with('-')) {
+                        return Err(format!("The SSH option -{c} needs a value."));
+                    }
+                    break;
+                }
+                _ => return Err(format!("ssh has no option -{c}.")),
+            }
+        }
+    }
+    Ok(options.to_string())
 }
 
 /// What a line of ssh arguments points at.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
+#[ts(export)]
 pub struct Target {
     pub user: String,
     pub address: String,
@@ -541,7 +746,6 @@ pub struct Target {
 
 impl Target {
     pub fn parse(args: &str) -> Target {
-        const VALUE_OPTS: &str = "BbcDEeFIiJLlmOopQRSWw";
         let mut t = Target { user: String::new(), address: String::new(), port: 22, key: String::new(), extra: String::new() };
         let mut extra: Vec<String> = vec![];
         let mut toks = crate::hub::split_args(args).into_iter().peekable();
@@ -704,6 +908,97 @@ mod tests {
         assert_eq!(lib.credentials.len(), 1, "one key used twice is one credential");
         assert!(lib.hosts.iter().all(|h| h.last_used.is_some()));
         assert_eq!(lib.find("nas").unwrap().folder, None);
+    }
+
+    fn host(address: &str) -> Host {
+        Host { name: "web".into(), address: address.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn hosts_are_checked_before_they_are_saved() {
+        let (mut lib, id, admin) = sample();
+        let profiles = ["Private".to_string(), "Production".to_string()];
+        for bad in ["", "  ", "-oProxyCommand=calc", "a b", "a\tb", "a\nb", "web/01", "me@-oProxyCommand=calc", "-l@web", "web\"01"] {
+            assert!(lib.put_host(host(bad), &profiles).is_err(), "{bad:?}");
+        }
+        assert!(lib.put_host(Host { port: 0, ..host("web") }, &profiles).is_err());
+        assert!(lib.put_host(Host { name: "x".repeat(61), ..host("web") }, &profiles).is_err());
+        assert!(lib.put_host(Host { folder: Some(999), ..host("web") }, &profiles).is_err());
+        assert!(lib.put_host(Host { credentials: vec![999], ..host("web") }, &profiles).is_err());
+        assert!(lib.put_host(Host { profile: Some("Nope".into()), ..host("web") }, &profiles).is_err());
+        assert!(lib.put_host(Host { id: 999, ..host("web") }, &profiles).is_err());
+        assert!(lib.put_host(Host { share_minutes: Some(0), ..host("web") }, &profiles).is_err());
+
+        let new = lib.put_host(Host { name: " ".into(), last_used: Some("x".into()), ..host("deploy@fe80::1%eth0") }, &profiles).unwrap();
+        let h = lib.host(new).unwrap();
+        assert_eq!((h.name.as_str(), h.user.as_str(), h.address.as_str(), &h.last_used), ("fe80::1%eth0", "deploy", "fe80::1%eth0", &None));
+
+        // The credential picked from Production goes when the host leaves that folder.
+        let h = Host { default_credential: Some(admin), ..lib.host(id).unwrap().clone() };
+        lib.put_host(h.clone(), &profiles).unwrap();
+        assert_eq!(lib.host(id).unwrap().default_credential, Some(admin));
+        lib.put_host(Host { folder: None, ..h }, &profiles).unwrap();
+        assert_eq!(lib.host(id).unwrap().default_credential, None);
+    }
+
+    #[test]
+    fn ssh_options_cannot_replace_the_address() {
+        for ok in ["", "-J jump", "-A -C", "-tt -o \"ServerAliveInterval 30\"", "-oCompression=yes", "-AJ jump", "-L 8080:localhost:80"] {
+            assert!(clean_options(ok).is_ok(), "{ok}");
+        }
+        for bad in ["other-host", "-J", "-J -A", "-o \"open", "-p 22", "-i key", "-Ap 22", "-l root", "--", "-", "-J jump evil", "-z", "-A\n-C", "-o ''"] {
+            assert!(clean_options(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn folders_are_checked_and_cannot_hold_themselves() {
+        let (mut lib, id, _) = sample();
+        let (prod, data) = (lib.folders[0].clone(), lib.folders[1].clone());
+        assert!(lib.put_folder(Folder { parent: Some(data.id), ..prod.clone() }, &["Production".into()]).is_err());
+        assert!(lib.put_folder(Folder { parent: Some(prod.id), ..prod.clone() }, &["Production".into()]).is_err());
+        assert!(lib.put_folder(Folder { name: " ".into(), ..data.clone() }, &[]).is_err());
+        let new = lib.put_folder(Folder { id: 0, name: "Replicas".into(), parent: Some(data.id), ..data.clone() }, &[]).unwrap();
+        assert_eq!(lib.path(Some(new)), "Production / Data / Replicas");
+        lib.remove_folder_with_contents(data.id);
+        assert!(lib.folder(new).is_none() && lib.host(id).is_none());
+        assert_eq!(lib.folders.len(), 1);
+    }
+
+    #[test]
+    fn removing_a_top_folder_keeps_its_colour_for_the_folders_inside() {
+        let (mut lib, ..) = sample();
+        lib.remove_folder(lib.folders[0].id);
+        assert_eq!((lib.folders[0].name.as_str(), lib.folders[0].color), ("Data", Some(0)));
+    }
+
+    #[test]
+    fn a_new_credential_never_gets_an_old_id() {
+        let key = || Credential { id: 0, name: "k".into(), user: "me".into(), auth: Auth::Agent };
+        let (a, b) = (Library::default().put_credential(key()).unwrap(), Library::default().put_credential(key()).unwrap());
+        assert!(a != b && RANDOM_IDS.contains(&a));
+        let mut lib = Library::default();
+        lib.put_credential(key()).unwrap();
+        assert_eq!(lib.new_id(), 1, "hosts and folders still count up");
+    }
+
+    #[test]
+    fn credentials_are_checked() {
+        let mut lib = Library::default();
+        let key = |path: &str| Credential { id: 0, name: "k".into(), user: "me".into(), auth: Auth::Key { path: path.into(), passphrase: SecretPlace::Ask } };
+        assert!(lib.put_credential(key(" ")).is_err() && lib.put_credential(key("-oX")).is_err());
+        let id = lib.put_credential(key("\"C:\\my keys\\O'Brien\"")).unwrap();
+        let args = lib.ssh_args(&host("web"), Some(id));
+        assert_eq!(crate::hub::split_args(&args)[..2], ["-i", "C:\\my keys\\O'Brien"]);
+        assert!(lib.put_credential(Credential { user: "-oX".into(), ..key("k") }).is_err());
+        assert!(lib.put_credential(Credential { id: 99, ..key("k") }).is_err());
+    }
+
+    #[test]
+    fn quoted_values_read_back_whole() {
+        for v in ["plain", "two words", "it's", "a\"b c", "", "\"'"] {
+            assert_eq!(crate::hub::split_args(&quote(v)), [v]);
+        }
     }
 
     #[test]
