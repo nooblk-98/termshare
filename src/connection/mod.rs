@@ -553,6 +553,11 @@ impl Hub {
 
     fn fail(&self, s: &Session, c: &mut Conn, kind: Kind) {
         c.view.phase = Phase::Failed;
+        // The shell counted as open until the server closed it.
+        if kind == Kind::Shell {
+            c.view.done = 4;
+            c.view.times.truncate(4);
+        }
         let p = &c.progress;
         c.view.failure = Some(Failure {
             kind,
