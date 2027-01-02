@@ -757,6 +757,36 @@ mod tests {
         close_all(&hub);
     }
 
+    /// An agent must not answer ssh's questions, read them, or type before the shell is open.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn agents_are_kept_out_until_the_user_has_signed_in() {
+        let hub = crate::connection::tests::fake_hub(crate::settings::Settings { require_approval: false, ..Default::default() });
+        let s = hub.spawn(Some("deploy@password.agent"), false).unwrap();
+        hub.set_profile(&s, "Unrestricted");
+        crate::connection::tests::until(&s, "the password question", |v| v.question.is_some());
+        let call = |name: &'static str, args: Value| {
+            let hub = hub.clone();
+            async move { call_tool(&hub, &json!({ "name": name, "arguments": args }), None, "a", "a").await }
+        };
+        for (name, args) in [
+            ("read_screen", json!({ "session": s.id })),
+            ("read_output", json!({ "session": s.id })),
+            ("wait_for", json!({ "session": s.id, "pattern": "password", "timeout_secs": 1 })),
+            ("send_input", json!({ "session": s.id, "text": "letmein\r" })),
+            ("run_command", json!({ "session": s.id, "command": "id" })),
+        ] {
+            let r = call(name, args).await;
+            assert!(r["isError"] == true && r.to_string().contains("not signed in"), "{name}: {r}");
+        }
+        let list = call("list_sessions", json!({})).await.to_string();
+        assert!(!list.contains("password:") && list.contains("signing_in"), "{list}");
+        // Not even past the tool checks: nothing an agent types reaches ssh now.
+        hub.send_input(&s, "a", "letmein\r").await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(s.signing_in() && s.screen_text().trim_end().contains("password:"));
+        close_all(&hub);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn agents_cannot_change_what_a_saved_host_allows() {
         let hub = hub_with(|st| {

@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::io::{Read, Seek};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use ts_rs::TS;
@@ -135,8 +135,9 @@ pub struct Conn {
     used_saved: bool,
     /// Fingerprint the user already accepted, answered by itself when asked.
     accept: Option<String>,
-    /// Connect once: accept the key without saving it.
+    /// Connect once: accept the key without saving it, in a file of its own.
     once: bool,
+    once_keys: PathBuf,
     /// Options added by "Allow for this host".
     extra: Vec<String>,
     /// Start a new process as soon as this one is gone.
@@ -161,6 +162,12 @@ fn quiet(program: &str) -> Command {
     c
 }
 
+/// The fingerprint of the key saved for `name` in a known_hosts file.
+fn fingerprint(file: &str, name: &str) -> Option<String> {
+    let out = quiet("ssh-keygen").args(["-l", "-F", name, "-f", file]).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).split_whitespace().find(|w| w.starts_with("SHA256:")).map(str::to_string)
+}
+
 impl Conn {
     pub fn new(ssh_args: &str) -> Conn {
         let (mut host, mut user, mut port) = (settings::default_host_name("", ssh_args), String::new(), 22);
@@ -170,7 +177,10 @@ impl Conn {
             (host, user) = (h.to_string(), u.to_string());
         }
         let now = Instant::now();
+        static COUNT: AtomicU32 = AtomicU32::new(1);
+        let once_keys = dir().join(format!("{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         Conn {
+            once_keys,
             view: ConnectionView { host, user, port, ..Default::default() },
             progress: Progress::default(),
             log: PathBuf::new(),
@@ -199,19 +209,23 @@ impl Conn {
         }
     }
 
-    fn once_file(&self, id: u32) -> PathBuf {
-        dir().join(format!("once-{}-{id}", std::process::id()))
+    /// Remove the files of this connection.
+    pub fn remove_files(&self) {
+        if self.own_log {
+            let _ = std::fs::remove_file(&self.log);
+        }
+        let _ = std::fs::remove_file(&self.once_keys);
     }
 
     /// Start over for a new ssh process, and give its arguments.
-    pub fn begin(&mut self, id: u32, ssh_args: &str) -> Vec<String> {
+    pub fn begin(&mut self, ssh_args: &str) -> Vec<String> {
         let mut user = split_args(ssh_args);
         // Quiet would silence the log too.
         user.retain(|a| a != "-q");
         let has = |name: &str| user.iter().any(|a| a.to_ascii_lowercase().contains(name));
         let named = user.iter().position(|a| a == "-E").and_then(|i| user.get(i + 1)).map(PathBuf::from);
         self.own_log = named.is_none();
-        self.log = named.unwrap_or_else(|| dir().join(format!("{}-{id}.log", std::process::id())));
+        self.log = named.unwrap_or_else(|| self.once_keys.with_extension("log"));
         if self.own_log {
             let _ = std::fs::create_dir_all(dir());
             let _ = std::fs::remove_file(&self.log);
@@ -232,7 +246,7 @@ impl Conn {
         }
         args.extend(self.extra.iter().cloned());
         if self.once {
-            args.extend(["-o".into(), format!("UserKnownHostsFile=\"{}\"", self.once_file(id).display())]);
+            args.extend(["-o".into(), format!("UserKnownHostsFile=\"{}\"", self.once_keys.display())]);
         }
         args.extend(user);
 
@@ -489,10 +503,10 @@ impl Hub {
         let Some(conn) = &s.conn else { return };
         self.observe(s);
         let mut c = lock(conn);
+        // The once-only key file is needed again by the restart.
         if c.own_log {
             let _ = std::fs::remove_file(&c.log);
         }
-        let _ = std::fs::remove_file(c.once_file(s.id));
         if c.restart {
             drop(c);
             return self.start_again(s);
@@ -534,7 +548,6 @@ impl Hub {
             _ => {}
         }
         drop(c);
-        self.fingerprint_saved_key(s);
         self.wake();
     }
 
@@ -543,7 +556,7 @@ impl Hub {
         let p = &c.progress;
         c.view.failure = Some(Failure {
             kind,
-            saved: None,
+            saved: (kind == Kind::Changed).then(|| p.saved_key()).flatten().and_then(|(file, name)| fingerprint(&file, &name)),
             received: (kind == Kind::Changed).then(|| p.received()).flatten(),
             report: p.report.clone(),
             weak: p.weak_option().map(|(option, alg)| format!("{option}=+{alg}")),
@@ -602,16 +615,6 @@ impl Hub {
         self.wake();
     }
 
-    /// The saved fingerprint of a changed key, read from the file ssh names.
-    fn fingerprint_saved_key(&self, s: &Session) {
-        let Some(conn) = &s.conn else { return };
-        let Some((file, name)) = lock(conn).progress.saved_key() else { return };
-        let Ok(out) = quiet("ssh-keygen").args(["-l", "-F", &name, "-f", &file]).output() else { return };
-        let found = String::from_utf8_lossy(&out.stdout).split_whitespace().find(|w| w.starts_with("SHA256:")).map(str::to_string);
-        if let Some(f) = lock(conn).view.failure.as_mut() {
-            f.saved = found;
-        }
-    }
 
     // ---------- what the user does ----------
 
@@ -644,12 +647,9 @@ impl Hub {
             return;
         }
         (c.view.phase, c.view.retry_at, c.view.question) = (Phase::Down, None, None);
-        let log = c.own_log.then(|| c.log.clone());
         drop(c);
         s.kill();
-        if let Some(log) = log {
-            let _ = std::fs::remove_file(log);
-        }
+        self.remove_files(s);
         self.wake();
     }
 
@@ -739,11 +739,12 @@ impl Hub {
     }
 }
 
-/// The files of a session that is closed.
-pub fn remove_logs(id: u32) {
-    for name in ["", "once-"] {
-        let end = if name.is_empty() { ".log" } else { "" };
-        let _ = std::fs::remove_file(dir().join(format!("{name}{}-{id}{end}", std::process::id())));
+impl Hub {
+    /// Delete what a connection kept on disk.
+    pub fn remove_files(&self, s: &Session) {
+        if let Some(c) = &s.conn {
+            lock(c).remove_files();
+        }
     }
 }
 
@@ -754,5 +755,200 @@ pub fn tidy() {
         if e.metadata().is_ok_and(old) {
             let _ = std::fs::remove_file(e.path());
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::settings::Settings;
+
+    /// A hub whose ssh is the pretend one from `examples/fakessh.rs`, built by `cargo test`.
+    pub(crate) fn fake_hub(settings: Settings) -> Arc<Hub> {
+        let mut hub = Hub::new(settings, "t".into());
+        let exe = std::env::current_exe().unwrap();
+        // How deep the test program sits under target/debug depends on the Cargo version.
+        let name = format!("examples/fakessh{}", std::env::consts::EXE_SUFFIX);
+        let fake = exe.ancestors().map(|d| d.join(&name)).find(|f| f.exists()).expect("build it first: cargo build --example fakessh");
+        Arc::get_mut(&mut hub).unwrap().ssh_program = fake.to_string_lossy().into_owned();
+        hub
+    }
+
+    pub(crate) fn until(s: &Session, what: &str, f: impl Fn(&ConnectionView) -> bool) -> ConnectionView {
+        let from = Instant::now();
+        loop {
+            let view = s.connection().unwrap();
+            if f(&view) {
+                return view;
+            }
+            assert!(from.elapsed() < Duration::from_secs(40), "waited for {what}: {view:?}\n{}", s.screen_text());
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    fn asks(s: &Session, ask: Ask, after: u32) -> Question {
+        until(s, "a question", |v| v.question.as_ref().is_some_and(|q| q.ask == ask && q.id > after)).question.unwrap()
+    }
+
+    fn fails(s: &Session) -> Failure {
+        until(s, "a failure", |v| v.phase == Phase::Failed).failure.unwrap()
+    }
+
+    fn ready(s: &Session) -> ConnectionView {
+        until(s, "the shell", |v| v.phase == Phase::Ready)
+    }
+
+    #[test]
+    fn a_password_is_asked_typed_once_and_never_kept() {
+        let hub = fake_hub(Settings::default());
+        let s = hub.spawn(Some("deploy@password.test"), false).unwrap();
+        let q = asks(&s, Ask::Password, 0);
+        assert_eq!((q.user.as_deref(), q.host.as_deref(), q.again), (Some("deploy"), Some("password.test"), false));
+        assert!(s.signing_in() && !s.is_idle());
+        assert_eq!(s.connection().unwrap().done, 3);
+
+        hub.answer_question(&s, q.id, "wrong-one", false).unwrap();
+        assert!(hub.answer_question(&s, q.id, "twice", false).is_err(), "one answer for each question");
+        let q = asks(&s, Ask::Password, q.id);
+        assert!(q.again);
+        assert!(hub.answer_question(&s, q.id, "line\rbreak", false).is_err());
+        hub.answer_question(&s, q.id, "letmein", false).unwrap();
+        let v = ready(&s);
+        assert_eq!((v.done, v.times.len()), (5, 5));
+        assert!(!s.signing_in());
+        // The pretend server echoes what it reads, so this also checks the echo filter.
+        let (bytes, _) = s.raw.lock().unwrap().since(0);
+        let seen = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(!seen.contains("letmein") && !seen.contains("wrong-one"), "{seen}");
+        assert!(seen.contains("Permission denied, please try again."), "what ssh logs for the user is on screen");
+        assert!(hub.activity.lock().unwrap().iter().all(|e| !e.text.contains("letmein")));
+        hub.remove(s.id);
+    }
+
+    #[test]
+    fn a_new_key_can_be_trusted_once_or_for_good() {
+        let hub = fake_hub(Settings::default());
+        let open = || hub.spawn(Some("me@first.test"), false).unwrap();
+        let s = open();
+        let q = asks(&s, Ask::Trust, 0);
+        assert!(q.fingerprint.as_deref().unwrap().starts_with("SHA256:") && q.key_kind.as_deref() == Some("ED25519"));
+        hub.answer_question(&s, q.id, "", true).unwrap();
+        assert!(ready(&s).trusted);
+        hub.remove(s.id);
+        // "Once" did not save the key, so it is asked again.
+        let s = open();
+        let q = asks(&s, Ask::Trust, 0);
+        hub.answer_question(&s, q.id, "", false).unwrap();
+        ready(&s);
+        hub.remove(s.id);
+        let s = open();
+        assert!(!ready(&s).trusted);
+        hub.remove(s.id);
+    }
+
+    #[test]
+    fn a_changed_key_is_only_replaced_by_typing_the_name() {
+        let hub = fake_hub(Settings::default());
+        let s = hub.spawn(Some("me@changed.test"), false).unwrap();
+        let f = fails(&s);
+        assert_eq!(f.kind, Kind::Changed);
+        assert!(f.saved.is_some() && f.received.is_some() && f.saved != f.received, "{f:?}");
+        assert!(hub.replace_key(&s, "yes").is_err());
+        hub.replace_key(&s, "changed.test").unwrap();
+        assert!(ready(&s).trusted, "the key that was shown is accepted by itself");
+        hub.remove(s.id);
+    }
+
+    #[test]
+    fn failures_come_with_their_kind() {
+        let hub = fake_hub(Settings { auto_reconnect: false, ..Default::default() });
+        for (host, kind) in [
+            ("refused", Kind::Refused),
+            ("notfound", Kind::NotFound),
+            ("offline", Kind::Offline),
+            ("credential", Kind::Credential),
+            ("nokey", Kind::NoKey),
+            ("locked", Kind::Locked),
+            ("shell", Kind::Shell),
+        ] {
+            let s = hub.spawn(Some(&format!("me@{host}.test")), false).unwrap();
+            assert_eq!(fails(&s).kind, kind, "{host}");
+            assert!(s.signing_in(), "agents stay out after a failure");
+            hub.remove(s.id);
+        }
+    }
+
+    #[test]
+    fn an_old_server_can_be_allowed() {
+        let hub = fake_hub(Settings::default());
+        let s = hub.spawn(Some("me@cipher.test"), false).unwrap();
+        assert_eq!(fails(&s).weak.as_deref(), Some("KexAlgorithms=+diffie-hellman-group14-sha1"));
+        hub.allow_weak(&s).unwrap();
+        ready(&s);
+        hub.remove(s.id);
+    }
+
+    #[test]
+    fn a_lost_line_comes_back_and_an_exit_does_not() {
+        let hub = fake_hub(Settings::default());
+        let s = hub.spawn(Some("me@ok.test"), false).unwrap();
+        ready(&s);
+        s.write_human(b"drop\r");
+        let v = until(&s, "the loss", |v| v.phase == Phase::Lost);
+        assert!(v.attempt == 1 && v.retry_at.is_some());
+        ready(&s);
+        s.write_human(b"exit\r");
+        until(&s, "the end", |v| v.phase == Phase::Ended);
+        hub.reconnect(s.id);
+        ready(&s);
+
+        s.write_human(b"freeze\r");
+        std::thread::sleep(Duration::from_millis(700));
+        s.write_human(b"ls\r");
+        until(&s, "frozen", |v| v.phase == Phase::Frozen);
+        hub.stop_retrying(&s);
+        assert_eq!(s.connection().unwrap().phase, Phase::Down);
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(s.connection().unwrap().phase, Phase::Down, "nothing starts again by itself");
+        hub.remove(s.id);
+    }
+
+    #[test]
+    fn a_question_that_is_not_understood_is_left_to_the_terminal() {
+        let hub = fake_hub(Settings::default());
+        let s = hub.spawn(Some("me@weird.test"), false).unwrap();
+        until(&s, "the terminal", |v| v.unclear);
+        assert!(s.signing_in());
+        s.write_human(b"fish\r");
+        ready(&s);
+        hub.remove(s.id);
+    }
+
+    #[test]
+    fn saved_passwords_answer_only_their_own_server() {
+        let mut p = Progress::default();
+        p.read("debug1: Authenticating to web-02:22 as 'deploy'");
+        p.read("debug1: SSH2_MSG_NEWKEYS received");
+        let ask = |ask, user: Option<&str>, host: Option<&str>, on_the_way| Asked {
+            ask,
+            line: String::new(),
+            on_the_way,
+            user: user.map(Into::into),
+            host: host.map(Into::into),
+            words: String::new(),
+            key: None,
+            takes_fingerprint: false,
+            key_file: Some("C:\\keys\\id_ed25519".into()),
+        };
+        let password = Auth::Password { secret: SecretPlace::System };
+        assert!(saved_may_answer(&p, &ask(Ask::Password, Some("deploy"), Some("web-02"), false), &password));
+        assert!(saved_may_answer(&p, &ask(Ask::Password, None, None, false), &password), "the server's plain 'Password:'");
+        assert!(!saved_may_answer(&p, &ask(Ask::Password, Some("deploy"), Some("bastion"), false), &password));
+        assert!(!saved_may_answer(&p, &ask(Ask::Password, Some("root"), Some("web-02"), false), &password));
+        assert!(!saved_may_answer(&p, &ask(Ask::Password, Some("deploy"), Some("web-02"), true), &password), "a server on the way");
+        assert!(!saved_may_answer(&p, &ask(Ask::Code, None, None, false), &password));
+        let key = |path: &str| Auth::Key { path: path.into(), passphrase: SecretPlace::System };
+        assert!(saved_may_answer(&p, &ask(Ask::Passphrase, None, None, false), &key("C:/keys/id_ed25519")));
+        assert!(!saved_may_answer(&p, &ask(Ask::Passphrase, None, None, false), &key("C:/keys/other")));
     }
 }

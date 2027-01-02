@@ -984,10 +984,10 @@ impl Hub {
         if let Some(s) = self.get(id) {
             s.closed.store(true, Ordering::SeqCst);
             s.kill();
+            // A connection that is closed half way would leave its log behind.
+            self.remove_files(&s);
         }
         self.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|s| s.id != id);
-        // A connection that was closed half way leaves its log behind.
-        crate::connection::remove_logs(id);
         self.persist();
     }
 
@@ -1162,7 +1162,7 @@ impl Hub {
         let mut cmd = match ssh {
             Some((args, conn)) => {
                 let mut c = CommandBuilder::new(&self.ssh_program);
-                c.args(conn.lock().unwrap_or_else(|e| e.into_inner()).begin(s.id, args));
+                c.args(conn.lock().unwrap_or_else(|e| e.into_inner()).begin(args));
                 c
             }
             None => {
