@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "termshare",
+  "identifier": "io.github.nooblk98.termshare",
+  "build": {
+    "frontendDist": "ui/dist",
+    "beforeBuildCommand": "npm --prefix ui run build"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "dangerousDisableAssetCspModification": ["style-src"],
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["assets/icon.ico", "assets/icon.png"],
+    "windows": { "webviewInstallMode": { "type": "skip" } }
+  }
+}

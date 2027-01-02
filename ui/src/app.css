@@ -1,0 +1,79 @@
+@font-face { font-family: Geist; src: url("../../assets/fonts/Geist.ttf"); font-weight: 100 900; }
+@font-face { font-family: "JetBrains Mono"; src: url("../../assets/fonts/JetBrainsMono.ttf"); font-weight: 100 800; }
+@font-face { font-family: "Red Hat Mono"; src: url("../../assets/fonts/RedHatMono-Regular.ttf"); }
+
+:root {
+  --ui: Geist, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", Consolas, monospace;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #app { height: 100%; }
+body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--fg);
+  font: 400 14px/1.45 var(--ui);
+  font-variant-ligatures: none;
+  /* This is an app window: only text meant for copying can be selected. */
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+h1, h2, p, dl, dd, ul { margin: 0; padding: 0; }
+h1, h2 { font-size: 14px; font-weight: 600; }
+button, input, select { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+button:disabled { opacity: 0.5; cursor: default; }
+:focus-visible { outline: 2px solid var(--agent); outline-offset: 1px; }
+::placeholder { color: var(--mut); opacity: 1; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 5px; background: var(--line) content-box; }
+::-webkit-scrollbar-thumb:hover { background-color: var(--mut); }
+
+.h { transition: background 90ms; }
+.h:hover:not(:disabled) { background: var(--raise); }
+.icon { display: grid; place-items: center; flex: none; border-radius: 6px; color: var(--mut); }
+.icon:hover { color: var(--fg); }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: none;
+  height: 32px; padding: 0 13px; border-radius: 6px; border: 1px solid var(--line);
+  font-weight: 500; white-space: nowrap; transition: background 90ms, filter 90ms, transform 90ms;
+}
+.btn:hover:not(:disabled) { background: var(--raise); }
+.btn:active:not(:disabled) { transform: translateY(1px); }
+.btn.solid { background: var(--solid); border-color: var(--solid); color: var(--onsolid); font-weight: 600; }
+.btn.solid:hover:not(:disabled) { background: var(--solid); filter: brightness(1.1); }
+.btn.danger { color: var(--no); }
+.btn.tall { height: 34px; }
+.btn.small { height: 28px; padding: 0 10px; }
+.btn kbd { font: 500 12px var(--ui); opacity: 0.75; }
+.field { width: 100%; height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); }
+.field:focus { outline: 2px solid var(--agent); outline-offset: -1px; }
+.mono { font-family: var(--mono); }
+.mut { color: var(--mut); }
+.note { color: var(--mut); font-size: 12px; }
+.link { font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
+.cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grow { flex: 1 1 0; min-width: 0; }
+.row { display: flex; align-items: center; }
+.pick { user-select: text; -webkit-user-select: text; cursor: text; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+}
+
+/* A full screen of settings or lists: a title, then sections with a line between them. */
+.page { flex: 1 1 0; min-width: 0; overflow: auto; }
+.page-body { max-width: 860px; margin: 0 auto; padding: 28px 32px 48px; display: flex; flex-direction: column; gap: 28px; animation: page-in 180ms var(--ease); }
+.page h1 { font-size: 22px; letter-spacing: -0.01em; }
+.page section.ruled { padding-top: 24px; border-top: 1px solid var(--line); }
+.setting { display: flex; align-items: center; gap: 16px; min-height: 36px; }
+select.field { height: 36px; padding: 0 8px; }
+@keyframes page-in { from { opacity: 0; transform: translateY(6px); } }
+
+/* A form field with its label above it. */
+.labelled { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.labelled > span:first-child { font-size: 13px; color: var(--mut); }
+.labelled .field { height: 36px; }

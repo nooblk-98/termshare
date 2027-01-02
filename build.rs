@@ -1,13 +1,8 @@
 fn main() {
-    #[cfg(windows)]
-    {
-        let mut res = winresource::WindowsResource::new();
-        res.set_icon("assets/icon.ico");
-        res.set("ProductName", "termshare");
-        res.set("FileDescription", "termshare - shared SSH terminal for humans and AI");
-        res.set("CompanyName", "termshare");
-        if let Err(e) = res.compile() {
-            println!("cargo:warning=could not embed icon/version resources: {e}");
-        }
+    // Passkeys: old versions of Windows have no webauthn.dll, and must still start termshare.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg=/DELAYLOAD:webauthn.dll");
+        println!("cargo:rustc-link-arg=delayimp.lib");
     }
+    tauri_build::build();
 }

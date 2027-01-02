@@ -1,14 +1,17 @@
 //! Persistent settings, crash log, and single-instance helpers.
 
+use crate::library::{Id, Library, SecretPlace};
+use crate::profiles::Profile;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub const DEFAULT_PORT: u16 = 47821;
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq)]
 pub struct SavedHost {
     pub name: String,
     /// Arguments passed to ssh, e.g. "user@host -p 2222".
@@ -24,16 +27,129 @@ pub struct SavedHost {
     pub order: Option<u32>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq)]
 pub struct SavedSession {
     /// ssh arguments, or None for a local shell.
     pub args: Option<String>,
     pub title: Option<String>,
+    /// The local shell the user chose.
+    #[serde(default)]
+    pub shell: Option<String>,
+    /// Library host and credential this session was opened from.
+    #[serde(default)]
+    pub host: Option<Id>,
+    #[serde(default)]
+    pub credential: Option<Id>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+/// Where a part of the window sits.
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Side {
+    Left,
+    Right,
+    Hidden,
+}
+
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum CursorStyle {
+    Block,
+    Bar,
+    Underline,
+}
+
+/// When a session switches to the Agent view by itself.
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentView {
+    WhenWorking,
+    WhenNeeded,
+    Manual,
+}
+
+/// When a command may be allowed from the notification itself.
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AllowFromToast {
+    WhenItFits,
+    NotProduction,
+    Never,
+}
+
+/// Which Windows notifications are shown while the app is in the background.
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct NotifyPrefs {
+    pub approvals: bool,
+    pub joins: bool,
+    pub questions: bool,
+    pub access_ending: bool,
+    pub long_commands: bool,
+    pub connection_lost: bool,
+    pub command_stopped: bool,
+    /// Leave host names and commands out of notifications on the lock screen.
+    pub hide_when_locked: bool,
+    pub allow: AllowFromToast,
+}
+
+impl Default for NotifyPrefs {
+    fn default() -> Self {
+        NotifyPrefs {
+            approvals: true,
+            joins: true,
+            questions: true,
+            access_ending: true,
+            long_commands: true,
+            connection_lost: true,
+            command_stopped: false,
+            hide_when_locked: true,
+            allow: AllowFromToast::WhenItFits,
+        }
+    }
+}
+
+/// Encrypted vault preferences. The vault itself is a separate encrypted file.
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct VaultPrefs {
+    /// Lock again after this many minutes without use. `None` = when the app closes.
+    pub lock_after_minutes: Option<u32>,
+    /// Password manager the vault syncs with ("bitwarden"), if any.
+    pub sync_with: Option<String>,
+    pub last_sync: Option<String>,
+    /// Where a password goes when it is saved for a login that so far asks every time.
+    pub keep_new: SecretPlace,
+}
+
+impl Default for VaultPrefs {
+    fn default() -> Self {
+        VaultPrefs { lock_after_minutes: Some(15), sync_with: None, last_sync: None, keep_new: if cfg!(windows) { SecretPlace::System } else { SecretPlace::Vault } }
+    }
+}
+
+/// The shape of `settings.json`. Raise it together with a new step in `MIGRATIONS`.
+pub const SCHEMA: u32 = 1;
+
+/// One step per version: `MIGRATIONS[n]` turns a file of version `n` into version `n + 1`.
+/// Add one when a field is renamed or changes its meaning. A new field needs none.
+const MIGRATIONS: [fn(&mut serde_json::Value); SCHEMA as usize] = [
+    // Files from before versions: `upgrade` below fills them in.
+    |_| {},
+];
+
+const NEWER: &str = "This file was made by a newer version of TermShare. Update TermShare to use it";
+
+/// The version a file says it has. Files from before versions have none.
+fn version_of(file: &serde_json::Value) -> u32 {
+    file.get("version").and_then(serde_json::Value::as_u64).map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX))
+}
+
+#[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
+    /// The shape of this file, see `SCHEMA`.
+    pub version: u32,
     pub font_size: f32,
     pub port: u16,
     pub require_approval: bool,
@@ -58,6 +174,8 @@ pub struct Settings {
     pub recent_hosts: Vec<String>,
     /// Terminal colour theme preset id (fallback: harbor).
     pub theme: String,
+    /// Terminal themes the user loaded from a file.
+    pub terminal_themes: Vec<crate::theme_file::TerminalTheme>,
     /// Interface colours: "light" or "dark".
     pub ui_theme: String,
     /// Terminal font preset id (fallback: cascadia-mono / system monospace).
@@ -72,6 +190,47 @@ pub struct Settings {
     pub collapsed_host_groups: Vec<String>,
     /// New version the user chose to postpone from the update banner.
     pub dismissed_update: String,
+
+    // ---- hosts, credentials and permissions ----
+    /// Folders, hosts and credentials. Replaces `hosts` and `host_groups`, which
+    /// stay in the file untouched so an older version can still read them.
+    pub library: Library,
+    /// Folders folded shut in the hosts sidebar.
+    pub folded: Vec<Id>,
+    /// Permission profiles made by the user. Built-in ones are not stored.
+    pub profiles: Vec<Profile>,
+    /// Profile for sessions whose host and folders do not set one.
+    pub default_profile: String,
+    /// Profile for sessions an agent opens on such a host, after you approve it.
+    pub agent_session_profile: String,
+    pub vault: VaultPrefs,
+
+    // ---- appearance ----
+    /// App theme id (see `theme::APP_THEMES`).
+    pub app_theme: String,
+    pub agent_color: String,
+    pub line_spacing: f32,
+    pub cursor_style: CursorStyle,
+    pub hosts_side: Side,
+    pub panel_side: Side,
+    /// Session tabs in a column beside the terminal instead of in the title bar.
+    pub tabs_on_side: bool,
+    pub compact: bool,
+
+    // ---- behaviour ----
+    /// Shortcuts the user changed (see `shortcuts`).
+    pub shortcuts: std::collections::BTreeMap<String, String>,
+    pub notify: NotifyPrefs,
+    pub agent_view: AgentView,
+    /// Warn before pasting several lines.
+    pub check_paste: bool,
+    /// When recording is on, record only while an agent is connected.
+    pub record_only_with_agent: bool,
+    /// Delete recordings after this many days. `None` = keep them.
+    pub keep_recordings_days: Option<u32>,
+    pub auto_update: bool,
+    /// The first-run welcome was finished.
+    pub welcomed: bool,
 }
 
 /// Smallest allowed window inner size, shared by the window builder and settings clamping.
@@ -81,6 +240,7 @@ pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [1200.0, 720.0];
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            version: SCHEMA,
             font_size: 14.0,
             port: DEFAULT_PORT,
             require_approval: true,
@@ -98,19 +258,50 @@ impl Default for Settings {
             panel_collapsed: false,
             hosts_collapsed: false,
             recent_hosts: vec![],
-            // Match the default light interface.
-            theme: "paper-light".to_string(),
-            ui_theme: "light".to_string(),
-            font_family: "red-hat-mono".to_string(),
+            theme: "app".to_string(),
+            terminal_themes: vec![],
+            ui_theme: "dark".to_string(),
+            font_family: "jetbrains-mono".to_string(),
             window_pos: None,
             window_size: None,
             window_maximized: false,
             collapsed_host_groups: vec![],
             dismissed_update: String::new(),
+            library: Library::default(),
+            folded: vec![],
+            profiles: crate::profiles::starter(),
+            default_profile: crate::profiles::PRIVATE.to_string(),
+            agent_session_profile: crate::profiles::AUTO.to_string(),
+            vault: VaultPrefs::default(),
+            app_theme: "graphite".to_string(),
+            agent_color: "periwinkle".to_string(),
+            line_spacing: 1.55,
+            cursor_style: CursorStyle::Block,
+            hosts_side: Side::Left,
+            panel_side: Side::Right,
+            tabs_on_side: false,
+            compact: false,
+            shortcuts: Default::default(),
+            notify: NotifyPrefs::default(),
+            agent_view: AgentView::WhenWorking,
+            check_paste: true,
+            record_only_with_agent: true,
+            keep_recordings_days: Some(30),
+            auto_update: true,
+            welcomed: false,
         }
     }
 }
 
+/// Tests get a folder of their own: they must never touch the user's settings.
+#[cfg(test)]
+pub fn data_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("termshare-test-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+#[cfg(not(test))]
 pub fn data_dir() -> PathBuf {
     // TERMSHARE_DATA lets test instances use their own settings/token/logs.
     let dir = if let Ok(d) = std::env::var("TERMSHARE_DATA") {
@@ -127,6 +318,11 @@ pub fn data_dir() -> PathBuf {
 
 fn settings_path() -> PathBuf {
     data_dir().join("settings.json")
+}
+
+/// The settings as they were when the app last started with a file it could read.
+fn backup_path() -> PathBuf {
+    data_dir().join("settings.backup.json")
 }
 
 /// Path of the file that holds the port the MCP server actually bound.
@@ -153,20 +349,24 @@ pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
 }
 
 /// Parse settings text and clamp values to safe ranges. Bad text gives defaults.
-fn parse_settings(text: &str) -> Settings {
-    let parsed = serde_json::from_str::<serde_json::Value>(text).ok();
-    let had_theme = parsed.as_ref().is_some_and(|v| v.get("theme").is_some());
-    let mut s: Settings = serde_json::from_str(text).unwrap_or_default();
-    // Older settings files have no theme field. Pick the terminal theme that
-    // matches their interface colour instead of the new light default.
-    if !had_theme && s.ui_theme == "dark" {
-        s.theme = "harbor".to_string();
+pub fn parse_settings(text: &str) -> Settings {
+    let mut parsed = serde_json::from_str::<serde_json::Value>(text).ok().filter(|v| v.is_object());
+    let from = parsed.as_ref().map_or(SCHEMA, version_of);
+    if let Some(file) = &mut parsed {
+        MIGRATIONS.iter().skip(from as usize).for_each(|step| step(file));
     }
+    let has = |key: &str| parsed.as_ref().is_some_and(|v| v.get(key).is_some());
+    let mut s: Settings = parsed.clone().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    if parsed.is_some() && from == 0 {
+        upgrade(&mut s, has);
+    }
+    s.version = SCHEMA;
     s.font_size = s.font_size.clamp(9.0, 32.0);
     if !s.panel_width.is_finite() {
         s.panel_width = 340.0;
     }
     s.panel_width = s.panel_width.clamp(280.0, 560.0);
+    s.line_spacing = if s.line_spacing.is_finite() { s.line_spacing.clamp(1.0, 2.2) } else { 1.55 };
     s.window_size = match s.window_size {
         Some([w, h]) if w.is_finite() && h.is_finite() => Some([
             w.clamp(MIN_WINDOW_SIZE[0], 10_000.0),
@@ -178,29 +378,122 @@ fn parse_settings(text: &str) -> Settings {
         s.window_pos = None;
     }
     s.collapsed_host_groups.retain(|g| !g.trim().is_empty());
+    // The file may be edited by hand, and these colours go into the page.
+    s.terminal_themes.retain(|t| t.is_valid());
     s
 }
 
+/// Carry choices from the previous design over, once: each step runs only while
+/// the settings file lacks the field that replaced the old one.
+fn upgrade(s: &mut Settings, has: impl Fn(&str) -> bool) {
+    if !has("app_theme") && has("ui_theme") {
+        s.app_theme = if s.ui_theme == "light" { "paper" } else { "graphite" }.to_string();
+        // The old default pairs of interface and terminal follow the new design. Other picks stay.
+        let pair = if s.ui_theme == "light" { "paper-light" } else { "harbor" };
+        if !has("theme") || s.theme == pair {
+            s.theme = "app".to_string();
+        }
+        if s.font_family == "red-hat-mono" {
+            s.font_family = "jetbrains-mono".to_string();
+        }
+    }
+    if !has("library") {
+        s.library = Library::from_legacy(&s.hosts, &s.host_groups);
+        // Permission profiles decide this now, and no screen could turn it on again.
+        s.require_approval = true;
+    }
+    // Recordings were kept for good before: do not delete any without being told to.
+    if !has("keep_recordings_days") {
+        s.keep_recordings_days = None;
+    }
+    // Someone who already used the app does not need the first-run welcome.
+    if !has("welcomed") {
+        s.welcomed = true;
+    }
+}
+
+/// The settings file could not be read.
+#[derive(Serialize, ts_rs::TS, Clone, Debug)]
+#[ts(export)]
+pub struct Damage {
+    pub detail: String,
+    /// When the copy that can be used instead was made.
+    pub copy_from: Option<u64>,
+}
+
+/// Until the user has chosen what to do about a damaged file, nothing is written over it.
+static UNDECIDED: AtomicBool = AtomicBool::new(false);
+
 impl Settings {
-    pub fn load() -> Settings {
-        let path = settings_path();
-        match std::fs::read_to_string(&path) {
-            Ok(t) => {
-                let s = parse_settings(&t);
-                if serde_json::from_str::<Settings>(&t).is_err() {
-                    log_error(format!("settings file {} is not valid JSON; using defaults", path.display()));
+    pub fn load() -> (Settings, Option<Damage>) {
+        let (settings, damage) = Settings::load_from(&settings_path(), &backup_path());
+        UNDECIDED.store(damage.is_some(), Ordering::SeqCst);
+        (settings, damage)
+    }
+
+    fn load_from(path: &Path, backup: &Path) -> (Settings, Option<Damage>) {
+        let detail = match std::fs::read_to_string(path) {
+            // Reading it would drop what this version does not know, so it is left as it is.
+            Ok(t) if Settings::from_newer(&t) => NEWER.to_string(),
+            Ok(t) => match serde_json::from_str::<Settings>(&t) {
+                Ok(_) => {
+                    Settings::keep_before_upgrade(path, &t);
+                    if let Err(e) = write_atomic(backup, t.as_bytes()) {
+                        log_error(format!("could not keep a copy of the settings: {e}"));
+                    }
+                    return (parse_settings(&t), None);
                 }
-                s
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
-            Err(e) => {
-                log_error(format!("could not read {}: {e}; using defaults", path.display()));
-                Settings::default()
-            }
+                Err(e) => e.to_string(),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Settings::default(), None),
+            Err(e) => e.to_string(),
+        };
+        let kept = path.with_extension(format!("unreadable-{}.json", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+        let _ = std::fs::copy(path, &kept);
+        log_error(format!("settings file {} could not be read: {detail}. A copy is in {}", path.display(), kept.display()));
+        let copy_from = Settings::read_copy(backup).and_then(|_| std::fs::metadata(backup).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
+        (Settings::default(), Some(Damage { detail: format!("settings.json: {detail}"), copy_from }))
+    }
+
+    fn from_newer(text: &str) -> bool {
+        serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| version_of(&v) > SCHEMA)
+    }
+
+    /// Before a file of an older version is rewritten, it stays beside the new one.
+    fn keep_before_upgrade(path: &Path, text: &str) {
+        let Ok(from) = serde_json::from_str::<serde_json::Value>(text).map(|v| version_of(&v)) else { return };
+        let kept = path.with_extension(format!("v{from}.json"));
+        if from < SCHEMA && !kept.exists()
+            && let Err(e) = write_atomic(&kept, text.as_bytes())
+        {
+            log_error(format!("could not keep the settings from before the update: {e}"));
         }
     }
 
+    /// The copy from the last start that went well.
+    pub fn backup() -> Option<Settings> {
+        Settings::read_copy(&backup_path())
+    }
+
+    fn read_copy(path: &Path) -> Option<Settings> {
+        let t = std::fs::read_to_string(path).ok().filter(|t| !Settings::from_newer(t))?;
+        serde_json::from_str::<Settings>(&t).ok().map(|_| parse_settings(&t))
+    }
+
+    /// The user has chosen: the damaged file may be replaced.
+    pub fn decided() {
+        UNDECIDED.store(false, Ordering::SeqCst);
+    }
+
+    /// Port of the agent server.
+    pub fn agent_port(&self) -> u16 {
+        std::env::var("TERMSHARE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(self.port)
+    }
+
     pub fn save(&self) {
+        if UNDECIDED.load(Ordering::SeqCst) {
+            return;
+        }
         match serde_json::to_string_pretty(self) {
             Ok(t) => {
                 if let Err(e) = write_atomic(&settings_path(), t.as_bytes()) {
@@ -213,94 +506,6 @@ impl Settings {
 }
 
 // ---------- ~/.ssh/config import ----------
-
-/// Concrete `Host` aliases (wildcards and negations skipped).
-pub fn parse_ssh_config(text: &str) -> Vec<SavedHost> {
-    let mut out: Vec<SavedHost> = vec![];
-    for line in text.lines() {
-        let line = line.trim();
-        let lower = line.to_ascii_lowercase();
-        let Some(rest) = lower.strip_prefix("host") else { continue };
-        if !(rest.starts_with(char::is_whitespace) || rest.starts_with('=')) {
-            continue;
-        }
-        let rest = &line[4..];
-        for pat in rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace()).split_whitespace() {
-            if pat.contains(['*', '?', '!']) || out.iter().any(|h| h.name == pat) {
-                continue;
-            }
-            out.push(SavedHost { name: pat.to_string(), args: pat.to_string(), group: String::new(), last_used: None, order: None });
-        }
-    }
-    out
-}
-
-/// Case-insensitive token search across host name, ssh args and group.
-pub fn host_matches(h: &SavedHost, query: &str) -> bool {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-    let hay = format!("{} {} {}", h.name, h.args, h.group).to_ascii_lowercase();
-    q.split_whitespace().all(|tok| hay.contains(tok))
-}
-
-/// Filter saved hosts and group them for the left sidebar. Groups are sorted
-/// by name with "Ungrouped" last; within a group, most recently used first.
-pub fn grouped_hosts(hosts: &[SavedHost], query: &str) -> Vec<(String, Vec<usize>)> {
-    grouped_hosts_with(hosts, &[], query)
-}
-
-/// Like [`grouped_hosts`], and also lists saved groups that have no host yet.
-pub fn grouped_hosts_with(hosts: &[SavedHost], group_names: &[String], query: &str) -> Vec<(String, Vec<usize>)> {
-    let mut groups: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
-    for (i, h) in hosts.iter().enumerate() {
-        if !host_matches(h, query) {
-            continue;
-        }
-        let g = h.group.trim();
-        let key = if g.is_empty() { "Ungrouped".to_string() } else { g.to_string() };
-        groups.entry(key).or_default().push(i);
-    }
-    // Empty groups stay visible until the user deletes them.
-    if query.trim().is_empty() {
-        for g in group_names {
-            let name = g.trim();
-            if !name.is_empty() && name != "Ungrouped" {
-                groups.entry(name.to_string()).or_default();
-            }
-        }
-    }
-    let sort_group = |idxs: &mut Vec<usize>| {
-        idxs.sort_by(|&a, &b| {
-            let ha = &hosts[a];
-            let hb = &hosts[b];
-            // Hosts dragged by the user keep their saved order. Hosts without an
-            // order yet fall back to most recently used, then name.
-            let by_order = match (ha.order, hb.order) {
-                (Some(oa), Some(ob)) => oa.cmp(&ob),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
-            };
-            let ua = ha.last_used.as_deref().unwrap_or("");
-            let ub = hb.last_used.as_deref().unwrap_or("");
-            by_order
-                .then_with(|| ub.cmp(ua))
-                .then_with(|| ha.name.to_lowercase().cmp(&hb.name.to_lowercase()))
-        });
-    };
-    let ungrouped = groups.remove("Ungrouped");
-    let mut out: Vec<(String, Vec<usize>)> = groups.into_iter().collect();
-    for (_, idxs) in out.iter_mut() {
-        sort_group(idxs);
-    }
-    if let Some(mut idxs) = ungrouped {
-        sort_group(&mut idxs);
-        out.push(("Ungrouped".to_string(), idxs));
-    }
-    out
-}
 
 /// Name for a saved host: the custom session name when the user set one, else
 /// the ssh destination (the first non-option argument of the ssh arguments,
@@ -329,13 +534,6 @@ pub fn default_host_name(session_name: &str, args: &str) -> String {
     fallback.chars().take(40).collect()
 }
 
-pub fn import_ssh_config() -> Vec<SavedHost> {
-    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
-    std::fs::read_to_string(PathBuf::from(home).join(".ssh").join("config"))
-        .map(|t| parse_ssh_config(&t))
-        .unwrap_or_default()
-}
-
 // ---------- crash log ----------
 
 pub fn crash_log_path() -> PathBuf {
@@ -361,6 +559,11 @@ pub fn install_panic_hook() {
         let _ = std::fs::write(crash_marker(), "1");
         default(info);
     }));
+}
+
+/// The app is closing normally, so an error on the way did no harm.
+pub fn closed_well() {
+    let _ = std::fs::remove_file(crash_marker());
 }
 
 /// True once if the previous run crashed (clears the marker).
@@ -421,6 +624,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tests_keep_away_from_the_users_files() {
+        for path in [settings_path(), port_file(), crate::mcp::token_path(), crate::hub::recordings_dir()] {
+            assert!(path.starts_with(std::env::temp_dir()), "{}", path.display());
+        }
+    }
+
+    #[test]
     fn default_host_name_uses_custom_title_or_ssh_destination() {
         let args = "-i C:\\Users\\ASUS\\.ssh\\sludi_key ubuntu@sludi-prod-wireguard-1";
         assert_eq!(default_host_name(args, args), "ubuntu@sludi-prod-wireguard-1");
@@ -446,14 +656,18 @@ mod tests {
         assert_eq!(s.panel_width, 340.0);
         assert!(!s.panel_collapsed && !s.hosts_collapsed);
         assert!(s.recent_hosts.is_empty());
-        assert_eq!(s.theme, "paper-light", "new default matches the light interface");
-        assert_eq!(s.font_family, "red-hat-mono");
+        assert_eq!(s.theme, "app", "the terminal follows the app theme");
+        assert_eq!(s.font_family, "jetbrains-mono");
         assert_eq!(s.hosts[0].group, "");
         assert_eq!(s.hosts[0].last_used, None);
         assert_eq!(s.hosts[0].order, None);
 
         let old_dark = parse_settings(r#"{"ui_theme":"dark","hosts":[]}"#);
-        assert_eq!(old_dark.theme, "harbor", "old dark settings keep a matching terminal theme");
+        assert_eq!((old_dark.app_theme.as_str(), old_dark.theme.as_str()), ("graphite", "app"));
+        let old_light = parse_settings(r#"{"ui_theme":"light","theme":"paper-light","font_family":"red-hat-mono"}"#);
+        assert_eq!((old_light.app_theme.as_str(), old_light.theme.as_str()), ("paper", "app"));
+        assert_eq!(old_light.font_family, "jetbrains-mono");
+        assert!(old_light.welcomed, "an existing user skips the welcome");
         let explicit = parse_settings(r#"{"ui_theme":"dark","theme":"paper-light"}"#);
         assert_eq!(explicit.theme, "paper-light", "a saved theme choice is kept");
 
@@ -471,45 +685,21 @@ mod tests {
     }
 
     #[test]
-    fn host_search_and_grouping_use_name_args_group_and_last_used() {
-        let mk = |name: &str, args: &str, group: &str, used: Option<&str>| SavedHost {
-            name: name.into(),
-            args: args.into(),
-            group: group.into(),
-            last_used: used.map(str::to_string),
-            order: None,
-        };
-        let hosts = vec![
-            mk("web", "u@web1", "prod", Some("2026-01-02T00:00:00Z")),
-            mk("db", "u@db1", "prod", Some("2026-01-03T00:00:00Z")),
-            mk("nas", "u@nas", "", None),
-            mk("dev", "u@dev.example.com -p 2222", "dev", None),
-        ];
-        assert_eq!(grouped_hosts(&hosts, "").len(), 3);
-        let groups = grouped_hosts(&hosts, "");
-        let names: Vec<&str> = groups.iter().map(|(g, _)| g.as_str()).collect();
-        assert_eq!(names, ["dev", "prod", "Ungrouped"]);
-        let prod = &groups.iter().find(|(g, _)| g == "prod").unwrap().1;
-        assert_eq!(prod, &[1, 0], "most recently used first");
-        let only_dev = grouped_hosts(&hosts, "DEV");
-        assert_eq!(only_dev.len(), 1);
-        assert_eq!(only_dev[0].1, vec![3]);
-        let search_args = grouped_hosts(&hosts, "example.com 2222");
-        assert_eq!(search_args.len(), 1);
-        assert_eq!(search_args[0].1, vec![3]);
-        assert!(grouped_hosts(&hosts, "missing").is_empty());
-
-        // Explicit drag order wins over last-used order inside the group.
-        let mut hosts = hosts;
-        hosts[1].order = Some(0); // db
-        hosts[0].order = Some(1); // web
-        let prod = &grouped_hosts(&hosts, "").into_iter().find(|(g, _)| g == "prod").unwrap().1;
-        assert_eq!(prod, &[1, 0]);
-        let mut hosts2 = hosts.clone();
-        hosts2[1].order = Some(1);
-        hosts2[0].order = Some(0);
-        let prod = &grouped_hosts(&hosts2, "").into_iter().find(|(g, _)| g == "prod").unwrap().1;
-        assert_eq!(prod, &[0, 1]);
+    fn upgrades_run_once_and_keep_the_old_hosts() {
+        let old = r#"{"ui_theme":"light","require_approval":false,"hosts":[{"name":"web","args":"u@web -p 2222","group":"prod"}],"host_groups":["prod"]}"#;
+        let mut s = parse_settings(old);
+        assert_eq!(s.library.hosts.len(), 1);
+        assert_eq!(s.library.hosts[0].port, 2222);
+        assert_eq!(s.hosts.len(), 1, "kept for older versions");
+        assert!(s.require_approval && s.keep_recordings_days.is_none());
+        // Changes made after the upgrade survive a restart.
+        s.library.hosts.clear();
+        s.app_theme = "spruce".into();
+        s.theme = "harbor".into();
+        let again = parse_settings(&serde_json::to_string(&s).unwrap());
+        assert!(again.library.hosts.is_empty());
+        assert_eq!((again.app_theme.as_str(), again.theme.as_str()), ("spruce", "harbor"));
+        assert!(Settings::default().library.hosts.is_empty());
     }
 
     #[test]
@@ -521,7 +711,8 @@ mod tests {
         }
         assert_eq!(parse_settings("").port, DEFAULT_PORT);
         assert!(parse_settings("").require_approval);
-        assert_eq!(parse_settings("").theme, "paper-light");
+        assert_eq!(parse_settings("").theme, "app");
+        assert!(!parse_settings("").welcomed);
 
         let clamped = parse_settings(r#"{"window_size":[10.0,99999.0],"window_pos":[120.0,80.0],"collapsed_host_groups":["prod","","  "]}"#);
         assert_eq!(clamped.window_size, Some([MIN_WINDOW_SIZE[0], 10_000.0]));
@@ -529,6 +720,41 @@ mod tests {
         assert_eq!(clamped.collapsed_host_groups, ["prod"]);
         let tiny = parse_settings(r#"{"window_size":[0.0,-3.0]}"#);
         assert_eq!(tiny.window_size, Some(MIN_WINDOW_SIZE));
+    }
+
+    #[test]
+    fn a_damaged_file_stays_until_the_user_decides() {
+        // Its own files: other tests write the real settings file of the test folder.
+        let dir = data_dir().join("damaged");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, backup) = (dir.join("settings.json"), dir.join("settings.backup.json"));
+        std::fs::write(&path, r#"{"port": 50123}"#).unwrap();
+        assert!(Settings::load_from(&path, &backup).1.is_none());
+        std::fs::write(&path, r#"{"port": 50"#).unwrap();
+        let (s, damage) = Settings::load_from(&path, &backup);
+        assert_eq!(s.port, DEFAULT_PORT);
+        assert!(damage.unwrap().copy_from.is_some());
+        assert_eq!(Settings::read_copy(&backup).unwrap().port, 50123);
+    }
+
+    #[test]
+    fn a_file_is_versioned_kept_before_an_upgrade_and_left_alone_when_newer() {
+        let dir = data_dir().join("versions");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, backup) = (dir.join("settings.json"), dir.join("settings.backup.json"));
+        let old = r#"{"port": 50123}"#;
+        std::fs::write(&path, old).unwrap();
+        let (s, damage) = Settings::load_from(&path, &backup);
+        assert!(damage.is_none() && s.version == SCHEMA && s.port == 50123);
+        assert_eq!(std::fs::read_to_string(dir.join("settings.v0.json")).unwrap(), old);
+
+        let newer = format!(r#"{{"version": {}, "port": 50124, "something_new": 1}}"#, SCHEMA + 1);
+        std::fs::write(&path, &newer).unwrap();
+        let (_, damage) = Settings::load_from(&path, &backup);
+        assert!(damage.unwrap().detail.contains("newer version"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer, "not written over");
+        assert_eq!(Settings::read_copy(&backup).unwrap().port, 50123);
     }
 
     #[test]
@@ -540,13 +766,6 @@ mod tests {
         write_atomic(&p, b"two").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "two");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn ssh_config_hosts_are_imported_without_wildcards() {
-        let hosts = parse_ssh_config("Host home nas\n  HostName 1.2.3.4\nHost *\n  User x\nHost=web !bad *.corp\nHostname foo\nhost home\n");
-        let names: Vec<_> = hosts.iter().map(|h| h.name.as_str()).collect();
-        assert_eq!(names, ["home", "nas", "web"]);
     }
 
     #[test]

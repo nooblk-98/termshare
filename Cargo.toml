@@ -1,23 +1,46 @@
-﻿[package]
+[package]
 name = "termshare"
 version = "0.6.42"
 edition = "2024"
+# src/bin holds the small program that runs ssh on Windows.
+default-run = "termshare"
+
+[features]
+# Serves the interface from inside the program. `tauri dev` turns it off.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
 
 [dependencies]
 anyhow = "1.0.105"
+arboard = { version = "3.7.0", default-features = false }
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 axum = "0.8.9"
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
-eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "clipboard", "links", "wayland", "x11"] }
+getrandom = "0.4"
 portable-pty = "0.9.0"
 rand = "0.10.5"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 strip-ansi-escapes = "0.2.1"
+tauri = { version = "2.13.1", features = ["tray-icon", "image-png"] }
+tauri-plugin-opener = "2.7.3"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time"] }
+ts-rs = "12.0.1"
 vt100 = "0.18.1"
+zeroize = "1.9.2"
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8"] }
+tauri-plugin-dialog = "2"
+ssh-key = { version = "0.6", features = ["ed25519", "rsa", "p256", "encryption"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Console", "Win32_System_JobObjects"] }
+windows = { version = "0.62.2", features = ["Data_Xml_Dom", "Foundation_Collections", "Security_Credentials", "Security_Cryptography", "Storage_Streams", "UI_Notifications", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_Foundation", "Win32_Networking_WindowsWebServices", "Win32_Security", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
-winresource = "0.1.34"
+tauri-build = "2.8.1"
 
 [profile.release]
 opt-level = 3
@@ -25,13 +48,8 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
-# Windows draws with Direct3D 12. OpenGL is missing for x64 apps on ARM64 PCs,
-# so the glow renderer cannot start there.
-[target."cfg(windows)".dependencies]
-eframe = { version = "0.38.1", default-features = false, features = ["wgpu_no_default_features"] }
-wgpu = { version = "30.0", default-features = false, features = ["dx12"] }
-tauri-winrt-notification = "0.8.1"
-tray-icon = "0.28.0"
-
-[target."cfg(not(windows))".dependencies]
-eframe = { version = "0.38.1", default-features = false, features = ["glow"] }
+# Making the vault's key is heavy on purpose, and far too slow without this.
+[profile.dev.package]
+argon2 = { opt-level = 3 }
+num-bigint-dig = { opt-level = 3 }
+blake2 = { opt-level = 3 }
