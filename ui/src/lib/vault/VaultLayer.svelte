@@ -10,6 +10,11 @@
   let again = $state("");
   let error = $state("");
   let busy = $state(false);
+  /** Windows Hello is set up for this vault. */
+  let hello = $state(false);
+  /** This PC has Windows Hello, and it does not open the vault yet. */
+  let offerHello = $state(false);
+  let useHello = $state(true);
   let waiting: Promise<boolean> | null = null;
 
   app.unlockVault = () => (waiting ??= open().finally(() => (waiting = null)));
@@ -19,7 +24,13 @@
     if (!state) return false;
     if (state.exists && state.open) return true;
     const from = document.activeElement as HTMLElement | null;
-    const opened = await new Promise<boolean>((done) => (ask = { create: !state.exists, done }));
+    hello = state.exists && state.hello;
+    offerHello = state.hello_available && !hello;
+    useHello = true;
+    const opened = await new Promise<boolean>((done) => {
+      ask = { create: !state.exists, done };
+      if (hello) void withHello();
+    });
     requestAnimationFrame(() => from?.focus());
     return opened;
   }
@@ -29,6 +40,19 @@
     ask = null;
     password = again = error = "";
     done?.(opened);
+  }
+
+  async function withHello() {
+    busy = true;
+    error = "";
+    try {
+      await vault.unlockHello();
+      finish(true);
+    } catch (e) {
+      // The master password still works.
+      error = String(e);
+    }
+    busy = false;
   }
 
   async function submit() {
@@ -41,6 +65,8 @@
     error = "";
     try {
       await (ask.create ? vault.create(password) : vault.unlock(password));
+      // The vault is open whatever Windows Hello says to this.
+      if (offerHello && useHello) void app.do(vault.enableHello());
       finish(true);
     } catch (e) {
       error = String(e);
@@ -61,10 +87,14 @@
       <!-- svelte-ignore a11y_autofocus -->
       <input class="field" type="password" aria-label="Master password" placeholder="Master password" autocomplete="off" autofocus bind:value={password} />
     {/if}
+    {#if offerHello}<label class="offer"><input type="checkbox" bind:checked={useHello} />Unlock with Windows Hello from now on</label>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if hello}<button type="button" class="btn tall" disabled={busy} onclick={withHello}>Use Windows Hello</button>{/if}
   </Modal>
 {/if}
 
 <style>
   .error { color: var(--no); }
+  .offer { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .offer input { margin: 0; accent-color: var(--agent); }
 </style>

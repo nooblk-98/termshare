@@ -2,7 +2,7 @@
   // A dialog over the window. Esc and Cancel call `close`; Enter submits.
   import type { Snippet } from "svelte";
 
-  let { title, close, submit, action = "Save", danger = false, disabled = false, width = 460, children, extra }: {
+  let { title, close, submit, action = "Save", danger = false, disabled = false, width = 460, cancel = "Cancel", children, extra }: {
     title: string;
     close: () => void;
     /** Without it there is only a Close button. */
@@ -11,6 +11,8 @@
     danger?: boolean;
     disabled?: boolean;
     width?: number;
+    /** The other button, when there is something to submit. */
+    cancel?: string;
     children: Snippet;
     /** Left side of the button row. */
     extra?: Snippet;
@@ -33,7 +35,7 @@
     <div class="actions">
       {@render extra?.()}
       <span class="grow"></span>
-      <button type="button" class="btn tall" onclick={close}>{submit ? "Cancel" : "Close"}</button>
+      <button type="button" class="btn tall" onclick={close}>{submit || cancel !== "Cancel" ? cancel : "Close"}</button>
       {#if submit}<button class={["btn tall", danger ? "danger" : "solid"]} {disabled}>{action}</button>{/if}
     </div>
   </form>

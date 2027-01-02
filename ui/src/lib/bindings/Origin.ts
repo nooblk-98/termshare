@@ -3,4 +3,4 @@
 /**
  * Where an inherited value comes from.
  */
-export type Origin = "Host" | { "Folder": string } | "App";
+export type Origin = "Host" | { "Folder": string } | "Global" | "App";

@@ -1,10 +1,12 @@
 //! Changes to the host library.
 
 use super::{Hubs, Result};
-use crate::library::{Credential, Folder, Host, Id, Library, Target};
+use crate::keys::{KeyInfo, KeyKind};
+use crate::library::{Auth, Credential, Folder, Host, Id, Library, SecretPlace, Target};
+use crate::secrets::Secret;
 use crate::paste::{self, Pasted};
 use crate::ssh_config::{self, Found};
-use crate::{library, profiles};
+use crate::{keys, library, profiles};
 
 /// Change the library. Nothing is saved when `change` refuses.
 fn edit<T>(hub: &Hubs, change: impl FnOnce(&mut Library, &[String]) -> Result<T>) -> Result<T> {
@@ -39,8 +41,7 @@ pub fn save_host(hub: Hubs, mut host: Host, key: Option<String>) -> Result<Id> {
 /// Private keys in the user's .ssh folder, to pick from. Only their names are read.
 #[tauri::command(async)]
 pub fn key_files() -> Vec<String> {
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
-    let Some(dir) = home.map(|h| std::path::PathBuf::from(h).join(".ssh")) else { return vec![] };
+    let Some(dir) = keys::ssh_dir() else { return vec![] };
     let mut found: Vec<String> = std::fs::read_dir(&dir)
         .into_iter()
         .flatten()
@@ -51,6 +52,117 @@ pub fn key_files() -> Vec<String> {
         .collect();
     found.sort();
     found
+}
+
+/// Ask for a private key file with the system's file window. `None` when the user cancels.
+#[tauri::command(async)]
+pub fn pick_key_file(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut dialog = app.dialog().file().set_title("Choose a private key file").set_parent(&window);
+    if let Some(dir) = keys::ssh_dir().filter(|d| d.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    dialog.blocking_pick_file().and_then(|f| f.into_path().ok()).map(|p| p.display().to_string())
+}
+
+/// Keep a pasted private key as a file. Returns its path.
+#[tauri::command(async)]
+pub fn save_key_file(name: String, text: String) -> Result<String> {
+    let text = zeroize::Zeroizing::new(text);
+    let dir = keys::ssh_dir().ok_or("Your user folder was not found.")?;
+    let file = keys::write(&dir.join("termshare"), &name, &text)?;
+    Ok(format!("~/.ssh/termshare/{file}"))
+}
+
+/// What a private key is: a file by its path, or pasted text.
+#[tauri::command(async)]
+pub fn inspect_key(path: Option<String>, text: Option<String>) -> Result<KeyInfo> {
+    match text.map(zeroize::Zeroizing::new) {
+        Some(text) => keys::inspect(&text),
+        None => keys::inspect_file(&path.unwrap_or_default()),
+    }
+}
+
+/// Make a key pair and a credential for it. Without a `passphrase` a strong one is made,
+/// which only makes sense when `place` keeps it.
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)] // One per field of the form.
+pub fn generate_key(app: tauri::AppHandle, hub: Hubs, name: String, user: String, kind: KeyKind, place: SecretPlace, passphrase: Option<Secret>, global: bool) -> Result<Id> {
+    let dir = keys::ssh_dir().ok_or("Your user folder was not found.")?;
+    let made = make_key(&hub, &dir.join("termshare"), Credential { id: 0, name, user, auth: Auth::Key { path: "new".into(), passphrase: place }, global }, kind, passphrase);
+    super::vault::announce(&app, &hub);
+    made
+}
+
+/// `credential` says everything but the file, which is made here.
+fn make_key(hub: &Hubs, dir: &std::path::Path, mut credential: Credential, kind: KeyKind, passphrase: Option<Secret>) -> Result<Id> {
+    let place = credential.auth.secret_place();
+    let passphrase = match (passphrase, place) {
+        (Some(p), _) if p.expose().chars().count() >= 8 => p,
+        (None, SecretPlace::System | SecretPlace::Vault) => keys::new_passphrase(),
+        _ => return Err("Use a passphrase of at least 8 characters.".into()),
+    };
+    if place == SecretPlace::Vault && !hub.secrets.vault_open() {
+        return Err("Unlock the vault first.".into());
+    }
+    // Everything is checked before a file is made.
+    library(hub).put_credential(credential.clone())?;
+    let file = keys::generate(dir, &credential.name, kind, &format!("{}@termshare", credential.user.trim()), &passphrase)?;
+    credential.auth = Auth::Key { path: format!("~/.ssh/termshare/{file}"), passphrase: place };
+    let id = edit(hub, |lib, _| lib.put_credential(credential))?;
+    if place != SecretPlace::Ask
+        && let Err(e) = super::vault::save(hub, id, &passphrase)
+    {
+        // A key nobody has the passphrase of is of no use.
+        edit(hub, |lib, _| {
+            lib.remove_credential(id);
+            Ok(())
+        })?;
+        let _ = std::fs::remove_file(dir.join(&file));
+        let _ = std::fs::remove_file(dir.join(format!("{file}.pub")));
+        return Err(e);
+    }
+    Ok(id)
+}
+
+/// Put the public key of a credential on a host, signing in the way the host does now.
+#[tauri::command(async)]
+pub fn put_key(hub: Hubs, credential: Id, host: Id) -> Result<()> {
+    let lib = library(&hub);
+    let (Some(key), Some(host)) = (lib.credential(credential), lib.host(host)) else { return Err("This is no longer saved.".into()) };
+    let Auth::Key { path, .. } = &key.auth else { return Err("This credential has no key.".into()) };
+    let public = keys::inspect_file(path)?.public.ok_or("The public half of this key is not known.")?;
+    // Not with the new key itself: the server does not have it yet.
+    let offers = lib.offers(host);
+    let mut others = offers.iter().filter(|o| o.id != credential);
+    let with = others.clone().find(|o| o.default).or_else(|| others.next()).and_then(|o| lib.credential(o.id));
+    let user = lib.login(host, with.map(|c| c.id));
+    // The key goes to the account that signs in, which must be the one the key is for.
+    if !key.user.is_empty() && !user.is_empty() && user != key.user {
+        return Err(format!("It signs in as {user}, not {}", key.user));
+    }
+    let answer = match with.map(|c| (c, &c.auth)) {
+        Some((c, Auth::Password { secret: place })) => {
+            let secret = saved(&hub, c.id, *place)?.ok_or("Signs in with a password that is not saved")?;
+            Some(keys::Answer { secret, question: format!("{user}@{}", host.address) })
+        }
+        Some((c, Auth::Key { path, passphrase })) => saved(&hub, c.id, *passphrase)?.map(|secret| {
+            let file = keys::expand(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            keys::Answer { secret, question: file }
+        }),
+        _ => None,
+    };
+    let args = crate::hub::split_args(&lib.ssh_args(host, with.map(|c| c.id)));
+    keys::install(&hub.ssh_program, &args, &public, answer)?;
+    hub.log(crate::hub::Source::System, "you", 0, format!("added the key of {} to {}", key.name, host.name));
+    Ok(())
+}
+
+fn saved(hub: &Hubs, id: Id, place: SecretPlace) -> Result<Option<Secret>> {
+    if place == SecretPlace::Ask {
+        return Ok(None);
+    }
+    hub.secrets.load(id, place).map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -147,4 +259,18 @@ mod tests {
         assert_eq!(super::last_lines("a\n\nb  \nc\n \n\n", 2), "b\nc");
         assert_eq!(super::last_lines("", 4), "");
     }
+}
+
+/// A key pair that is shown and then gone: saved nowhere and linked to nothing.
+#[derive(serde::Serialize, ts_rs::TS)]
+#[ts(export)]
+pub struct KeyPair {
+    pub private: String,
+    pub public: String,
+}
+
+#[tauri::command(async)]
+pub fn generate_pair(kind: crate::keys::KeyKind, comment: String, passphrase: Option<crate::secrets::Secret>) -> Result<KeyPair, String> {
+    let (private, public) = crate::keys::pair(kind, comment.trim(), passphrase.as_ref().filter(|p| !p.is_empty()))?;
+    Ok(KeyPair { private: private.to_string(), public })
 }

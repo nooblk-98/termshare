@@ -12,11 +12,11 @@ import { neighbour, tabGroups } from "./library";
 import { actionFor, comboOf, type ActionId } from "./shortcuts";
 import { applyTokens, tokens } from "./theme";
 
-export type Route = "sessions" | "hosts" | "profiles" | "activity" | "settings";
+export type Route = "sessions" | "hosts" | "credentials" | "profiles" | "activity" | "settings";
 export type SettingsPage = "appearance" | "shortcuts" | "agents" | "notifications" | "passwords" | "recording" | "startup" | "about";
 export type AgentState = "paused" | "needs you" | "working" | "idle";
 export type MenuItem = { label: string; run: () => void; danger?: boolean } | "line";
-export type Dialog = { kind: "rename"; id: number; name: string } | { kind: "paste"; id: number; text: string };
+export type Dialog = { kind: "rename"; id: number; name: string } | { kind: "paste"; id: number; text: string } | { kind: "close-folder"; folder: number };
 
 /** What a terminal on screen can do for the shortcuts. */
 export type TerminalHandle = { focus(): void; copy(): boolean; paste(): void; insert(text: string): void; /** Pixels from the top of the terminal to the end of the cursor's line. */ cursorBottom(): number };
@@ -57,6 +57,8 @@ class App {
   groups = $derived(this.live ? tabGroups(this.settings.library, this.live.sessions) : []);
   order = $derived(this.groups.flatMap((g) => g.sessions.map((s) => s.id)));
   current = $derived(this.live?.sessions.find((s) => s.id === this.selected));
+  /** Screens that bring their own list on the left, or none, leave the hosts sidebar out. */
+  sidebarRoute = $derived(this.route === "sessions" || this.route === "activity");
   hostsShown = $derived(this.width < NARROW ? (this.hostsForced ?? false) : !this.settings?.hosts_collapsed && this.settings?.hosts_side !== "hidden");
   panelShown = $derived(!this.settings?.panel_collapsed && this.settings?.panel_side !== "hidden" && this.route === "sessions" && !!this.current);
   /** Sessions side by side. The selected one is the active part. */
@@ -200,7 +202,15 @@ class App {
     void this.do(api.closeSession(id));
   }
 
+  /** Close every session of a top-level folder. */
+  closeFolder(folder: number) {
+    const ids = this.groups.find((g) => g.folder?.id === folder)?.sessions.map((s) => s.id) ?? [];
+    if (this.selected !== null && ids.includes(this.selected)) this.selected = this.order.find((id) => !ids.includes(id)) ?? null;
+    for (const id of ids) void this.do(api.closeSession(id));
+  }
+
   toggleHosts() {
+    if (!this.sidebarRoute) return;
     if (this.width < NARROW) this.hostsForced = !this.hostsShown;
     // Asking for a sidebar that is set to hidden brings it back on the left.
     else this.set({ hosts_collapsed: this.hostsShown, ...(this.settings.hosts_side === "hidden" ? { hosts_side: "left" } : {}) });

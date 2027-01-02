@@ -61,7 +61,7 @@ describe("shortcuts", () => {
 });
 
 const folder = (id: number, parent: number | null, color: number | null = null): Folder => ({ id, name: `f${id}`, parent, color, profile: null, credentials: [] });
-const host = (id: number, inside: number | null): Host => ({ id, name: `h${id}`, address: `10.0.0.${id}`, port: 22, user: "me", folder: inside, kind: "server", profile: null, credentials: [], default_credential: null, share_minutes: null, terminal_theme: null, extra_args: "", last_used: null });
+const host = (id: number, inside: number | null): Host => ({ id, name: `h${id}`, address: `10.0.0.${id}`, port: 22, user: "me", folder: inside, kind: "server", profile: null, credentials: [], default_credential: null, share_minutes: null, terminal_theme: null, extra_args: "", color: null, last_used: null });
 const lib: Library = { folders: [folder(1, null, 3), folder(2, 1), folder(3, null)], hosts: [host(10, 2), host(11, null), host(12, 3)], credentials: [], next_id: 20 };
 const session = (id: number, h: number | null) => ({ id, host: h }) as SessionView;
 

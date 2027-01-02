@@ -4,7 +4,9 @@
   import { app } from "../app.svelte";
   import type { Host } from "../bindings/Host";
   import { TERMINAL_THEMES } from "../theme";
+  import { folderColor } from "../library";
   import Icon from "../ui/Icon.svelte";
+  import Swatches from "../ui/Swatches.svelte";
   import { hostsApi } from "./api";
   import { hosts } from "./hosts.svelte";
   import { defaultLogin, folderTree, path } from "./inherit";
@@ -24,7 +26,7 @@
   const sections = $derived<[Section, string, string][]>([
     ["connection", "Connection", `${host.address || "No address"}:${host.port}`],
     ["access", "Agent access", host.profile ?? inherited],
-    ["look", "Terminal look", themes.find((t) => t.id === host.terminal_theme)?.name ?? "Same as app"],
+    ["look", "Appearance", themes.find((t) => t.id === host.terminal_theme)?.name ?? "Same as app"],
     ["options", "Other SSH options", host.extra_args || "None"],
   ]);
 
@@ -93,8 +95,12 @@
               </select>
             </label>
           {:else if id === "look"}
+            <div class="labelled">
+              <span>Colour</span>
+              <Swatches value={host.color} inherited={folderColor(lib, host.folder)} none={host.folder === null ? "Grey" : "Same as folder"} pick={(color) => set({ color })} />
+            </div>
             <label class="labelled">
-              <span>Theme</span>
+              <span>Terminal theme</span>
               <select class="field" value={host.terminal_theme ?? ""} onchange={(e) => set({ terminal_theme: e.currentTarget.value || null })}>
                 <option value="">Same as app</option>
                 {#each themes as t (t.id)}<option value={t.id}>{t.name}</option>{/each}

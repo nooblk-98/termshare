@@ -4,6 +4,7 @@
   import { api } from "./lib/api";
   import { app } from "./lib/app.svelte";
   import ActivityScreen from "./lib/activity/ActivityScreen.svelte";
+  import CredentialsScreen from "./lib/hosts/CredentialsScreen.svelte";
   import HostsLayer from "./lib/hosts/HostsLayer.svelte";
   import HostsScreen from "./lib/hosts/HostsScreen.svelte";
   import LaunchLayer from "./lib/launch/LaunchLayer.svelte";
@@ -36,9 +37,10 @@
   <div class="rest">
     <Rail />
     {#if app.settings.tabs_on_side && app.route === "sessions"}<TabColumn />{/if}
-    {#if app.hostsShown && app.route !== "hosts" && app.route !== "profiles"}<HostsSidebar />{/if}
+    {#if app.hostsShown && app.sidebarRoute}<HostsSidebar />{/if}
     <Workspace />
     {#if app.route === "hosts"}<HostsScreen />
+    {:else if app.route === "credentials"}<CredentialsScreen />
     {:else if app.route === "profiles"}<ProfilesScreen />
     {:else if app.route === "activity"}<ActivityScreen />
     {:else if app.route === "settings"}<SettingsScreen />{/if}

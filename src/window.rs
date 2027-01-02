@@ -186,6 +186,7 @@ fn feed_page(app: &AppHandle, hub: &Arc<Hub>) {
             // Also wakes by itself: an agent turns idle without any event.
             let _ = tokio::time::timeout(Duration::from_secs(1), hub.changed.notified()).await;
             commands::vault::lock_if_idle(&app, &hub);
+            commands::vault::auto_sync(&app, &hub);
             for id in hub.end_expired_access() {
                 let _ = app.emit("access-ended", id);
             }

@@ -31,12 +31,17 @@ export function chain(lib: Library, id: number | null): Folder[] {
   return out;
 }
 
-const hostRow = (h: Host, depth: number): Row => ({ id: h.id, depth, name: h.name, note: h.profile ?? "", kind: h.kind });
+const hostRow = (h: Host, depth: number): Row => ({ id: h.id, depth, name: h.name, note: h.profile ?? "", kind: h.kind, color: h.color });
 
 export function hostMatches(lib: Library, h: Host, query: string): boolean {
   const text = [h.name, h.address, h.user, ...chain(lib, h.folder).map((f) => f.name)].join(" ").toLowerCase();
   return query.toLowerCase().split(/\s+/).every((w) => text.includes(w));
 }
+
+/** The colour of a folder: its own, or that of the nearest folder around it that has one. */
+export const folderColor = (lib: Library, id: number | null) => chain(lib, id).reverse().find((f) => f.color !== null)?.color ?? null;
+
+export const hostColor = (lib: Library, host: { color: number | null; folder: number | null }) => host.color ?? folderColor(lib, host.folder);
 
 /** The tree as the sidebar shows it. With a query: matching hosts only, without folders. */
 export function treeRows(lib: Library, folded: number[], query = ""): Row[] {
@@ -44,7 +49,7 @@ export function treeRows(lib: Library, folded: number[], query = ""): Row[] {
   const out: Row[] = [];
   const add = (f: Folder, depth: number) => {
     const open = !folded.includes(f.id);
-    out.push({ id: f.id, depth, name: f.name, note: f.profile ?? "", open, color: chain(lib, f.id)[0]?.color ?? null });
+    out.push({ id: f.id, depth, name: f.name, note: f.profile ?? "", open, color: folderColor(lib, f.id) });
     if (!open) return;
     out.push(...lib.hosts.filter((h) => h.folder === f.id).map((h) => hostRow(h, depth + 1)));
     for (const sub of lib.folders.filter((x) => x.parent === f.id)) add(sub, depth + 1);

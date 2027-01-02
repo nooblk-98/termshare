@@ -40,7 +40,7 @@
       <p class="mut">It is removed from TermShare. Nothing changes on the server, and its credentials stay saved.{hosts.sessionOf(host.id) ? " The open session keeps running." : ""}</p>
     {:else if credential}
       <p class="mut">
-        {users || givers ? `It is used by ${[givers && count(givers, "folder"), users && count(users, "host")].filter(Boolean).join(" and ")}. Hosts without another credential will ask when you connect.` : "No host or folder uses it."}
+        {credential.global ? "It is global, so no host will be offered it any more. " : ""}{users || givers ? `It is used by ${[givers && count(givers, "folder"), users && count(users, "host")].filter(Boolean).join(" and ")}. Hosts without another credential will ask when you connect.` : credential.global ? "" : "No host or folder uses it."}
         {credential.auth.kind === "key" ? "The key file stays on this PC. A saved passphrase is forgotten." : "A saved password is forgotten."}
       </p>
     {:else if inside}

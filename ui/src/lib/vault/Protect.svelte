@@ -78,7 +78,7 @@
   <div class="setting">
     <div class="grow">
       <h2 id="protect-title">Ask before showing passwords</h2>
-      <p class="note">Before a saved password is shown or copied, moved out of the vault, or sent to Bitwarden. Connecting does not ask.</p>
+      <p class="note">Before a saved password is shown or copied, moved out of the vault, or sent to Bitwarden, and before a private key is shown. Connecting does not ask. Showing and copying do not ask again for 5 minutes after it passed or the vault was unlocked.</p>
     </div>
   </div>
   {#if info && now}

@@ -21,4 +21,8 @@ terminal_theme: string | null,
 /**
  * Other ssh options, passed through unchanged (e.g. `-J jump`).
  */
-extra_args: string, last_used: string | null, };
+extra_args: string, 
+/**
+ * Own colour; `None` follows the folder's.
+ */
+color: number | null, last_used: string | null, };

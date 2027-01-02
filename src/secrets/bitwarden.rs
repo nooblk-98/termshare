@@ -2,7 +2,7 @@
 //! password and the session key go to it in its environment and items through its input,
 //! never as arguments, which every program on the PC can see.
 
-use super::sync::{FOLDER, Item, Login, Manager};
+use super::sync::{FOLDER, Item, Login, Manager, ours};
 use super::Secret;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -91,9 +91,32 @@ impl Bitwarden {
         serde_json::from_slice(&out).map_err(|_| UNCLEAR.into())
     }
 
-    fn folder(&self, key: &Secret) -> Result<Option<String>, String> {
+    /// Our folders, as `(name, id)`.
+    fn folders(&self, key: &Secret) -> Result<Vec<(String, String)>, String> {
         let all: Vec<Folder> = self.read(key, &["list", "folders"], None)?;
-        all.into_iter().find(|f| f.name == FOLDER).and_then(|f| f.id).map(checked).transpose()
+        all.into_iter().filter(|f| ours(&f.name)).filter_map(|f| f.id.map(|id| checked(id).map(|id| (f.name, id)))).collect()
+    }
+
+    /// The id of one of our folders. It is made when missing, and so are those above it:
+    /// Bitwarden only shows a folder as nested when its parents exist.
+    fn folder_id(&self, key: &Secret, name: &str) -> Result<String, String> {
+        let have = self.folders(key)?;
+        let mut found = None;
+        let ends = name.match_indices('/').map(|(at, _)| at).chain([name.len()]);
+        for level in ends.map(|end| &name[..end]).filter(|level| level.starts_with(FOLDER)) {
+            found = Some(match have.iter().find(|(n, _)| n == level) {
+                Some((_, id)) => id.clone(),
+                None => checked(self.read::<Created>(key, &["create", "folder"], Some(&json!({ "name": level })))?.id)?,
+            });
+        }
+        found.ok_or_else(|| UNCLEAR.into())
+    }
+
+    /// Change one part of an item, as `bw` wants it: the whole item goes back.
+    fn edit(&self, key: &Secret, item: &str, change: impl FnOnce(&mut Value) -> Option<()>) -> Result<(), String> {
+        let mut all = Wiped(self.read(key, &["get", "item", item], None)?);
+        change(&mut all.0).ok_or(UNCLEAR)?;
+        self.read::<Created>(key, &["edit", "item", item], Some(&all.0)).map(|_| ())
     }
 }
 
@@ -152,13 +175,13 @@ struct RawLogin {
     password_revision_date: Option<String>,
 }
 
-fn item(raw: RawItem) -> Option<Result<Item, String>> {
+fn item(raw: RawItem, folder: &str) -> Option<Result<Item, String>> {
     let login = raw.login?;
     // The date of the password itself. The item's own date also moves when only its name changes.
     let date = login.password_revision_date.or(raw.creation_date).or(raw.revision_date);
     let changed = date.and_then(|d| chrono::DateTime::parse_from_rfc3339(&d).ok()).map(|d| d.timestamp_millis());
     Some(match (checked(raw.id), changed) {
-        (Ok(id), Some(changed)) => Ok(Item { id, name: raw.name, user: login.username.unwrap_or_default(), password: login.password.unwrap_or_default(), changed }),
+        (Ok(id), Some(changed)) => Ok(Item { folder: folder.into(), id, name: raw.name, user: login.username.unwrap_or_default(), password: login.password.unwrap_or_default(), changed }),
         _ => Err(UNCLEAR.into()),
     })
 }
@@ -195,16 +218,18 @@ impl Manager for Bitwarden {
 
     fn items(&self, key: &Secret) -> Result<Vec<Item>, String> {
         self.run(&["sync"], Some(("BW_SESSION", key)), None)?;
-        let Some(folder) = self.folder(key)? else { return Ok(vec![]) };
-        let all: Vec<RawItem> = self.read(key, &["list", "items", "--folderid", &folder], None)?;
-        all.into_iter().filter_map(item).collect()
+        let mut out = vec![];
+        for (name, id) in self.folders(key)? {
+            let all: Vec<RawItem> = self.read(key, &["list", "items", "--folderid", &id], None)?;
+            for found in all.into_iter().filter_map(|raw| item(raw, &name)) {
+                out.push(found?);
+            }
+        }
+        Ok(out)
     }
 
     fn add(&self, key: &Secret, login: &Login, password: &Secret) -> Result<String, String> {
-        let folder = match self.folder(key)? {
-            Some(f) => f,
-            None => checked(self.read::<Created>(key, &["create", "folder"], Some(&json!({ "name": FOLDER })))?.id)?,
-        };
+        let folder = self.folder_id(key, &login.folder)?;
         let new = Wiped(json!({
             "organizationId": null, "collectionIds": null, "folderId": folder, "type": 1, "name": login.name,
             "notes": null, "favorite": false, "fields": [], "secureNote": null, "card": null, "identity": null, "reprompt": 0,
@@ -214,14 +239,23 @@ impl Manager for Bitwarden {
     }
 
     fn set_password(&self, key: &Secret, item: &str, password: &Secret) -> Result<(), String> {
-        let mut all = Wiped(self.read(key, &["get", "item", item], None)?);
-        let login = all.0.get_mut("login").and_then(Value::as_object_mut).ok_or(UNCLEAR)?;
         // Seen by `bw` as a change of the password only, so the old one stays in the item's history.
-        if let Some(Value::String(old)) = login.get_mut("password") {
-            old.zeroize();
-        }
-        login.insert("password".into(), password.expose().into());
-        self.read::<Created>(key, &["edit", "item", item], Some(&all.0)).map(|_| ())
+        self.edit(key, item, |all| {
+            let login = all.get_mut("login")?.as_object_mut()?;
+            if let Some(Value::String(old)) = login.get_mut("password") {
+                old.zeroize();
+            }
+            login.insert("password".into(), password.expose().into());
+            Some(())
+        })
+    }
+
+    fn move_item(&self, key: &Secret, item: &str, folder: &str) -> Result<(), String> {
+        let folder = self.folder_id(key, folder)?;
+        self.edit(key, item, |all| {
+            all.as_object_mut()?.insert("folderId".into(), folder.into());
+            Some(())
+        })
     }
 }
 
@@ -252,7 +286,7 @@ mod tests {
 
     #[test]
     fn items_are_read_with_the_date_of_the_password() {
-        let read = |json: Value| item(serde_json::from_value(json).unwrap());
+        let read = |json: Value| item(serde_json::from_value(json).unwrap(), "TermShare");
         let login = json!({"id":"a-1","name":"web","creationDate":"2026-01-01T00:00:00.000Z","revisionDate":"2026-03-01T00:00:00.000Z",
             "login":{"username":null,"password":"x","passwordRevisionDate":"2026-02-01T00:00:00.000Z"}});
         let i = read(login.clone()).unwrap().unwrap();
@@ -313,7 +347,7 @@ mod tests {
         want["login"]["password"] = password.expose().into();
         bw.set_password(&key, "i-1", &password).unwrap();
         assert!(input() == *base64(want.to_string().as_bytes()), "only the password differs");
-        let login = Login { id: 1, name: "web".into(), user: "deploy".into() };
+        let login = Login { id: 1, name: "web".into(), user: "deploy".into(), folder: "TermShare".into() };
         assert_eq!(bw.add(&key, &login, &password).unwrap(), "i-2");
         assert!(!input().is_empty());
 

@@ -10,7 +10,7 @@
   import type { Pasted } from "../bindings/Pasted";
   import type { PastedHost } from "../bindings/PastedHost";
   import type { SshOption } from "../bindings/SshOption";
-  import { chain } from "../library";
+  import { folderColor } from "../library";
   import { groupColor, TERMINAL_THEMES } from "../theme";
   import Icon from "../ui/Icon.svelte";
   import { hostsApi } from "./api";
@@ -49,6 +49,7 @@
   const title = $derived(many ? `${many.rows.length} hosts found` : f.name || f.address || "New host");
   const chosen = $derived(many?.rows.filter((r) => r.on).length ?? 0);
   let passphrase = $state("");
+  let pastedKey = $state("");
   const login = $derived(lib.credentials.find((c) => String(c.id) === f.cred)?.user);
 
   function set(patch: Partial<Filled>, field?: Field) {
@@ -145,6 +146,14 @@
     if (error?.field === "address") return;
     if (!f.address.trim()) return (error = { field: "address", text: "Add an address first." });
     if (!(Number.isInteger(port) && port > 0 && port < 65536)) return (error = { field: "port", text: "The port is a number from 1 to 65535." });
+    if (f.cred === "key" && pastedKey.trim()) {
+      try {
+        set({ key: await hostsApi.saveKeyFile(f.name.trim() || f.address.trim(), pastedKey) }, "cred");
+        pastedKey = "";
+      } catch (e) {
+        return (error = { field: "cred", text: String(e) });
+      }
+    }
     const password = f.cred === "password" ? f.password : "";
     const key = f.cred === "key" ? f.key.trim() : "";
     if (f.cred === "key" && !key) return (error = { field: "cred", text: "Choose a key file, or another way to sign in." });
@@ -185,7 +194,7 @@
       try {
         const name = password ? `${host.user}@${host.address}` : key.split(/[\\/]/).pop()!;
         const auth = password ? ({ kind: "password", secret: place } as const) : ({ kind: "key", path: key, passphrase: place } as const);
-        const credential = await hostsApi.saveCredential({ id: 0, name: name.slice(0, 60), user: host.user, auth });
+        const credential = await hostsApi.saveCredential({ id: 0, name: name.slice(0, 60), user: host.user, auth, global: false });
         await hostsApi.saveHost({ ...host, id, credentials: [credential], default_credential: credential });
         await hostsApi.saveSecret(credential, secret);
       } catch (e) {
@@ -252,7 +261,7 @@
 
 <aside aria-label="New host">
   <header>
-    <button type="button" class="glyph" style:color={groupColor(chain(lib, folder)[0]?.color ?? null, app.tokens.dark)} aria-label="Change icon" title="Change icon" aria-expanded={icons} onclick={() => (icons = !icons)}><Icon name={kind} size={23} /></button>
+    <button type="button" class="glyph" style:color={groupColor(folderColor(lib, folder), app.tokens.dark)} aria-label="Change icon" title="Change icon" aria-expanded={icons} onclick={() => (icons = !icons)}><Icon name={kind} size={23} /></button>
     {#if icons}
       <div class="icons" role="group" aria-label="Icon">
         {#each KINDS as [id, label] (id)}<button type="button" class="h" aria-label={label} title={label} aria-pressed={kind === id} onclick={() => ((kind = id), (icons = false))}><Icon name={id} size={18} /></button>{/each}
@@ -316,7 +325,7 @@
         </div>
         {@render wrong("user")}{@render wrong("port")}
 
-        <SignIn {f} {folder} set={(patch) => set(patch, "cred")} bind:passphrase />
+        <SignIn {f} {folder} set={(patch) => set(patch, "cred")} bind:passphrase bind:pasted={pastedKey} />
         {@render wrong("cred")}
 
         <div class="two">

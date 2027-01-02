@@ -3,7 +3,7 @@
   import { app } from "../app.svelte";
   import type { Credential } from "../bindings/Credential";
   import type { Host } from "../bindings/Host";
-  import { chain } from "../library";
+  import { hostColor } from "../library";
   import { groupColor } from "../theme";
   import { status, waits } from "../connect/state.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -11,14 +11,17 @@
   import CredentialForm from "./CredentialForm.svelte";
   import HostForm from "./HostForm.svelte";
   import { hosts } from "./hosts.svelte";
-  import { folderCredential, offers, originLabel, SIGN_IN } from "./inherit";
+  import { available, folderCredential, offers, originLabel, SIGN_IN } from "./inherit";
 
   const host = $derived(hosts.host!);
   const lib = $derived(hosts.lib);
   const session = $derived(hosts.sessionOf(host.id));
   const logins = $derived(offers(lib, host));
   const login = $derived(logins.find((o) => o.default)?.credential);
-  const unused = $derived(lib.credentials.filter((c) => !logins.some((o) => o.credential.id === c.id)));
+  const others = $derived(lib.credentials.filter((c) => !logins.some((o) => o.credential.id === c.id)));
+  // Those of other hosts and folders are kept apart: they were made for somewhere else.
+  const free = $derived(available(lib, host.folder).filter((c) => others.includes(c)));
+  const elsewhere = $derived(others.filter((c) => !free.includes(c)));
   const access = $derived(app.config.host_profiles[host.id]);
 
   // These belong to the host on screen and close when it changes.
@@ -66,7 +69,7 @@
 <aside aria-label="Host details">
   <div class="head">
     <div class="who">
-      <span class="glyph" style:color={groupColor(chain(lib, host.folder)[0]?.color ?? null, app.tokens.dark)}><Icon name={host.kind} size={23} /></span>
+      <span class="glyph" style:color={groupColor(hostColor(lib, host), app.tokens.dark)}><Icon name={host.kind} size={23} /></span>
       <div class="grow">
         <h2 class="cut">{host.name}</h2>
         <div class="status"><span class={["dot", { on: session?.alive && !waits(session) }]}></span>{!session ? "Not connected" : session.alive && !waits(session) ? "Session open" : status(session).text}</div>
@@ -97,24 +100,24 @@
       <div class="view">
         <section>
           <div class="row title"><h3 class="grow">Credentials</h3><button class="h icon" aria-label="Add credential" title="Add credential" aria-expanded={adding} onclick={() => ((pick = "new"), (addingTo = adding ? null : host.id))}><Icon name="plus" size={15} /></button></div>
-          {#each logins as { credential: c, from, default: on } (c.id)}
+          {#each logins as { credential: c, from, own, default: on } (c.id)}
             <div class={["login", { on }]} role="presentation" oncontextmenu={(e) => credentialMenu(e, c)}>
-              <button class="pick-login" aria-pressed={on} title="Make default" onclick={() => makeDefault(c, !from)}>
+              <button class="pick-login" aria-pressed={on} title="Make default" onclick={() => makeDefault(c, own)}>
                 <span class="radio" aria-hidden="true"></span>
                 <span class="grow">
                   <span class="line"><b class="cut">{c.name}</b>{#if on}<span class="badge">Default</span>{/if}</span>
-                  <span class="line mut"><span class="cut">{short(c)}</span>{#if from}<span class="tag cut" title="From {from.name}">{folderCredential(lib, host.folder)?.credential.id === c.id ? "Folder default" : "Folder"}</span>{/if}</span>
+                  <span class="line mut"><span class="cut">{short(c)}</span>{#if from}<span class="tag cut" title="From {from.name}">{folderCredential(lib, host.folder)?.credential.id === c.id ? "Folder default" : "Folder"}</span>{:else if !own}<span class="tag">Global</span>{/if}</span>
                 </span>
               </button>
               <button class="h icon small" aria-label="Edit {c.name}" title="Edit credential" onclick={() => (hosts.dialog = { kind: "credential", id: c.id })}><Icon name="edit" size={14} /></button>
-              {#if !from}<button class="h icon small" aria-label="Remove {c.name} from host" title="Remove from host" onclick={() => drop(c.id)}><Icon name="close" /></button>{/if}
+              {#if own}<button class="h icon small" aria-label="Remove {c.name} from host" title="Remove from host" onclick={() => drop(c.id)}><Icon name="close" /></button>{/if}
             </div>
           {/each}
           {#if !logins.length && !adding}<p class="mut">None yet. ssh uses its own keys, or asks for a password when you connect.</p>{/if}
           {#if adding}
             <form onsubmit={add}>
-              {#if unused.length}
-                <label class="labelled"><span>Credential</span><select class="field" bind:value={pick}><option value="new">Create a new one</option>{#each unused as c (c.id)}<option value={String(c.id)}>{c.name}</option>{/each}</select></label>
+              {#if others.length}
+                <label class="labelled"><span>Credential</span><select class="field" bind:value={pick}><option value="new">Create a new one</option>{#each free as c (c.id)}<option value={String(c.id)}>{c.name}</option>{/each}{#if elsewhere.length}<optgroup label="From other hosts and folders">{#each elsewhere as c (c.id)}<option value={String(c.id)}>{c.name}</option>{/each}</optgroup>{/if}</select></label>
               {/if}
               {#if pick === "new"}<CredentialForm bind:this={form} />{/if}
               <div class="row"><button class="btn solid tall grow">Add</button><button type="button" class="btn tall" onclick={() => (addingTo = null)}>Cancel</button></div>

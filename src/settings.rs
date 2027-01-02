@@ -128,9 +128,28 @@ impl Default for VaultPrefs {
     }
 }
 
+/// The shape of `settings.json`. Raise it together with a new step in `MIGRATIONS`.
+pub const SCHEMA: u32 = 1;
+
+/// One step per version: `MIGRATIONS[n]` turns a file of version `n` into version `n + 1`.
+/// Add one when a field is renamed or changes its meaning. A new field needs none.
+const MIGRATIONS: [fn(&mut serde_json::Value); SCHEMA as usize] = [
+    // Files from before versions: `upgrade` below fills them in.
+    |_| {},
+];
+
+const NEWER: &str = "This file was made by a newer version of TermShare. Update TermShare to use it";
+
+/// The version a file says it has. Files from before versions have none.
+fn version_of(file: &serde_json::Value) -> u32 {
+    file.get("version").and_then(serde_json::Value::as_u64).map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX))
+}
+
 #[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
+    /// The shape of this file, see `SCHEMA`.
+    pub version: u32,
     pub font_size: f32,
     pub port: u16,
     pub require_approval: bool,
@@ -221,6 +240,7 @@ pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [1200.0, 720.0];
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            version: SCHEMA,
             font_size: 14.0,
             port: DEFAULT_PORT,
             require_approval: true,
@@ -330,12 +350,17 @@ pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
 
 /// Parse settings text and clamp values to safe ranges. Bad text gives defaults.
 pub fn parse_settings(text: &str) -> Settings {
-    let parsed = serde_json::from_str::<serde_json::Value>(text).ok();
+    let mut parsed = serde_json::from_str::<serde_json::Value>(text).ok().filter(|v| v.is_object());
+    let from = parsed.as_ref().map_or(SCHEMA, version_of);
+    if let Some(file) = &mut parsed {
+        MIGRATIONS.iter().skip(from as usize).for_each(|step| step(file));
+    }
     let has = |key: &str| parsed.as_ref().is_some_and(|v| v.get(key).is_some());
-    let mut s: Settings = serde_json::from_str(text).unwrap_or_default();
-    if parsed.as_ref().is_some_and(|v| v.is_object()) {
+    let mut s: Settings = parsed.clone().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    if parsed.is_some() && from == 0 {
         upgrade(&mut s, has);
     }
+    s.version = SCHEMA;
     s.font_size = s.font_size.clamp(9.0, 32.0);
     if !s.panel_width.is_finite() {
         s.panel_width = 340.0;
@@ -408,8 +433,11 @@ impl Settings {
 
     fn load_from(path: &Path, backup: &Path) -> (Settings, Option<Damage>) {
         let detail = match std::fs::read_to_string(path) {
+            // Reading it would drop what this version does not know, so it is left as it is.
+            Ok(t) if Settings::from_newer(&t) => NEWER.to_string(),
             Ok(t) => match serde_json::from_str::<Settings>(&t) {
                 Ok(_) => {
+                    Settings::keep_before_upgrade(path, &t);
                     if let Err(e) = write_atomic(backup, t.as_bytes()) {
                         log_error(format!("could not keep a copy of the settings: {e}"));
                     }
@@ -427,13 +455,28 @@ impl Settings {
         (Settings::default(), Some(Damage { detail: format!("settings.json: {detail}"), copy_from }))
     }
 
+    fn from_newer(text: &str) -> bool {
+        serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| version_of(&v) > SCHEMA)
+    }
+
+    /// Before a file of an older version is rewritten, it stays beside the new one.
+    fn keep_before_upgrade(path: &Path, text: &str) {
+        let Ok(from) = serde_json::from_str::<serde_json::Value>(text).map(|v| version_of(&v)) else { return };
+        let kept = path.with_extension(format!("v{from}.json"));
+        if from < SCHEMA && !kept.exists()
+            && let Err(e) = write_atomic(&kept, text.as_bytes())
+        {
+            log_error(format!("could not keep the settings from before the update: {e}"));
+        }
+    }
+
     /// The copy from the last start that went well.
     pub fn backup() -> Option<Settings> {
         Settings::read_copy(&backup_path())
     }
 
     fn read_copy(path: &Path) -> Option<Settings> {
-        let t = std::fs::read_to_string(path).ok()?;
+        let t = std::fs::read_to_string(path).ok().filter(|t| !Settings::from_newer(t))?;
         serde_json::from_str::<Settings>(&t).ok().map(|_| parse_settings(&t))
     }
 
@@ -691,6 +734,26 @@ mod tests {
         let (s, damage) = Settings::load_from(&path, &backup);
         assert_eq!(s.port, DEFAULT_PORT);
         assert!(damage.unwrap().copy_from.is_some());
+        assert_eq!(Settings::read_copy(&backup).unwrap().port, 50123);
+    }
+
+    #[test]
+    fn a_file_is_versioned_kept_before_an_upgrade_and_left_alone_when_newer() {
+        let dir = data_dir().join("versions");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, backup) = (dir.join("settings.json"), dir.join("settings.backup.json"));
+        let old = r#"{"port": 50123}"#;
+        std::fs::write(&path, old).unwrap();
+        let (s, damage) = Settings::load_from(&path, &backup);
+        assert!(damage.is_none() && s.version == SCHEMA && s.port == 50123);
+        assert_eq!(std::fs::read_to_string(dir.join("settings.v0.json")).unwrap(), old);
+
+        let newer = format!(r#"{{"version": {}, "port": 50124, "something_new": 1}}"#, SCHEMA + 1);
+        std::fs::write(&path, &newer).unwrap();
+        let (_, damage) = Settings::load_from(&path, &backup);
+        assert!(damage.unwrap().detail.contains("newer version"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer, "not written over");
         assert_eq!(Settings::read_copy(&backup).unwrap().port, 50123);
     }
 

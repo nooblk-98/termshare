@@ -3,7 +3,7 @@
   import type { IconName } from "../icons";
   import Icon from "../ui/Icon.svelte";
 
-  const top: [Route, IconName, string][] = [["sessions", "sessions", "Sessions"], ["hosts", "hosts", "Hosts"], ["profiles", "shield", "Permission profiles"], ["activity", "activity", "Activity"]];
+  const top: [Route, IconName, string][] = [["sessions", "sessions", "Sessions"], ["hosts", "hosts", "Hosts"], ["credentials", "key", "Credentials"], ["profiles", "shield", "Permission profiles"], ["activity", "activity", "Activity"]];
 </script>
 
 {#snippet link([route, icon, label]: [Route, IconName, string])}

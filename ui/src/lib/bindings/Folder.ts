@@ -2,7 +2,8 @@
 
 export type Folder = { id: number, name: string, parent: number | null, 
 /**
- * Tab-group colour index for a top-level folder (see `theme::group_color`).
+ * Colour index (see `theme::group_color`). `None`: grey at the top, and inside another
+ * folder the colour of that one.
  */
 color: number | null, 
 /**

@@ -22,7 +22,11 @@ use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
 
 const MAGIC: &[u8; 8] = b"TSVAULT\0";
+/// The layout of the file around the encrypted contents.
 const VERSION: u8 = 1;
+/// The shape of the contents. Raise it together with a new step in `migrate`.
+const SCHEMA: u32 = 2;
+const NEWER: &str = "This vault was made by a newer version of TermShare. Update TermShare to open it";
 const SALT: usize = 16;
 const NONCE: usize = 24;
 const TAG: usize = 16;
@@ -102,7 +106,7 @@ impl Header {
             return Err(SecretError::because(DAMAGED));
         }
         if file[8] != VERSION {
-            return Err(SecretError::because("This vault was made by another version of termshare"));
+            return Err(SecretError::because(NEWER));
         }
         let number = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
         let cost = Cost { memory_kib: number(9), passes: number(13), lanes: number(17) };
@@ -114,9 +118,30 @@ impl Header {
 }
 
 /// What is inside. Passwords by login.
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Contents {
+    /// 0 in a vault from before versions.
+    #[serde(default)]
+    version: u32,
     pub entries: BTreeMap<Id, Entry>,
+    /// Master password of the password manager, when it is to be remembered. Since version 2.
+    #[serde(default, serialize_with = "expose")]
+    pub manager: Option<Secret>,
+}
+
+impl Default for Contents {
+    fn default() -> Self {
+        Contents { version: SCHEMA, entries: BTreeMap::new(), manager: None }
+    }
+}
+
+/// Bring the contents of an older vault up to date, one version at a time.
+fn migrate(contents: &mut Contents) {
+    while contents.version < SCHEMA {
+        // Version 0 to 1 adds the number itself, 1 to 2 the manager's password, which is
+        // empty until asked for. A change of shape goes here.
+        contents.version += 1;
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -139,7 +164,8 @@ fn seal(open: &Open, contents: &Contents) -> Result<Vec<u8>> {
     let header = Header { cost: open.cost, salt: open.salt, nonce: random()? };
     // Enough room from the start: growing would leave copies of passwords behind in memory.
     let room = contents.entries.values().map(|e| 200 + 6 * (e.secret.as_ref().map_or(0, |s| s.expose().len()) + e.item.as_ref().map_or(0, String::len))).sum::<usize>();
-    let mut body = Zeroizing::new(Vec::with_capacity(100 + room));
+    let manager = contents.manager.as_ref().map_or(0, |s| 6 * s.expose().len());
+    let mut body = Zeroizing::new(Vec::with_capacity(100 + room + manager));
     serde_json::to_writer(&mut *body, contents).map_err(|_| SecretError::because("The vault could not be written"))?;
     let mut file = header.to_bytes();
     XChaCha20Poly1305::new((&*open.key).into())
@@ -154,6 +180,21 @@ fn unseal(key: &Key, header: &Header, file: &[u8]) -> Option<Contents> {
     let mut body = Zeroizing::new(file[HEADER..].to_vec());
     XChaCha20Poly1305::new((&**key).into()).decrypt_in_place((&header.nonce).into(), &file[..HEADER], &mut *body).ok()?;
     serde_json::from_slice(&body).ok()
+}
+
+#[derive(Serialize, Deserialize)]
+struct HelloFile {
+    version: u32,
+    challenge: Vec<u8>,
+    salt: Vec<u8>,
+    nonce: Vec<u8>,
+    /// The vault's key, encrypted.
+    key: Vec<u8>,
+}
+
+fn wrapping(signature: &Secret) -> Key {
+    use sha2::{Digest, Sha256};
+    Zeroizing::new(Sha256::digest(signature.expose()).into())
 }
 
 /// What an unlocked vault keeps in memory. The passwords stay encrypted until they are needed.
@@ -196,6 +237,15 @@ impl Vault {
         self.used.elapsed()
     }
 
+    pub fn last_used(&self) -> Instant {
+        self.used
+    }
+
+    /// So that work done in the background does not keep the vault from locking.
+    pub fn set_last_used(&mut self, used: Instant) {
+        self.used = used;
+    }
+
     pub fn lock(&mut self) {
         self.open = None;
     }
@@ -212,9 +262,88 @@ impl Vault {
     }
 
     pub fn unlock(&mut self, password: &Secret) -> Result<()> {
-        let (open, _) = self.try_password(password)?;
+        let (open, contents) = self.try_password(password)?;
+        self.finish_unlock(open, contents)
+    }
+
+    /// The part of unlocking that is the same however the key was found.
+    fn finish_unlock(&mut self, open: Open, mut contents: Contents) -> Result<()> {
+        if contents.version < SCHEMA {
+            // The file as it was stays beside the new one, in case the update goes wrong.
+            let kept = self.path.with_extension(format!("v{}.bak", contents.version));
+            if !kept.exists() {
+                write(&kept, &self.file()?)?;
+            }
+            migrate(&mut contents);
+            write(&self.path, &seal(&open, &contents)?)?;
+        }
         self.set_open(open);
         Ok(())
+    }
+
+    // ---------- unlocking with Windows Hello ----------
+    //
+    // The vault's key is kept beside the vault, encrypted with a key made from what only
+    // Windows Hello can produce: its signature over a challenge of our own.
+
+    fn hello_path(&self) -> PathBuf {
+        self.path.with_extension("hello")
+    }
+
+    pub fn has_hello(&self) -> bool {
+        self.hello_path().exists()
+    }
+
+    /// What Hello has to sign to open the vault.
+    pub fn hello_challenge(&self) -> Result<Vec<u8>> {
+        Ok(self.hello_file()?.challenge)
+    }
+
+    fn hello_file(&self) -> Result<HelloFile> {
+        let text = std::fs::read(self.hello_path()).map_err(|_| SecretError::because("Windows Hello is not set up for this vault"))?;
+        let file: HelloFile = serde_json::from_slice(&text).map_err(|_| SecretError::because(DAMAGED))?;
+        if file.version != 1 {
+            return Err(SecretError::because(NEWER));
+        }
+        Ok(file)
+    }
+
+    /// Set it up for an open vault. `signature` is Hello's over `challenge`.
+    pub fn enable_hello(&mut self, challenge: &[u8], signature: &Secret) -> Result<()> {
+        let open = self.open.as_ref().ok_or(SecretError::Locked)?;
+        let nonce: [u8; NONCE] = random()?;
+        let mut key = open.key.to_vec();
+        XChaCha20Poly1305::new((&*wrapping(signature)).into())
+            .encrypt_in_place((&nonce).into(), &open.salt, &mut key)
+            .map_err(|_| SecretError::because("The vault could not be encrypted"))?;
+        let file = HelloFile { version: 1, challenge: challenge.to_vec(), salt: open.salt.to_vec(), nonce: nonce.to_vec(), key };
+        let text = serde_json::to_vec(&file).map_err(|_| SecretError::because("The vault could not be written"))?;
+        write(&self.hello_path(), &text)
+    }
+
+    pub fn disable_hello(&mut self) {
+        let _ = std::fs::remove_file(self.hello_path());
+    }
+
+    pub fn unlock_with_hello(&mut self, signature: &Secret) -> Result<()> {
+        let hello = self.hello_file()?;
+        let file = self.file()?;
+        let h = Header::read(&file)?;
+        let nonce: [u8; NONCE] = hello.nonce.as_slice().try_into().map_err(|_| SecretError::because(DAMAGED))?;
+        let mut key = Zeroizing::new(hello.key.clone());
+        let stale = "Windows Hello no longer fits this vault. Unlock with the master password and turn it on again";
+        // The salt is new with every master password, so an old key is never tried.
+        if hello.salt != h.salt
+            || XChaCha20Poly1305::new((&*wrapping(signature)).into()).decrypt_in_place((&nonce).into(), &h.salt, &mut *key).is_err()
+        {
+            return Err(SecretError::because(stale));
+        }
+        let key: Key = Zeroizing::new(key.as_slice().try_into().map_err(|_| SecretError::because(DAMAGED))?);
+        let contents = unseal(&key, &h, &file).ok_or(SecretError::because(DAMAGED))?;
+        if contents.version > SCHEMA {
+            return Err(SecretError::because(NEWER));
+        }
+        self.finish_unlock(Open { key, cost: h.cost, salt: h.salt, manager: None }, contents)
     }
 
     /// Encrypts everything again with a key from the new password.
@@ -223,7 +352,13 @@ impl Vault {
         let (_, contents) = self.try_password(now)?;
         let mut open = Open::new(new, cost)?;
         write(&self.path, &seal(&open, &contents)?)?;
+        // A copy from before an update still opens with the old password.
+        for from in 0..SCHEMA {
+            let _ = std::fs::remove_file(self.path.with_extension(format!("v{from}.bak")));
+        }
         open.manager = self.manager_key().cloned();
+        // It holds the old key.
+        self.disable_hello();
         self.set_open(open);
         Ok(())
     }
@@ -270,6 +405,7 @@ impl Vault {
             return Err(SecretError::because("Try again in a moment"));
         }
         std::fs::rename(&self.path, to).map_err(|e| SecretError::because(format!("The vault file could not be renamed: {e}")))?;
+        self.disable_hello();
         self.lock();
         Ok(name)
     }
@@ -285,6 +421,9 @@ impl Vault {
         let key = derive(password, &h.salt, h.cost)?;
         // The cipher cannot tell a wrong password from a changed file, so neither can we.
         let contents = unseal(&key, &h, &file).ok_or(SecretError::because(WRONG))?;
+        if contents.version > SCHEMA {
+            return Err(SecretError::because(NEWER));
+        }
         Ok((Open { key, cost: h.cost, salt: h.salt, manager: None }, contents))
     }
 
@@ -430,7 +569,7 @@ mod tests {
         assert!(Cost::DESKTOP.is_sensible());
         let mut newer = good.clone();
         newer[8] = VERSION + 1;
-        assert!(Header::read(&newer).is_err_and(|e| e.to_string().contains("another version")));
+        assert!(Header::read(&newer).is_err_and(|e| e.to_string() == NEWER));
     }
 
     #[test]
@@ -448,6 +587,51 @@ mod tests {
         assert!(v.unlock(&old).is_err());
         v.unlock(&new).unwrap();
         assert!(v.read().unwrap().entries[&7].secret == Some(s));
+    }
+
+    #[test]
+    fn an_older_vault_is_updated_and_a_newer_one_is_left_alone() {
+        let (mut v, master) = vault("schema");
+        let s = random_secret();
+        put(&mut v, 3, &s);
+        let mut contents = v.read().unwrap();
+        let rewrite = |v: &Vault, contents: &Contents| write(&v.path, &seal(v.open.as_ref().unwrap(), contents).unwrap()).unwrap();
+
+        contents.version = 0;
+        rewrite(&v, &contents);
+        v.lock();
+        v.unlock(&master).unwrap();
+        assert_eq!(v.read().unwrap().version, SCHEMA);
+        assert!(v.read().unwrap().entries[&3].secret == Some(s));
+        let kept = v.path.with_extension("v0.bak");
+        assert!(kept.exists());
+        v.change_password(&master, &random_secret(), Cost::LEAST).unwrap();
+        assert!(!kept.exists(), "it would still open with the old password");
+
+        contents.version = SCHEMA + 1;
+        v.unlock(&master).unwrap_err();
+        let (mut v, master) = vault("schema-newer");
+        rewrite(&v, &contents);
+        let before = std::fs::read(&v.path).unwrap();
+        v.lock();
+        assert!(v.unlock(&master).is_err_and(|e| e.to_string() == NEWER));
+        assert!(std::fs::read(&v.path).unwrap() == before);
+    }
+
+    #[test]
+    fn hello_opens_the_vault_until_the_password_changes() {
+        let (mut v, master) = vault("hello");
+        let (s, signature) = (random_secret(), random_secret());
+        put(&mut v, 1, &s);
+        v.enable_hello(b"challenge", &signature).unwrap();
+        v.lock();
+        assert!(v.enable_hello(b"challenge", &signature).is_err(), "only an open vault");
+        assert_eq!(v.hello_challenge().unwrap(), b"challenge");
+        assert!(v.unlock_with_hello(&random_secret()).is_err() && !v.is_open());
+        v.unlock_with_hello(&signature).unwrap();
+        assert!(v.read().unwrap().entries[&1].secret == Some(s));
+        v.change_password(&master, &random_secret(), Cost::LEAST).unwrap();
+        assert!(!v.has_hello(), "it held the old key");
     }
 
     #[test]

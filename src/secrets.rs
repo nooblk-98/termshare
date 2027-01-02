@@ -16,8 +16,8 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
-pub use sync::{Login, SyncReport};
+use std::time::{Duration, Instant};
+pub use sync::{Login, SyncReport, folder_name};
 use vault::{Cost, Entry, Vault};
 use zeroize::Zeroize;
 
@@ -82,11 +82,42 @@ type Result<T, E = SecretError> = std::result::Result<T, E>;
 /// Longest password or passphrase that is saved, in bytes. Keeps the vault file readable.
 const LONGEST: usize = 4096;
 
+/// How often a sync runs by itself while the vault is open.
+const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
+/// How long after a change, so that a few changes go in one sync.
+const SYNC_SOON: Duration = Duration::from_secs(5);
+
+/// What the automatic sync has done since the vault was unlocked.
+#[derive(Default)]
+pub struct AutoSync {
+    ran: Option<Instant>,
+    changed: Option<Instant>,
+    /// A password of the manager is kept in the vault.
+    remembered: bool,
+    pub running: bool,
+    /// Why the last one failed.
+    pub error: Option<String>,
+}
+
+impl AutoSync {
+    fn due(&self) -> bool {
+        !self.running
+            && match self.ran {
+                None => true,
+                // A failure waits for the next round, whatever changes.
+                Some(ran) => ran.elapsed() >= SYNC_EVERY || self.error.is_none() && self.changed.is_some_and(|at| at.elapsed() >= SYNC_SOON),
+            }
+    }
+}
+
 /// Every place a secret can be stored, behind one interface.
 pub struct Secrets {
     system: system::Store,
     vault: Mutex<Vault>,
     guard: Mutex<guard::Guard>,
+    /// Syncing with the password manager: one at a time, and when it last ran.
+    syncing: Mutex<()>,
+    pub auto: Mutex<AutoSync>,
     /// The password last put on the clipboard, until it is taken off again.
     copied: Mutex<Option<(u64, Secret)>>,
     copies: AtomicU64,
@@ -106,6 +137,8 @@ impl Secrets {
             system: system::Store::new(&dir),
             vault: Mutex::new(Vault::at(dir.join("vault.bin"))),
             guard: Mutex::new(guard::Guard::new(&dir)),
+            syncing: Mutex::default(),
+            auto: Mutex::default(),
             copied: Mutex::default(),
             copies: AtomicU64::new(0),
             folder: dir.to_string_lossy().into(),
@@ -185,10 +218,14 @@ impl Secrets {
         match place {
             SecretPlace::Ask => Err(SecretError::because("This login is set to ask every time")),
             SecretPlace::System => self.system.save(credential, secret),
-            SecretPlace::Vault => self.vault().change(|c| {
-                let item = c.entries.remove(&credential).and_then(|e| e.item);
-                c.entries.insert(credential, Entry { secret: Some(secret.clone()), changed: now(), item });
-            }),
+            SecretPlace::Vault => {
+                self.vault().change(|c| {
+                    let item = c.entries.remove(&credential).and_then(|e| e.item);
+                    c.entries.insert(credential, Entry { secret: Some(secret.clone()), changed: now(), item });
+                })?;
+                self.auto().changed = Some(Instant::now());
+                Ok(())
+            }
         }
     }
 
@@ -227,7 +264,49 @@ impl Secrets {
     }
 
     pub fn unlock_vault(&self, password: &Secret) -> Result<()> {
-        self.vault().unlock(password)
+        self.vault().unlock(password)?;
+        self.unlocked();
+        Ok(())
+    }
+
+    fn unlocked(&self) {
+        let remembered = self.vault().peek().is_ok_and(|c| c.manager.is_some());
+        *self.auto() = AutoSync { remembered, ..AutoSync::default() };
+        self.guard().remember();
+    }
+
+    /// Nothing that came from being unlocked outlasts it.
+    fn locked(&self) {
+        self.guard().forget();
+        *self.auto() = AutoSync::default();
+    }
+
+    // ---------- Windows Hello ----------
+
+    pub fn hello_set_up(&self) -> bool {
+        self.vault().has_hello()
+    }
+
+    /// `sign` asks Windows Hello. The vault is not held while the user answers.
+    pub fn enable_hello(&self, sign: impl FnOnce(&[u8]) -> Result<Secret, String>) -> Result<(), String> {
+        if !self.vault_open() {
+            return Err("Unlock the vault first".into());
+        }
+        let challenge: [u8; 32] = vault::random().map_err(|e| e.to_string())?;
+        let signature = sign(&challenge)?;
+        self.vault().enable_hello(&challenge, &signature).map_err(|e| e.to_string())
+    }
+
+    pub fn disable_hello(&self) {
+        self.vault().disable_hello();
+    }
+
+    pub fn unlock_with_hello(&self, sign: impl FnOnce(&[u8]) -> Result<Secret, String>) -> Result<(), String> {
+        let challenge = self.vault().hello_challenge().map_err(|e| e.to_string())?;
+        let signature = sign(&challenge)?;
+        self.vault().unlock_with_hello(&signature).map_err(|e| e.to_string())?;
+        self.unlocked();
+        Ok(())
     }
 
     pub fn change_vault_password(&self, now: &Secret, new: &Secret) -> Result<()> {
@@ -236,6 +315,7 @@ impl Secrets {
 
     pub fn lock_vault(&self) {
         self.vault().lock();
+        self.locked();
     }
 
     /// Lock the vault when it was not used for `minutes`. True when it was locked just now.
@@ -246,6 +326,8 @@ impl Secrets {
         let idle = v.is_open() && v.unused_for() >= Duration::from_secs(60 * minutes as u64);
         if idle {
             v.lock();
+            drop(v);
+            self.locked();
         }
         idle
     }
@@ -281,14 +363,61 @@ impl Secrets {
         let _ = self.vault().set_manager_key(None);
     }
 
+    /// Keep the manager's master password in the vault, or forget it with `None`.
+    pub fn remember_manager(&self, password: Option<&Secret>) -> Result<(), String> {
+        self.vault().change(|c| c.manager = password.cloned()).map_err(|e| e.to_string())?;
+        self.auto().remembered = password.is_some();
+        Ok(())
+    }
+
+    pub fn manager_remembered(&self) -> bool {
+        self.auto().remembered
+    }
+
+    /// Open the manager with the remembered password, if it is not open yet.
+    pub fn reopen_manager(&self) -> Result<(), String> {
+        if self.manager_open() {
+            return Ok(());
+        }
+        let kept = self.vault().peek().map_err(|e| e.to_string())?.manager;
+        self.open_manager(&kept.ok_or(bitwarden::LOCKED)?)
+    }
+
+    pub fn auto(&self) -> MutexGuard<'_, AutoSync> {
+        self.auto.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// True when a sync should start by itself now. It is then marked as running.
+    pub fn take_auto_sync(&self) -> bool {
+        // A busy vault can wait for the next second.
+        let open = self.vault.try_lock().is_ok_and(|v| v.is_open() && (v.manager_key().is_some() || self.auto().remembered));
+        let mut auto = self.auto();
+        let take = open && auto.due();
+        auto.running |= take;
+        take
+    }
+
     /// Bring the vault and the password manager in line, for these logins.
     pub fn sync(&self, logins: &[Login]) -> Result<SyncReport, String> {
-        let key = self.vault().manager_key().cloned().ok_or(bitwarden::LOCKED)?;
-        let done = sync::run(&self.vault, logins, &bitwarden::find().ok_or(bitwarden::MISSING)?, &key);
+        // Two at once would add the same item twice.
+        let _one = self.syncing.lock().unwrap_or_else(|e| e.into_inner());
+        let used = self.vault().last_used();
+        let done = (|| {
+            let key = self.vault().manager_key().cloned().ok_or(bitwarden::LOCKED)?;
+            sync::run(&self.vault, logins, &bitwarden::find().ok_or(bitwarden::MISSING)?, &key)
+        })();
+        self.vault().set_last_used(used);
         if done.as_ref().is_err_and(|e| e == bitwarden::LOCKED) {
             self.close_manager();
         }
+        self.synced(done.as_ref().err().cloned());
         done
+    }
+
+    /// Note how a sync ended.
+    pub fn synced(&self, error: Option<String>) {
+        let mut auto = self.auto();
+        (auto.ran, auto.changed, auto.running, auto.error) = (Some(Instant::now()), None, false, error);
     }
 }
 
@@ -350,6 +479,27 @@ pub(crate) mod tests {
         assert_eq!(secrets.load(1, SecretPlace::Vault), Ok(Some(s)));
         secrets.remove(1, SecretPlace::Vault).unwrap();
         assert_eq!(secrets.load(1, SecretPlace::Vault), Ok(None));
+    }
+
+    #[test]
+    fn a_remembered_manager_password_stays_in_the_vault() {
+        let dir = temp_dir("remember");
+        let secrets = Secrets::at(dir.clone());
+        let (master, bw) = (random_secret(), random_secret());
+        secrets.vault().create(&master, Cost::LEAST).unwrap();
+        assert!(!secrets.take_auto_sync(), "nothing to sync with");
+        secrets.remember_manager(Some(&bw)).unwrap();
+        assert!(!std::fs::read(dir.join("vault.bin")).unwrap().windows(bw.expose().len()).any(|w| w == bw.expose().as_bytes()));
+        secrets.lock_vault();
+        assert!(!secrets.take_auto_sync(), "not while locked");
+        secrets.unlock_vault(&master).unwrap();
+        assert!(secrets.guard().recent() && secrets.manager_remembered());
+        assert!(secrets.take_auto_sync() && !secrets.take_auto_sync(), "one at a time");
+        secrets.synced(Some("no".into()));
+        secrets.save(1, SecretPlace::Vault, &random_secret()).unwrap();
+        assert!(!secrets.take_auto_sync(), "a failure waits");
+        secrets.lock_vault();
+        assert!(!secrets.guard().recent());
     }
 
     #[test]

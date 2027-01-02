@@ -5,4 +5,8 @@ export type Protection = {
 /**
  * `None` when the setting cannot be read. Passwords then stay hidden.
  */
-method: Method | null, passkey_available: boolean, admin_available: boolean, };
+method: Method | null, passkey_available: boolean, admin_available: boolean, 
+/**
+ * A check passed a moment ago, so showing a password asks nothing.
+ */
+recent: boolean, };

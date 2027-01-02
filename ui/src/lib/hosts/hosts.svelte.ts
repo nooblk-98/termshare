@@ -7,11 +7,15 @@ import type { Host } from "../bindings/Host";
 import { hostsApi } from "./api";
 import { offers, within } from "./inherit";
 
+/** Who a credential is offered to. */
+export type Scope = { kind: "global" } | { kind: "folder" | "host"; id: number };
+
 export type HostsDialog =
   | { kind: "import" }
-  | { kind: "credentials" }
-  | { kind: "credential"; id: number | null }
+  | { kind: "credential"; id: number | null; scope?: Scope }
   | { kind: "delete-credential"; id: number }
+  | { kind: "keygen"; scope?: Scope }
+  | { kind: "put-key"; id: number }
   | { kind: "new-folder"; parent: number | null }
   | { kind: "move-host"; id: number }
   | { kind: "move-folder"; id: number }
@@ -20,7 +24,7 @@ export type HostsDialog =
 
 const BLANK: Host = {
   id: 0, name: "", address: "", port: 22, user: "", folder: null, kind: "server", profile: null, credentials: [], default_credential: null,
-  share_minutes: 60, terminal_theme: null, extra_args: "", last_used: null,
+  share_minutes: 60, terminal_theme: null, extra_args: "", color: null, last_used: null,
 };
 
 class Hosts {
@@ -31,6 +35,10 @@ class Hosts {
   /** A host that is not saved yet, and the text its form starts from. */
   draft = $state.raw<{ host: Host; text: string } | null>(null);
   folderSettings = $state(false);
+  /** What the credentials screen shows. `null` shows everything. */
+  credentials = $state<Scope | null>(null);
+  /** The credential whose details are open. */
+  picked = $state<number | null>(null);
   view = $state<"gallery" | "list" | null>(null);
   dialog = $state.raw<HostsDialog | null>(null);
   palette = $state(false);

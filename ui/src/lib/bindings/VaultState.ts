@@ -8,4 +8,20 @@ manager_found: boolean,
 /**
  * Its master password was given since the vault was unlocked.
  */
-manager_open: boolean, };
+manager_open: boolean, 
+/**
+ * Windows Hello can be set up to open the vault.
+ */
+hello_available: boolean, 
+/**
+ * It is set up.
+ */
+hello: boolean, 
+/**
+ * The manager's master password is kept in the vault.
+ */
+manager_remembered: boolean, syncing: boolean, 
+/**
+ * Why the last sync failed.
+ */
+sync_error: string | null, };

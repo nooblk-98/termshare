@@ -320,7 +320,11 @@ impl Conn {
         let whole: Vec<u8> = self.partial.drain(..=end).collect();
         for line in String::from_utf8_lossy(&whole).lines() {
             let shown = self.progress.read(line);
-            if let Some(text) = shown.or_else(|| self.echo_all.then(|| line.to_string())) {
+            // `termshare-ssh` has put them on screen itself. Added here they would not be
+            // known to the console, which then writes the shell's prompt in the wrong place.
+            if !self.helped
+                && let Some(text) = shown.or_else(|| self.echo_all.then(|| line.to_string()))
+            {
                 s.print_line(&text);
             }
         }
@@ -765,7 +769,16 @@ impl Hub {
         Ok(())
     }
 
-    /// The vault was unlocked: try the saved password for the question on screen.
+    /// The vault was unlocked: answer every question that was waiting for it.
+    pub fn retry_locked(&self) {
+        for s in self.sessions() {
+            if s.conn.as_ref().is_some_and(|c| lock(c).view.question.as_ref().is_some_and(|q| q.locked)) {
+                self.retry_saved(&s);
+            }
+        }
+    }
+
+    /// Try the saved password for the question on screen.
     pub fn retry_saved(&self, s: &Session) {
         if let Some(conn) = &s.conn {
             let mut c = lock(conn);
@@ -887,6 +900,7 @@ pub(crate) mod tests {
         let q = asks(&s, Ask::Trust, 0);
         hub.answer_question(&s, q.id, "", false, false).unwrap();
         assert!(ready(&s).trusted);
+        assert!(s.screen_text().contains("Permanently added"), "the helper shows it: {}", s.screen_text());
         hub.remove(s.id);
 
         let s = hub.spawn(Some("deploy@password.test"), false).unwrap();
@@ -1109,7 +1123,7 @@ pub(crate) mod tests {
         let mut settings = Settings::default();
         let lib = &mut settings.library;
         let host = lib.put_host(crate::library::Host { address: "password.test".into(), port: 22, user: "me".into(), ..Default::default() }, &[]).unwrap();
-        let login = lib.put_credential(crate::library::Credential { id: 0, name: "Admin".into(), user: "me".into(), auth: Auth::Password { secret: SecretPlace::Ask } }).unwrap();
+        let login = lib.put_credential(crate::library::Credential { id: 0, name: "Admin".into(), user: "me".into(), auth: Auth::Password { secret: SecretPlace::Ask }, global: false }).unwrap();
         lib.host_mut(host).unwrap().credentials.push(login);
         let hub = fake_hub(settings);
 

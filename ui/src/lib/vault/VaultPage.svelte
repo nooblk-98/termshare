@@ -120,6 +120,9 @@
     busy = false;
   }
 
+  /** Keep Bitwarden's master password in the vault, so syncing goes on by itself. */
+  let remember = $state(true);
+
   async function connect(e: SubmitEvent) {
     e.preventDefault();
     const password = bitwarden;
@@ -129,19 +132,25 @@
     check = await checked("Sync the vault with Bitwarden", "Connect", async (proof) => {
       busy = true;
       try {
-        await vault.syncConnect(password, proof);
+        await vault.syncConnect(password, remember, proof);
       } catch (err) {
         busy = false;
         throw err;
       }
       void sync();
-    });
+    }, true);
+  }
+
+  async function toggleHello() {
+    if (info?.hello) return void (await app.do(vault.disableHello()));
+    if (!(await app.unlockVault())) return;
+    await app.do(vault.enableHello());
   }
 </script>
 
 <header>
   <h1>Passwords</h1>
-  <p class="mut">Passwords and key passphrases of your logins. To view or copy one, edit its login under Hosts, Credentials. Agents cannot read them.</p>
+  <p class="mut">Passwords and key passphrases of your logins. To view or copy one, edit its login under Credentials. Agents cannot read them.</p>
 </header>
 
 <section>
@@ -221,6 +230,12 @@
         <option value="">Only when closing</option>
       </select>
     </div>
+    {#if info.hello_available || info.hello}
+      <div class="setting">
+        <p class="grow">Unlock with Windows Hello<br /><span class="note">Your PIN, fingerprint or face instead of the master password, which keeps working.</span></p>
+        <button class="btn small" onclick={toggleHello}>{info.hello ? "Turn off" : "Turn on"}</button>
+      </div>
+    {/if}
     <div class="setting">
       <p class="grow">Master password<br /><span class="note">If you forget it, nobody can recover what is in the vault.</span></p>
       <button class="btn small" onclick={() => ask({ kind: "over" })}>Forgot it?</button>
@@ -233,7 +248,7 @@
   <div>
     <h2 id="sync-title">Sync with Bitwarden</h2>
     <p class="note">
-      Keeps the passwords in the vault the same as those in a Bitwarden folder named "TermShare". When the two differ, the newer one wins.
+      Keeps the passwords in the vault the same as those in a Bitwarden folder named "TermShare", in folders that match yours: Global, then each folder and host. When the two differ, the newer one wins.
       Nothing is deleted on either side.
     </p>
   </div>
@@ -246,17 +261,21 @@
     <p class="mut">Create the vault first.</p>
   {:else if info && !info.open}
     <p class="mut">Unlock the vault to sync.</p>
-  {:else if info && !info.manager_open}
+  {:else if info && !info.manager_open && !info.manager_remembered}
     <form class="setting" onsubmit={connect}>
       <input class="field grow" type="password" aria-label="Bitwarden master password" placeholder="Bitwarden master password" autocomplete="off" bind:value={bitwarden} />
       <button class="btn" disabled={busy || !bitwarden}>{busy ? "Working…" : "Connect and sync"}</button>
     </form>
-    <p class="note">It is asked once each time the vault is unlocked, and is not saved.</p>
+    <label class="remember"><input type="checkbox" bind:checked={remember} />Remember it, encrypted in the vault, and sync by itself</label>
   {:else if info}
     <div class="setting">
       <p class="mut grow">{lastSync ? `Last synced ${new Date(lastSync).toLocaleString()}` : "Not synced yet"}</p>
-      <button class="btn solid" disabled={busy} onclick={sync}>{busy ? "Syncing…" : "Sync now"}</button>
+      <button class="btn solid" disabled={busy || info.syncing} onclick={sync}>{busy || info.syncing ? "Syncing…" : "Sync now"}</button>
     </div>
+    <p class="note">
+      {info.manager_remembered ? "It syncs after you unlock the vault, after a password changes, and every 15 minutes while open." : "It syncs after a password changes and every 15 minutes, until the vault locks."}
+    </p>
+    {#if info.sync_error}<p class="error" role="alert">The last sync failed: {info.sync_error}</p>{/if}
   {/if}
   {#if info?.manager_found && app.settings.vault.sync_with}
     <div class="setting">
@@ -267,9 +286,10 @@
   {#if syncError}<p class="error" role="alert">{syncError}</p>{/if}
   {#if report}
     <div class="report" role="status">
-      {#if !report.sent.length && !report.received.length && !report.left.length}<p>Everything was already the same.</p>{/if}
+      {#if !report.sent.length && !report.received.length && !report.left.length && !report.moved.length}<p>Everything was already the same.</p>{/if}
       {#if report.sent.length}<p>Saved in Bitwarden: {report.sent.join(", ")}</p>{/if}
       {#if report.received.length}<p>Updated in the vault: {report.received.join(", ")}</p>{/if}
+      {#if report.moved.length}<p>Moved to the matching folder in Bitwarden: {report.moved.join(", ")}</p>{/if}
       {#if report.left.length}<p>Forgotten here, still in Bitwarden: {report.left.join(", ")}</p>{/if}
     </div>
   {/if}
@@ -318,6 +338,8 @@
   li + li { border-top: 1px solid var(--line); }
   .place { flex: none; color: var(--mut); font-size: 12px; }
   select { width: 170px; flex: none; }
+  .remember { flex-direction: row; display: flex; align-items: center; gap: 8px; font-weight: 400; }
+  .remember input { accent-color: var(--agent); }
   label { font-weight: 500; }
   .setting label { font-weight: 400; }
   :global(dialog) label { display: flex; flex-direction: column; gap: 5px; }

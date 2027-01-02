@@ -4,11 +4,13 @@
   import type { Auth } from "../bindings/Auth";
   import type { Credential } from "../bindings/Credential";
   import type { SecretPlace } from "../bindings/SecretPlace";
+  import KeyInput from "./KeyInput.svelte";
   import SavedPassword from "../vault/SavedPassword.svelte";
   import { hostsApi, type SecretState } from "./api";
   import { SIGN_IN } from "./inherit";
 
-  let { credential = null }: { credential?: Credential | null } = $props();
+  let { credential = null, global = false }: { credential?: Credential | null; /** Offer it to every host. */ global?: boolean } = $props();
+  let pasted = $state("");
 
   const placeOf = (a: Auth): SecretPlace => (a.kind === "key" ? a.passphrase : a.kind === "password" ? a.secret : "ask");
   // Only the values at the start: the form is closed after saving.
@@ -51,13 +53,22 @@
   /** Returns the id, or undefined when something could not be saved; the form then says why. */
   export async function save(): Promise<number | undefined> {
     error = "";
+    if (kind === "key" && pasted.trim()) {
+      try {
+        file = await hostsApi.saveKeyFile(name, pasted);
+        pasted = "";
+      } catch (e) {
+        error = String(e);
+        return undefined;
+      }
+    }
     const store = kind !== "agent" && place !== "ask" && secret !== "";
     const leavesVault = !!saved && !same && placeOf(saved.auth) === "vault";
     if (((store && place === "vault") || leavesVault) && !(await app.unlockVault())) {
       error = `Unlock the vault first. It holds the ${word.toLowerCase()}.`;
       return undefined;
     }
-    const next = { id: saved?.id ?? 0, name, user, auth: now };
+    const next = { id: saved?.id ?? 0, name, user, auth: now, global };
     try {
       next.id = await hostsApi.saveCredential(next);
       saved = next;
@@ -86,7 +97,7 @@
   <p class="note">Uses the keys that are loaded in the SSH agent of this PC.</p>
 {:else}
   {#if kind === "key"}
-    <label class="labelled"><span>Key file</span><input class="field mono" placeholder={app.windows ? "C:\\Users\\you\\.ssh\\id_ed25519" : "~/.ssh/id_ed25519"} spellcheck="false" autocomplete="off" bind:value={file} /></label>
+    <KeyInput bind:path={file} bind:pasted name={name} />
   {/if}
   <label class="labelled">
     <span>Where to keep the {word.toLowerCase()}</span>
@@ -112,7 +123,6 @@
 
 <style>
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .field.mono { font-size: 13px; }
   .kept { min-height: 36px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
   .error { color: var(--no); font-size: 13px; }
 </style>

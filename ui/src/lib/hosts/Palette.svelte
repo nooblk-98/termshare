@@ -20,7 +20,7 @@
     ["Add host", "plus", () => void hosts.add()],
     ["New folder", "addfolder", () => ((app.route = "hosts"), (hosts.dialog = { kind: "new-folder", parent: null }))],
     ["Import hosts from SSH config", "import", () => (hosts.dialog = { kind: "import" })],
-    ["Credentials", "key", () => (hosts.dialog = { kind: "credentials" })],
+    ["Credentials", "key", () => (app.route = "credentials")],
     ["Show all hosts", "hosts", () => ((app.route = "hosts"), hosts.pickFolder(null))],
     ["Permission profiles", "shield", () => (app.route = "profiles")],
     ["Activity", "activity", () => (app.route = "activity")],

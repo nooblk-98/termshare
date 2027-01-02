@@ -10,12 +10,16 @@ use p256::ecdsa::signature::Verifier as _;
 use p256::ecdsa::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Who the passkey is made for.
 pub const RP_ID: &str = "termshare";
 const UNREADABLE: &str = "The protection of saved passwords cannot be read, so they stay hidden. A Windows administrator can turn it off under Settings, Passwords";
 const REFUSED: &str = "The passkey check did not pass";
+/// How long a passed check, or an unlocked vault, counts for showing passwords.
+const GRACE: Duration = Duration::from_secs(5 * 60);
 /// A Credential Manager entry that says protection is on, in case the file disappears.
 /// Logins are numbered from 1, so 0 is free.
 const MARKER: u64 = 0;
@@ -97,11 +101,37 @@ pub struct Guard {
     path: PathBuf,
     marker: system::Store,
     cost: Cost,
+    /// When the user last showed who they are.
+    passed: Cell<Option<Instant>>,
 }
 
 impl Guard {
     pub fn new(dir: &Path) -> Guard {
-        Guard { path: dir.join("protect.json"), marker: system::Store::new(dir), cost: Cost::DESKTOP }
+        Guard { path: dir.join("protect.json"), marker: system::Store::new(dir), cost: Cost::DESKTOP, passed: Cell::new(None) }
+    }
+
+    /// The user showed who they are, a moment ago.
+    pub fn remember(&self) {
+        self.passed.set(Some(Instant::now()));
+    }
+
+    pub fn forget(&self) {
+        self.passed.set(None);
+    }
+
+    pub fn recent(&self) -> bool {
+        self.passed.get().is_some_and(|at| at.elapsed() < GRACE)
+    }
+
+    /// For showing or copying only: no second check right after one that passed.
+    pub fn approve_recent(&self, typed: Option<&Secret>, passkey: &dyn Passkey) -> Result<Approved, String> {
+        // A state that cannot be read still keeps everything hidden.
+        if self.recent() && self.read().is_some() {
+            return Ok(Approved(()));
+        }
+        let approved = self.approve(typed, passkey)?;
+        self.remember();
+        Ok(approved)
     }
 
     #[cfg(test)]
@@ -212,7 +242,9 @@ impl Guard {
                 Check::Passkey { id, key }
             }
         };
-        self.set(check)
+        self.set(check)?;
+        self.forget();
+        Ok(())
     }
 
     /// The way out for a forgotten password or PIN. It only turns the check off.
@@ -355,7 +387,7 @@ pub(crate) mod tests {
 
         /// The same state as after a restart.
         fn again(&self) -> Guard {
-            Guard { path: self.0.path.clone(), marker: system::Store::new(self.0.path.parent().unwrap()), cost: Cost::LEAST }
+            Guard { path: self.0.path.clone(), marker: system::Store::new(self.0.path.parent().unwrap()), cost: Cost::LEAST, passed: Cell::new(None) }
         }
 
         /// Move the last try into the past.

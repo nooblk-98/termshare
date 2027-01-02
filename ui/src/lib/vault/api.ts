@@ -37,7 +37,14 @@ export const vault = {
   reveal: (credential: number, proof: string | null) => invoke<string>("reveal_secret", { credential, proof }),
   copy: (credential: number, proof: string | null) => invoke("copy_saved_secret", { credential, proof }),
 
-  syncConnect: (password: string, proof: string | null) => invoke("sync_connect", { password, proof }),
+  revealKey: (credential: number, proof: string | null) => invoke<string>("reveal_private_key", { credential, proof }),
+  copyKey: (credential: number, proof: string | null) => invoke("copy_private_key", { credential, proof }),
+
+  unlockHello: () => invoke("unlock_vault_hello"),
+  enableHello: () => invoke("enable_hello_unlock"),
+  disableHello: () => invoke("disable_hello_unlock"),
+
+  syncConnect: (password: string, remember: boolean, proof: string | null) => invoke("sync_connect", { password, remember, proof }),
   syncStop: () => invoke("sync_stop"),
   sync: () => invoke<SyncReport>("sync_vault"),
 };

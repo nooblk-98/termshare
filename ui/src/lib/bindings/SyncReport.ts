@@ -15,4 +15,8 @@ received: Array<string>,
 /**
  * Forgotten here but still in the password manager.
  */
-left: Array<string>, };
+left: Array<string>, 
+/**
+ * Put in another folder in the password manager, to match where they are here.
+ */
+moved: Array<string>, };

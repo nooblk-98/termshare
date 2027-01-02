@@ -1,5 +1,11 @@
+<script module lang="ts">
+  /** Questions the vault was already asked for, so that cancelling is not undone by looking again. */
+  const prompted = new Set<string>();
+</script>
+
 <script lang="ts">
   // The answer to what ssh asks. What is typed here goes to ssh and is forgotten.
+  import { untrack } from "svelte";
   import { app } from "../app.svelte";
   import type { Credential } from "../bindings/Credential";
   import type { Question } from "../bindings/Question";
@@ -44,9 +50,13 @@
     await send(text, false, keep);
   }
 
-  async function unlock() {
-    if (await app.unlockVault()) await app.do(connect.retrySaved(s.id));
-  }
+  // The saved password answers by itself once the vault is open.
+  $effect(() => {
+    const key = `${s.id}:${q.id}`;
+    if (!q.locked || prompted.has(key)) return;
+    prompted.add(key);
+    untrack(() => void app.unlockVault());
+  });
 
   function choose(e: MouseEvent) {
     app.menu = { x: e.clientX, y: e.clientY, items: logins.map((l) => ({ label: `Connect as ${l.name}`, run: () => loginAs(l.id) })) };
@@ -57,7 +67,7 @@
 
 {#if q.again}<p class="no" role="alert">That was not accepted. Try again.</p>{/if}
 {#if q.locked}
-  <p class="mut">Your saved password is in the vault, which is locked. <button class="link" onclick={unlock}>Unlock the vault</button></p>
+  <p class="mut">Your saved password is in the vault, which is locked. <button class="link" onclick={() => app.unlockVault()}>Unlock the vault</button></p>
 {/if}
 
 {#if q.ask === "trust"}

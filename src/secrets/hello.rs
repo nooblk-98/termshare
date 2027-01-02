@@ -1,7 +1,14 @@
 //! Passkeys through Windows' own WebAuthn dialog (Windows Hello, security keys, phones).
 //! Windows only shows and signs. What it returns is checked in `guard`.
 
+use super::Secret;
 use super::guard::{Assertion, Passkey, RP_ID};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use windows::Security::Credentials::{KeyCredentialCreationOption, KeyCredentialManager, KeyCredentialStatus};
+use windows::Security::Cryptography::CryptographicBuffer;
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow};
 use sha2::{Digest, Sha256};
 use windows::Win32::Foundation::{HWND, NTE_USER_CANCELLED};
 use windows::Win32::Networking::WindowsWebServices::*;
@@ -14,6 +21,69 @@ pub fn available() -> bool {
     // SAFETY: loading a system library by name; it stays loaded.
     unsafe { LoadLibraryExW(w!("webauthn.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).is_ok() && WebAuthNGetApiVersionNumber() >= 1 }
 }
+
+// ---------- opening the vault ----------
+
+/// Windows Hello can hold a key for the vault.
+pub fn can_open_vault() -> bool {
+    static YES: OnceLock<bool> = OnceLock::new();
+    *YES.get_or_init(|| KeyCredentialManager::IsSupportedAsync().and_then(|o| o.join()).unwrap_or(false))
+}
+
+/// Windows Hello opens its dialog behind the window that asked. Bring it to the front.
+fn bring_forward(done: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        for _ in 0..100 {
+            if done.load(Ordering::SeqCst) {
+                return;
+            }
+            // SAFETY: looking up a window by its class name and activating it.
+            unsafe {
+                if let Ok(window) = FindWindowW(w!("Credential Dialog Xaml Host"), None) {
+                    let _ = SetForegroundWindow(window);
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+}
+
+/// Hello's signature over `challenge`, as text, made with a key that never leaves it. The
+/// same challenge always gives the same signature, which is what lets it open the vault.
+/// With `create` a new key is made first.
+pub fn sign_for_vault(folder: &str, challenge: &[u8], create: bool) -> Result<Secret, String> {
+    let failed = |_| "Windows Hello did not answer".to_string();
+    let check = |status: KeyCredentialStatus| match status {
+        KeyCredentialStatus::Success => Ok(()),
+        KeyCredentialStatus::UserCanceled | KeyCredentialStatus::UserPrefersPassword => Err("Windows Hello was cancelled".to_string()),
+        KeyCredentialStatus::NotFound => Err("Windows Hello no longer has the key. Turn it on again".to_string()),
+        _ => Err("Windows Hello did not answer".to_string()),
+    };
+    let tag: String = Sha256::digest(folder.to_lowercase())[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let name = HSTRING::from(format!("termshare-vault-{tag}"));
+    let done = Arc::new(AtomicBool::new(false));
+    bring_forward(done.clone());
+    let signed = (|| {
+        let found = if create { KeyCredentialManager::RequestCreateAsync(&name, KeyCredentialCreationOption::ReplaceExisting) } else { KeyCredentialManager::OpenAsync(&name) };
+        let found = found.and_then(|o| o.join()).map_err(failed)?;
+        check(found.Status().map_err(failed)?)?;
+        let key = found.Credential().map_err(failed)?;
+        if create {
+            bring_forward(done.clone());
+        }
+        let data = CryptographicBuffer::CreateFromByteArray(challenge).map_err(failed)?;
+        let signed = key.RequestSignAsync(&data).and_then(|o| o.join()).map_err(failed)?;
+        check(signed.Status().map_err(failed)?)?;
+        let mut bytes = windows::core::Array::<u8>::new();
+        signed.Result().and_then(|b| CryptographicBuffer::CopyToByteArray(&b, &mut bytes)).map_err(failed)?;
+        Ok(Secret::new(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+    })();
+    done.store(true, Ordering::SeqCst);
+    signed
+}
+
+// ---------- the check before a password is shown ----------
 
 pub struct Hello {
     /// The window the dialog belongs to.

@@ -6,6 +6,7 @@ mod closing;
 mod commands;
 mod connection;
 mod hub;
+mod keys;
 mod library;
 mod mcp;
 mod notify;
@@ -28,6 +29,10 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 fn main() {
+    // Started by ssh for a saved password: hand it over and do nothing else.
+    if let Some(code) = keys::askpass(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     // Started as the elevated copy for "Use a Windows administrator": answer, and do nothing else.
     if let Some(code) = secrets::admin::elevated_copy(&std::env::args().collect::<Vec<_>>()) {
         std::process::exit(code as i32);
@@ -76,6 +81,7 @@ fn main() {
     let for_setup = hub.clone();
     let at_exit = hub.clone();
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(hub)
         .manage(commands::Crashed(crashed))
@@ -113,6 +119,11 @@ fn main() {
             commands::hosts::delete_folder,
             commands::hosts::delete_host,
             commands::hosts::key_files,
+            commands::hosts::pick_key_file,
+            commands::hosts::save_key_file,
+            commands::hosts::inspect_key,
+            commands::hosts::generate_key,
+            commands::hosts::put_key,
             commands::hosts::import_ssh_hosts,
             commands::hosts::read_paste,
             commands::hosts::save_credential,
@@ -142,6 +153,12 @@ fn main() {
             commands::connect::dismiss_offer,
             // vault
             commands::vault::change_vault_password,
+            commands::vault::enable_hello_unlock,
+            commands::vault::disable_hello_unlock,
+            commands::vault::unlock_vault_hello,
+            commands::vault::reveal_private_key,
+            commands::vault::copy_private_key,
+            commands::hosts::generate_pair,
             commands::vault::copy_saved_secret,
             commands::vault::protection,
             commands::vault::protection_off_as_admin,

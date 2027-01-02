@@ -126,7 +126,7 @@ impl Hub {
                     None if passphrase => return Err("There is no saved key to keep this passphrase with.".into()),
                     None => {
                         let name = format!("{user}, {}", target.address).chars().take(60).collect();
-                        (lib.put_credential(Credential { id: 0, name, user: user.clone(), auth: Auth::Password { secret: SecretPlace::Ask } })?, true)
+                        (lib.put_credential(Credential { id: 0, name, user: user.clone(), auth: Auth::Password { secret: SecretPlace::Ask }, global: false })?, true)
                     }
                 };
                 let before = host.and_then(|id| lib.host(id)).cloned();

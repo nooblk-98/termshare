@@ -79,6 +79,9 @@ pub struct Credential {
     pub name: String,
     pub user: String,
     pub auth: Auth,
+    /// Offered to every host. Otherwise only to the folders and hosts that list it.
+    #[serde(default)]
+    pub global: bool,
 }
 
 #[derive(Serialize, Deserialize, ts_rs::TS, Clone, Debug, PartialEq, Eq)]
@@ -87,7 +90,8 @@ pub struct Folder {
     pub name: String,
     #[serde(default)]
     pub parent: Option<Id>,
-    /// Tab-group colour index for a top-level folder (see `theme::group_color`).
+    /// Colour index (see `theme::group_color`). `None`: grey at the top, and inside another
+    /// folder the colour of that one.
     #[serde(default)]
     pub color: Option<u8>,
     /// Permission profile inherited by everything inside.
@@ -119,6 +123,8 @@ pub struct Host {
     pub terminal_theme: Option<String>,
     /// Other ssh options, passed through unchanged (e.g. `-J jump`).
     pub extra_args: String,
+    /// Own colour; `None` follows the folder's.
+    pub color: Option<u8>,
     pub last_used: Option<String>,
 }
 
@@ -138,6 +144,7 @@ impl Default for Host {
             share_minutes: Some(60),
             terminal_theme: None,
             extra_args: String::new(),
+            color: None,
             last_used: None,
         }
     }
@@ -148,6 +155,7 @@ impl Default for Host {
 pub enum Origin {
     Host,
     Folder(String),
+    Global,
     App,
 }
 
@@ -257,6 +265,24 @@ impl Library {
         }
     }
 
+    /// Where a credential sits, as names: "Global", a folder and those around it, or a host
+    /// in its folder. Empty for one that nothing lists.
+    pub fn home(&self, credential: Id) -> Vec<&str> {
+        if self.credential(credential).is_some_and(|c| c.global) {
+            return vec!["Global"];
+        }
+        let (folder, host) = match self.folders.iter().find(|f| f.credentials.contains(&credential)) {
+            Some(f) => (Some(f.id), None),
+            None => match self.hosts.iter().find(|h| h.credentials.contains(&credential)) {
+                Some(h) => (h.folder, Some(h.name.as_str())),
+                None => return vec![],
+            },
+        };
+        let mut names: Vec<&str> = self.ancestry(folder).iter().rev().map(|f| f.name.as_str()).collect();
+        names.extend(host);
+        names
+    }
+
     /// Default credential a folder hands down, and the folder that set it.
     pub fn folder_credential(&self, folder: Option<Id>) -> Option<(Id, String)> {
         self.ancestry(folder)
@@ -264,7 +290,8 @@ impl Library {
             .find_map(|f| f.credentials.iter().find(|c| self.credential(**c).is_some()).map(|c| (*c, f.name.clone())))
     }
 
-    /// Every credential this host can sign in with: its own first, then each parent folder's.
+    /// Every credential this host can sign in with: its own first, then each parent folder's,
+    /// then the global ones.
     pub fn offers(&self, host: &Host) -> Vec<Offer> {
         let mut out: Vec<Offer> = vec![];
         let mut add = |id: Id, origin: Origin| {
@@ -279,6 +306,9 @@ impl Library {
             for id in &f.credentials {
                 add(*id, Origin::Folder(f.name.clone()));
             }
+        }
+        for c in self.credentials.iter().filter(|c| c.global) {
+            add(c.id, Origin::Global);
         }
         let default = host
             .default_credential
@@ -416,6 +446,7 @@ impl Library {
         if host.terminal_theme.as_ref().is_some_and(|t| t.len() > MAX_NAME || t.contains(char::is_control)) {
             return Err("This terminal theme does not exist.".into());
         }
+        host.color = host.color.filter(|c| *c < 8);
         self.check_links(host.folder, &host.profile, &mut host.credentials, profiles)?;
         // A login picked from a folder is no longer on offer after the host moves away.
         host.default_credential = host.default_credential.filter(|d| self.offers(&host).iter().any(|o| o.id == *d));
@@ -439,8 +470,7 @@ impl Library {
         if folder.id != 0 && self.is_within(folder.parent, folder.id) {
             return Err("A folder cannot be inside itself.".into());
         }
-        // Folders inside another one show the colour of the top one.
-        folder.color = folder.color.filter(|c| folder.parent.is_none() && *c < 8);
+        folder.color = folder.color.filter(|c| *c < 8);
         if folder.id == 0 {
             let id = self.add_folder(&folder.name, folder.parent);
             folder.color = folder.color.or(self.folder(id).and_then(|f| f.color));
@@ -564,6 +594,7 @@ impl Library {
             name: if user.is_empty() { file.to_string() } else { format!("{user}, {file}") },
             user: user.to_string(),
             auth: Auth::Key { path: path.to_string(), passphrase: SecretPlace::Ask },
+            global: false,
         });
         id
     }
@@ -729,7 +760,7 @@ mod tests {
 
     fn cred(lib: &mut Library, name: &str, user: &str, auth: Auth) -> Id {
         let id = lib.new_id();
-        lib.credentials.push(Credential { id, name: name.into(), user: user.into(), auth });
+        lib.credentials.push(Credential { id, name: name.into(), user: user.into(), auth, global: false });
         id
     }
 
@@ -746,6 +777,20 @@ mod tests {
         let id = lib.new_id();
         lib.hosts.push(Host { id, name: "db".into(), address: "10.0.0.5".into(), folder: Some(data), ..Default::default() });
         (lib, id, admin)
+    }
+
+    #[test]
+    fn a_global_credential_comes_last_and_is_offered_to_every_host() {
+        let (mut lib, db, _) = sample();
+        let everywhere = cred(&mut lib, "Company key", "ops", Auth::Agent);
+        lib.credentials.last_mut().unwrap().global = true;
+        let offers = lib.offers(lib.host(db).unwrap());
+        assert_eq!((offers.len(), offers[2].id, offers[2].default), (3, everywhere, false));
+        assert_eq!(offers[2].origin, Origin::Global);
+        // A host with nothing else signs in with it.
+        let alone = lib.new_id();
+        lib.hosts.push(Host { id: alone, address: "10.0.0.9".into(), ..Default::default() });
+        assert_eq!(lib.default_credential(lib.host(alone).unwrap()).map(|c| c.id), Some(everywhere));
     }
 
     #[test]
@@ -922,7 +967,7 @@ mod tests {
 
     #[test]
     fn a_new_credential_never_gets_an_old_id() {
-        let key = || Credential { id: 0, name: "k".into(), user: "me".into(), auth: Auth::Agent };
+        let key = || Credential { id: 0, name: "k".into(), user: "me".into(), auth: Auth::Agent, global: false };
         let (a, b) = (Library::default().put_credential(key()).unwrap(), Library::default().put_credential(key()).unwrap());
         assert!(a != b && RANDOM_IDS.contains(&a));
         let mut lib = Library::default();
@@ -933,7 +978,7 @@ mod tests {
     #[test]
     fn credentials_are_checked() {
         let mut lib = Library::default();
-        let key = |path: &str| Credential { id: 0, name: "k".into(), user: "me".into(), auth: Auth::Key { path: path.into(), passphrase: SecretPlace::Ask } };
+        let key = |path: &str| Credential { id: 0, name: "k".into(), user: "me".into(), auth: Auth::Key { path: path.into(), passphrase: SecretPlace::Ask }, global: false };
         assert!(lib.put_credential(key(" ")).is_err() && lib.put_credential(key("-oX")).is_err());
         let id = lib.put_credential(key("\"C:\\my keys\\O'Brien\"")).unwrap();
         let args = lib.ssh_args(&host("web"), Some(id));

@@ -10,7 +10,11 @@ import type { Side } from "./Side";
 import type { TerminalTheme } from "./TerminalTheme";
 import type { VaultPrefs } from "./VaultPrefs";
 
-export type Settings = { font_size: number, port: number, require_approval: boolean, 
+export type Settings = { 
+/**
+ * The shape of this file, see `SCHEMA`.
+ */
+version: number, font_size: number, port: number, require_approval: boolean, 
 /**
  * AI commands are only typed into the terminal; the human presses Enter to run them.
  */

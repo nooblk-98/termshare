@@ -1,7 +1,9 @@
 //! Keeping the vault in line with a password manager.
 //!
 //! What syncs: the password of every login that is kept in the vault, as one item each in
-//! a folder named "TermShare" in the password manager. Nothing else there is read or changed.
+//! a folder named "TermShare" in the password manager, or in a folder below it that matches
+//! where the login sits here: "TermShare/Global", "TermShare/Production/Data" and so on.
+//! Nothing outside these folders is read or changed.
 //! Direction: both ways. When the two differ, the password that was changed last wins.
 //! Nothing is ever deleted on the other side: a password forgotten here stays in the
 //! password manager, and one that is missing there is added again.
@@ -13,19 +15,32 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-/// Folder in the password manager that holds our items.
+/// Folder in the password manager that holds our items, itself or in folders below it.
 pub const FOLDER: &str = "TermShare";
+
+/// The folder for an item, from the names of the folders it sits in here.
+pub fn folder_name<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    // A "/" in a name would read as one more level.
+    parts.into_iter().fold(FOLDER.to_string(), |path, part| format!("{path}/{}", part.replace('/', "-")))
+}
+
+/// Is this one of our folders?
+pub fn ours(folder: &str) -> bool {
+    folder.strip_prefix(FOLDER).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
 
 /// A password manager. Errors are words for the user and never hold a secret.
 pub trait Manager {
     /// Returns the key for the other calls.
     fn unlock(&self, password: &Secret) -> Result<Secret, String>;
-    /// Every login in our folder.
+    /// Every login in our folders.
     fn items(&self, key: &Secret) -> Result<Vec<Item>, String>;
-    /// Add a login to our folder. Returns the id of the new item.
+    /// Add a login to its folder. Returns the id of the new item.
     fn add(&self, key: &Secret, login: &Login, password: &Secret) -> Result<String, String>;
     /// Replace the password of an item and leave the rest of it alone.
     fn set_password(&self, key: &Secret, item: &str, password: &Secret) -> Result<(), String>;
+    /// Put an item in another of our folders and leave the rest of it alone.
+    fn move_item(&self, key: &Secret, item: &str, folder: &str) -> Result<(), String>;
 }
 
 /// A login of the library whose password belongs in the vault.
@@ -34,10 +49,14 @@ pub struct Login {
     pub id: Id,
     pub name: String,
     pub user: String,
+    /// Where its item belongs, see `folder_name`.
+    pub folder: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct Item {
+    /// The folder it is in now.
+    pub folder: String,
     pub id: String,
     pub name: String,
     pub user: String,
@@ -57,6 +76,8 @@ pub struct SyncReport {
     pub received: Vec<String>,
     /// Forgotten here but still in the password manager.
     pub left: Vec<String>,
+    /// Put in another folder in the password manager, to match where they are here.
+    pub moved: Vec<String>,
 }
 
 enum Step<'a> {
@@ -76,8 +97,11 @@ fn step<'a>(login: &Login, logins: &[Login], here: &'a BTreeMap<Id, Entry>, ther
     // With any doubt it is left alone: a password must never end up with another login.
     let twin = || {
         let same = |name: &str, user: &str| name == login.name && user == login.user;
-        let mut fits = there.iter().filter(|i| same(&i.name, &i.user) && !i.password.is_empty() && !here.values().any(|e| e.item.as_ref() == Some(&i.id)));
-        let only = logins.iter().filter(|l| same(&l.name, &l.user)).count() == 1;
+        // When several logins look alike, the folder has to tell them apart.
+        let alike = logins.iter().filter(|l| same(&l.name, &l.user)).count() > 1;
+        let placed = |folder: &str| !alike || folder == login.folder;
+        let mut fits = there.iter().filter(|i| same(&i.name, &i.user) && placed(&i.folder) && !i.password.is_empty() && !here.values().any(|e| e.item.as_ref() == Some(&i.id)));
+        let only = logins.iter().filter(|l| same(&l.name, &l.user) && placed(&l.folder)).count() == 1;
         fits.next().filter(|_| only && fits.next().is_none())
     };
     match (entry, item) {
@@ -110,7 +134,14 @@ pub fn run(vault: &Mutex<Vault>, logins: &[Login], manager: &dyn Manager, key: &
     let mut failed = None;
     for login in logins {
         let mut done = Ok(());
-        match step(login, logins, &here, &there) {
+        let next = step(login, logins, &here, &there);
+        // The item this login belongs to, if the password manager has it.
+        let linked = match &next {
+            Step::Link(id) => Some(*id),
+            _ => here.get(&login.id).and_then(|e| e.item.as_deref()),
+        };
+        let misplaced = linked.and_then(|id| there.iter().find(|i| i.id == id)).filter(|i| i.folder != login.folder);
+        match next {
             Step::Same => {}
             Step::Link(item) => links.push((login.id, item.into())),
             Step::Add(s) => match manager.add(key, login, s) {
@@ -123,6 +154,9 @@ pub fn run(vault: &Mutex<Vault>, logins: &[Login], manager: &dyn Manager, key: &
             Step::Send(item, s) => done = manager.set_password(key, item, s).map(|()| report.sent.push(login.name.clone())),
             Step::Receive(item) => received.push((login, item)),
             Step::Left => report.left.push(login.name.clone()),
+        }
+        if let Some(item) = misplaced.filter(|_| done.is_ok()) {
+            done = manager.move_item(key, &item.id, &login.folder).map(|()| report.moved.push(login.name.clone()));
         }
         if let Err(e) = done {
             failed = Some(e);
@@ -177,8 +211,13 @@ mod tests {
                 return Err("full".into());
             }
             let id = format!("item-{}", items.len());
-            items.push(Item { id: id.clone(), name: login.name.clone(), user: login.user.clone(), password: password.clone(), changed: now() });
+            items.push(Item { folder: login.folder.clone(), id: id.clone(), name: login.name.clone(), user: login.user.clone(), password: password.clone(), changed: now() });
             Ok(id)
+        }
+        fn move_item(&self, _: &Secret, item: &str, folder: &str) -> Result<(), String> {
+            let mut items = self.items.lock().unwrap();
+            items.iter_mut().find(|i| i.id == item).ok_or("gone")?.folder = folder.into();
+            Ok(())
         }
         fn set_password(&self, _: &Secret, item: &str, password: &Secret) -> Result<(), String> {
             let mut items = self.items.lock().unwrap();
@@ -188,8 +227,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn items_follow_their_login_into_its_folder() {
+        assert_eq!(folder_name(["Production", "a/b"]), "TermShare/Production/a-b");
+        assert!(ours("TermShare") && ours("TermShare/Global") && !ours("TermShare2") && !ours("Work/TermShare"));
+
+        let (one, two) = (random_secret(), random_secret());
+        let v = vault("folders", &[(1, &one, now()), (2, &two, now())]);
+        let manager = Fake::default();
+        let at = |id, folder: &[&str]| Login { folder: folder_name(folder.iter().copied()), ..login(id, "web") };
+        // Two logins with the same name and user, in different folders.
+        let mut logins = [at(1, &["Global"]), at(2, &["Production"])];
+        let report = run(&v, &logins, &manager, &random_secret()).unwrap();
+        assert_eq!((report.sent.len(), report.moved.len()), (2, 0));
+
+        logins[1] = at(2, &["Production", "Data"]);
+        let report = run(&v, &logins, &manager, &random_secret()).unwrap();
+        assert_eq!((report.sent.len(), report.moved.clone()), (0, vec!["web".to_string()]));
+        let folders: Vec<String> = manager.items.lock().unwrap().iter().map(|i| i.folder.clone()).collect();
+        assert_eq!(folders, ["TermShare/Global", "TermShare/Production/Data"]);
+        assert_eq!(run(&v, &logins, &manager, &random_secret()).unwrap(), SyncReport::default());
+    }
+
     fn login(id: Id, name: &str) -> Login {
-        Login { id, name: name.into(), user: "deploy".into() }
+        Login { id, name: name.into(), user: "deploy".into(), folder: FOLDER.into() }
     }
 
     fn vault(name: &str, entries: &[(Id, &Secret, i64)]) -> Mutex<Vault> {
@@ -246,7 +307,7 @@ mod tests {
     #[test]
     fn an_unknown_item_is_used_only_when_it_surely_fits() {
         let (mine, theirs) = (random_secret(), random_secret());
-        let item = |id: &str, name: &str| Item { id: id.into(), name: name.into(), user: "deploy".into(), password: theirs.clone(), changed: now() };
+        let item = |id: &str, name: &str| Item { folder: FOLDER.into(), id: id.into(), name: name.into(), user: "deploy".into(), password: theirs.clone(), changed: now() };
         let v = vault("sync-fit", &[(3, &mine, 10)]);
         let logins = [login(1, "web"), login(2, "twice"), login(3, "db"), login(4, "two items"), login(5, "twice")];
         let m = Fake { items: Mutex::new(vec![item("a", "web"), item("b", "twice"), item("c", "db"), item("d", "two items"), item("e", "two items")]), full: false };

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { app } from "../app.svelte";
   import type { Host } from "../bindings/Host";
-  import { chain, hostMatches } from "../library";
+  import { hostMatches, folderColor, hostColor } from "../library";
   import { groupColor } from "../theme";
   import { status, waits } from "../connect/state.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -24,7 +24,7 @@
   const sections = $derived([["Open now", shown.filter((h) => hosts.sessionOf(h.id))], ["Saved", shown.filter((h) => !hosts.sessionOf(h.id))]] as const);
   const details = $derived(!!hosts.draft || !!hosts.host);
 
-  const tint = (id: number | null) => groupColor(chain(lib, id)[0]?.color ?? null, app.tokens.dark);
+  const tint = (id: number | null) => groupColor(folderColor(lib, id), app.tokens.dark);
   const inside = (id: number) => {
     const folders = lib.folders.filter((f) => f.parent === id).length;
     return [count(lib.hosts.filter((h) => within(lib, h.folder, id)).length, "host"), folders && count(folders, "folder")].filter(Boolean).join(", ");
@@ -42,7 +42,7 @@
 </script>
 
 {#snippet glyph(h: Host)}
-  <span class="glyph" style:color={tint(h.folder)}><Icon name={h.kind} size={19} /></span>
+  <span class="glyph" style:color={groupColor(hostColor(lib, h), app.tokens.dark)}><Icon name={h.kind} size={19} /></span>
 {/snippet}
 {#snippet go(h: Host)}
   <button class="h go" aria-label={goLabel(h)} title={goLabel(h)} onclick={() => hosts.open(h.id)}><Icon name="terminal" /></button>

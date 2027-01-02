@@ -5,7 +5,7 @@ use super::{Hubs, Result};
 use crate::hub::{Hub, Source};
 use crate::library::{Auth, Credential, Id, SecretPlace};
 use crate::secrets::guard::{Method, Passkey};
-use crate::secrets::{Login, Secret, SecretError, SyncReport};
+use crate::secrets::{Login, Secret, SecretError, SyncReport, folder_name};
 use serde::{Serialize, Serializer};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, WebviewWindow};
@@ -30,6 +30,8 @@ pub struct Protection {
     pub method: Option<Method>,
     pub passkey_available: bool,
     pub admin_available: bool,
+    /// A check passed a moment ago, so showing a password asks nothing.
+    pub recent: bool,
 }
 
 #[derive(Serialize, TS, Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,11 +64,38 @@ pub struct VaultState {
     pub manager_found: bool,
     /// Its master password was given since the vault was unlocked.
     pub manager_open: bool,
+    /// Windows Hello can be set up to open the vault.
+    pub hello_available: bool,
+    /// It is set up.
+    pub hello: bool,
+    /// The manager's master password is kept in the vault.
+    pub manager_remembered: bool,
+    pub syncing: bool,
+    /// Why the last sync failed.
+    pub sync_error: Option<String>,
 }
 
 fn state(hub: &Hub) -> VaultState {
     let s = &hub.secrets;
-    VaultState { exists: s.vault_exists(), open: s.vault_open(), manager_found: s.manager_found(), manager_open: s.manager_open() }
+    #[cfg(windows)]
+    let hello_available = crate::secrets::hello::can_open_vault();
+    #[cfg(not(windows))]
+    let hello_available = false;
+    let (syncing, sync_error) = {
+        let auto = s.auto();
+        (auto.running, auto.error.clone())
+    };
+    VaultState {
+        exists: s.vault_exists(),
+        open: s.vault_open(),
+        manager_found: s.manager_found(),
+        manager_open: s.manager_open(),
+        hello_available,
+        hello: s.hello_set_up(),
+        manager_remembered: s.manager_remembered(),
+        syncing,
+        sync_error,
+    }
 }
 
 /// Tell the page after every change to the vault or the saved passwords.
@@ -196,12 +225,39 @@ fn hand_out(hub: &Hub, credential: Id, proof: Option<&Secret>, passkey: &dyn Pas
     if place == SecretPlace::Vault && !hub.secrets.vault_open() {
         return Err("Unlock the vault first.".into());
     }
-    let _approved = hub.secrets.guard().approve(proof, passkey).map_err(|e| {
-        note(hub, format!("did not pass the check to see the password of {}", c.name));
-        format!("{e}.")
-    })?;
+    approve_to_see(hub, &c, "password", proof, passkey)?;
     let secret = hub.secrets.load(c.id, place).map_err(words)?.ok_or("There is no saved password for this login.")?;
     Ok((c, secret))
+}
+
+fn approve_to_see(hub: &Hub, c: &Credential, what: &str, proof: Option<&Secret>, passkey: &dyn Passkey) -> Result<()> {
+    hub.secrets.guard().approve_recent(proof, passkey).map(drop).map_err(|e| {
+        note(hub, format!("did not pass the check to see the {what} of {}", c.name));
+        format!("{e}.")
+    })
+}
+
+/// The private key of a login, from its file, after the same check as a password.
+fn hand_out_key(hub: &Hub, credential: Id, proof: Option<&Secret>, passkey: &dyn Passkey) -> Result<(Credential, Secret)> {
+    let c = known(hub, credential)?;
+    let Auth::Key { path, .. } = &c.auth else {
+        return Err("This credential has no key file.".into());
+    };
+    approve_to_see(hub, &c, "private key", proof, passkey)?;
+    let key = crate::keys::read_private(path)?;
+    Ok((c, key))
+}
+
+/// Put a secret on the clipboard, and take it off again after a while.
+fn to_clipboard(hub: &std::sync::Arc<Hub>, secret: Secret) -> Result<()> {
+    super::setup::copy_secret(secret.expose().to_string())?;
+    let number = hub.secrets.copied(secret);
+    let hub = hub.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(ON_CLIPBOARD);
+        hub.secrets.uncopy(Some(number));
+    });
+    Ok(())
 }
 
 fn reveal(hub: &Hub, credential: Id, proof: Option<&Secret>, passkey: &dyn Passkey) -> Result<Shown> {
@@ -294,14 +350,23 @@ pub fn reveal_secret(window: WebviewWindow, hub: Hubs, credential: Id, proof: Op
 #[tauri::command(async)]
 pub fn copy_saved_secret(window: WebviewWindow, hub: Hubs, credential: Id, proof: Option<Secret>) -> Result<()> {
     let (c, secret) = hand_out(&hub, credential, proof.as_ref(), &*passkeys(&hub, &window))?;
-    super::setup::copy_secret(secret.expose().to_string())?;
-    let number = hub.secrets.copied(secret);
-    let hub = (*hub).clone();
+    to_clipboard(&hub, secret)?;
     note(&hub, format!("copied the password of {}", c.name));
-    std::thread::spawn(move || {
-        std::thread::sleep(ON_CLIPBOARD);
-        hub.secrets.uncopy(Some(number));
-    });
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn reveal_private_key(window: WebviewWindow, hub: Hubs, credential: Id, proof: Option<Secret>) -> Result<Shown> {
+    let (c, key) = hand_out_key(&hub, credential, proof.as_ref(), &*passkeys(&hub, &window))?;
+    note(&hub, format!("viewed the private key of {}", c.name));
+    Ok(Shown(key))
+}
+
+#[tauri::command(async)]
+pub fn copy_private_key(window: WebviewWindow, hub: Hubs, credential: Id, proof: Option<Secret>) -> Result<()> {
+    let (c, key) = hand_out_key(&hub, credential, proof.as_ref(), &*passkeys(&hub, &window))?;
+    to_clipboard(&hub, key)?;
+    note(&hub, format!("copied the private key of {}", c.name));
     Ok(())
 }
 
@@ -311,7 +376,8 @@ pub fn protection(hub: Hubs) -> Protection {
     let passkey_available = crate::secrets::hello::available();
     #[cfg(not(windows))]
     let passkey_available = false;
-    Protection { method: hub.secrets.guard().method(), passkey_available, admin_available: cfg!(windows) }
+    let guard = hub.secrets.guard();
+    Protection { method: guard.method(), passkey_available, admin_available: cfg!(windows), recent: guard.recent() }
 }
 
 /// Choose the check before a password is shown. `proof` passes the present one.
@@ -361,6 +427,7 @@ pub fn unlock_vault(app: AppHandle, hub: Hubs, password: Secret) -> Result<()> {
     hub.secrets.unlock_vault(&password).map_err(words)?;
     note(&hub, "unlocked the vault");
     announce(&app, &hub);
+    hub.retry_locked();
     Ok(())
 }
 
@@ -393,16 +460,54 @@ pub fn set_lock_time(hub: Hubs, minutes: Option<u32>) {
     hub.update_settings(|s| s.vault.lock_after_minutes = minutes.map(|m| m.clamp(1, 24 * 60)));
 }
 
+// ---------- unlocking with Windows Hello ----------
+
+#[cfg(windows)]
+fn hello_sign(hub: &Hub, challenge: &[u8], create: bool) -> Result<Secret> {
+    crate::secrets::hello::sign_for_vault(&hub.secrets.folder, challenge, create)
+}
+
+#[cfg(not(windows))]
+fn hello_sign(_: &Hub, _: &[u8], _: bool) -> Result<Secret> {
+    Err("Windows Hello needs Windows".into())
+}
+
+#[tauri::command(async)]
+pub fn enable_hello_unlock(app: AppHandle, hub: Hubs) -> Result<()> {
+    hub.secrets.enable_hello(|challenge| hello_sign(&hub, challenge, true)).map_err(|e| format!("{e}."))?;
+    note(&hub, "set up Windows Hello to unlock the vault");
+    announce(&app, &hub);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn disable_hello_unlock(app: AppHandle, hub: Hubs) {
+    hub.secrets.disable_hello();
+    note(&hub, "turned off unlocking the vault with Windows Hello");
+    announce(&app, &hub);
+}
+
+#[tauri::command(async)]
+pub fn unlock_vault_hello(app: AppHandle, hub: Hubs) -> Result<()> {
+    hub.secrets.unlock_with_hello(|challenge| hello_sign(&hub, challenge, false)).map_err(|e| format!("{e}."))?;
+    note(&hub, "unlocked the vault with Windows Hello");
+    announce(&app, &hub);
+    hub.retry_locked();
+    Ok(())
+}
+
 // ---------- password manager ----------
 
 /// Give the password manager's master password, and from now on sync with it.
 /// Syncing sends the passwords of the vault to whatever account that program is signed in
-/// to, so it passes the same check as seeing them.
+/// to, so it passes the same check as seeing them. With `remember` the password is kept in
+/// the vault, and syncing goes on by itself.
 #[tauri::command(async)]
-pub fn sync_connect(app: AppHandle, window: WebviewWindow, hub: Hubs, password: Secret, proof: Option<Secret>) -> Result<()> {
+pub fn sync_connect(app: AppHandle, window: WebviewWindow, hub: Hubs, password: Secret, remember: bool, proof: Option<Secret>) -> Result<()> {
     let passkey = passkeys(&hub, &window);
     let _approved = hub.secrets.guard().approve(proof.as_ref(), &*passkey).map_err(|e| format!("{e}."))?;
     hub.secrets.open_manager(&password).map_err(|e| format!("{e}."))?;
+    hub.secrets.remember_manager(remember.then_some(&password)).map_err(|e| format!("{e}."))?;
     hub.update_settings(|s| s.vault.sync_with = Some("bitwarden".into()));
     announce(&app, &hub);
     Ok(())
@@ -411,26 +516,69 @@ pub fn sync_connect(app: AppHandle, window: WebviewWindow, hub: Hubs, password: 
 #[tauri::command(async)]
 pub fn sync_stop(app: AppHandle, hub: Hubs) {
     hub.secrets.close_manager();
+    // A locked vault forgets it once it is open again.
+    let _ = hub.secrets.remember_manager(None);
     hub.update_settings(|s| s.vault.sync_with = None);
     announce(&app, &hub);
 }
 
-#[tauri::command(async)]
-pub fn sync_vault(app: AppHandle, hub: Hubs) -> Result<SyncReport> {
+fn sync_now(hub: &Hub) -> Result<SyncReport> {
     let logins: Vec<Login> = {
         let s = hub.settings.lock().unwrap_or_else(|e| e.into_inner());
         if s.vault.sync_with.is_none() {
             return Err("Connect a password manager first.".into());
         }
-        s.library.credentials.iter().filter(|c| c.auth.secret_place() == SecretPlace::Vault).map(|c| Login { id: c.id, name: c.name.clone(), user: c.user.clone() }).collect()
+        s.library.credentials.iter().filter(|c| c.auth.secret_place() == SecretPlace::Vault).map(|c| Login { id: c.id, name: c.name.clone(), user: c.user.clone(), folder: folder_name(s.library.home(c.id)) }).collect()
     };
     let done = hub.secrets.sync(&logins).map_err(|e| format!("{e}."));
-    if let Ok(r) = &done {
+    if done.is_ok() {
         hub.update_settings(|s| s.vault.last_sync = Some(chrono::Local::now().to_rfc3339()));
-        note(&hub, format!("synced the vault with Bitwarden: {} sent, {} received", r.sent.len(), r.received.len()));
+    }
+    done
+}
+
+fn note_sync(hub: &Hub, r: &SyncReport) {
+    note(hub, format!("synced the vault with Bitwarden: {} sent, {} received", r.sent.len(), r.received.len()));
+}
+
+#[tauri::command(async)]
+pub fn sync_vault(app: AppHandle, hub: Hubs) -> Result<SyncReport> {
+    // With a remembered password it may not have been opened yet.
+    let done = hub.secrets.reopen_manager().map_err(|e| format!("{e}.")).and_then(|()| sync_now(&hub));
+    if let Ok(r) = &done {
+        note_sync(&hub, r);
     }
     announce(&app, &hub);
     done
+}
+
+/// Called every second by the window: sync by itself when it is time.
+pub fn auto_sync(app: &AppHandle, hub: &std::sync::Arc<Hub>) {
+    if hub.settings.lock().unwrap_or_else(|e| e.into_inner()).vault.sync_with.is_none() {
+        if hub.secrets.manager_remembered() && hub.secrets.vault_open() {
+            let _ = hub.secrets.remember_manager(None);
+        }
+        return;
+    }
+    if !hub.secrets.take_auto_sync() {
+        return;
+    }
+    announce(app, hub);
+    let (app, hub) = (app.clone(), hub.clone());
+    std::thread::spawn(move || {
+        match hub.secrets.reopen_manager() {
+            Err(e) => hub.secrets.synced(Some(format!("{e}."))),
+            Ok(()) => {
+                // Only a sync that did something is worth a line in the log.
+                if let Ok(r) = sync_now(&hub)
+                    && !(r.sent.is_empty() && r.received.is_empty() && r.moved.is_empty())
+                {
+                    note_sync(&hub, &r);
+                }
+            }
+        }
+        announce(&app, &hub);
+    });
 }
 
 #[cfg(test)]
@@ -444,7 +592,7 @@ mod tests {
         let mut settings = Settings::default();
         let mut add = |name: &str, auth: Auth| {
             let id = settings.library.new_id();
-            settings.library.credentials.push(Credential { id, name: name.into(), user: "u".into(), auth });
+            settings.library.credentials.push(Credential { id, name: name.into(), user: "u".into(), auth, global: false });
             id
         };
         let a = add("Admin", Auth::Password { secret: SecretPlace::Vault });
@@ -502,7 +650,7 @@ mod tests {
         use crate::secrets::Secrets;
         let mut settings = Settings::default();
         let id = settings.library.new_id();
-        settings.library.credentials.push(Credential { id, name: "Admin".into(), user: "u".into(), auth: Auth::Password { secret: SecretPlace::Vault } });
+        settings.library.credentials.push(Credential { id, name: "Admin".into(), user: "u".into(), auth: Auth::Password { secret: SecretPlace::Vault }, global: false });
         let mut hub = Hub::new(settings, "t".into());
         // A folder of its own: other tests use the vault of the shared one.
         std::sync::Arc::get_mut(&mut hub).unwrap().secrets = Secrets::at(temp_dir("reveal"));
@@ -519,9 +667,12 @@ mod tests {
             assert!(hand_out(&hub, id, bad.as_ref(), &key).is_err());
         }
         assert!(reveal(&hub, id, Some(&pin), &key).is_ok_and(|shown| shown.0 == s));
-        assert!(reveal(&hub, id, None, &key).is_err(), "an approval is for one time");
+        assert!(reveal(&hub, id, None, &key).is_ok(), "not asked again right away");
+        hub.secrets.guard().forget();
+        assert!(reveal(&hub, id, None, &key).is_err());
 
         hub.secrets.guard().protect(Method::Passkey, None, Some(&pin), &key).unwrap();
+        hub.secrets.guard().forget();
         key.fault.set(Fault::Cancel);
         assert!(reveal(&hub, id, Some(&pin), &key).is_err());
         key.fault.set(Fault::None);
@@ -554,7 +705,7 @@ mod tests {
         let key = crate::secrets::guard::tests::FakePasskey::default();
         let mut settings = Settings::default();
         let id = settings.library.new_id();
-        settings.library.credentials.push(Credential { id, name: "Admin".into(), user: "u".into(), auth: Auth::Password { secret: SecretPlace::System } });
+        settings.library.credentials.push(Credential { id, name: "Admin".into(), user: "u".into(), auth: Auth::Password { secret: SecretPlace::System }, global: false });
         let (hub, s) = (Hub::new(settings, "t".into()), random_secret());
         assert!(relocate(&hub, id, SecretPlace::Vault, None, &key).is_err(), "nothing to move");
         save(&hub, id, &s).unwrap();
