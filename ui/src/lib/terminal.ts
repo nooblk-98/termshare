@@ -181,12 +181,16 @@ export class SessionTerminal implements TerminalHandle {
     clearTimeout(this.#resizeTimer);
     this.#resizeTimer = window.setTimeout(() => {
       if (this.#closed || !this.box.offsetWidth) return;
-      const { cols } = this.#term;
+      const marked = this.#marks.map((m) => this.#under(m));
       this.#fit.fit();
-      // Lines wrap anew, so the marked places now hold other letters.
-      if (this.#term.cols !== cols) for (const m of this.#marks.splice(0)) m.marker.dispose();
+      // Where lines wrapped anew the place of a mark now holds other letters: drop it.
+      this.#marks = this.#marks.filter((m, i) => this.#under(m) === marked[i] || (m.marker.dispose(), false));
       void api.resizeTerminal(this.id, this.#term.cols, this.#term.rows).catch(() => {});
     }, 60);
+  }
+
+  #under({ marker, x, width }: { marker: IMarker; x: number; width: number }): string | undefined {
+    return this.#term.buffer.active.getLine(marker.line)?.translateToString(false, x, x + width);
   }
 
   focus = () => this.#term.focus();
