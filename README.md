@@ -151,7 +151,7 @@ Before a release, run `npm run check` and `npm test` in `ui`, and `cargo test`. 
 
 ```
 cargo build --release
-iscc /DAppVersion=0.6.42 installer\termshare.iss
+iscc /DAppVersion=0.7.0 installer\termshare.iss
 ```
 
 On Windows on ARM, add `/DArm64` to the second command. The installer is then `installer\Output\termshare-setup-<version>-arm64.exe`.

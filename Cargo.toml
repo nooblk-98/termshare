@@ -1,6 +1,6 @@
 [package]
 name = "termshare"
-version = "0.6.42"
+version = "0.7.0"
 edition = "2024"
 # src/bin holds the small program that runs ssh on Windows.
 default-run = "termshare"
