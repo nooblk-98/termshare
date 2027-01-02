@@ -1,6 +1,14 @@
 //! Everything the page can ask for. Commands that start programs or touch the disk
 //! run off the main thread, so the window never freezes.
 
+pub mod activity;
+pub mod connect;
+pub mod hosts;
+pub mod launch;
+pub mod profiles;
+pub mod setup;
+pub mod vault;
+
 use crate::hub::{Decision, Hub, Session};
 use crate::settings::Settings;
 use crate::state::{self, Boot, Live};

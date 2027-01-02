@@ -89,6 +89,13 @@ fn main() {
             commands::stop_agent,
             commands::write_terminal,
             window::page_ready,
+            // hosts
+            // profiles
+            // connect
+            // vault
+            // setup
+            // activity
+            // launch
         ])
         .setup(move |app| {
             let _ = app_handle.set(app.handle().clone());

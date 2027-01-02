@@ -63,3 +63,12 @@ button:disabled { opacity: 0.5; cursor: default; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
 }
+
+/* A full screen of settings or lists: a title, then sections with a line between them. */
+.page { flex: 1 1 0; min-width: 0; overflow: auto; }
+.page-body { max-width: 860px; margin: 0 auto; padding: 28px 32px 48px; display: flex; flex-direction: column; gap: 28px; animation: page-in 180ms var(--ease); }
+.page h1 { font-size: 22px; letter-spacing: -0.01em; }
+.page section.ruled { padding-top: 24px; border-top: 1px solid var(--line); }
+.setting { display: flex; align-items: center; gap: 16px; min-height: 36px; }
+select.field { height: 36px; padding: 0 8px; }
+@keyframes page-in { from { opacity: 0; transform: translateY(6px); } }

@@ -13,6 +13,7 @@ import { actionFor, comboOf, type ActionId } from "./shortcuts";
 import { applyTokens, tokens } from "./theme";
 
 export type Route = "sessions" | "hosts" | "profiles" | "activity" | "settings";
+export type SettingsPage = "appearance" | "shortcuts" | "agents" | "notifications" | "passwords" | "recording" | "startup" | "about";
 export type AgentState = "paused" | "needs you" | "working" | "idle";
 export type MenuItem = { label: string; run: () => void; danger?: boolean } | "line";
 export type Dialog = { kind: "rename"; id: number; name: string } | { kind: "paste"; id: number; text: string };
@@ -32,6 +33,7 @@ class App {
   windows = true;
 
   route = $state<Route>("sessions");
+  settingsPage = $state<SettingsPage>("appearance");
   selected = $state<number | null>(null);
   foldedGroups = $state<number[]>([]);
   searching = $state(false);
@@ -56,6 +58,8 @@ class App {
   cards = $derived(this.route === "sessions" && !this.live?.paused ? this.live.approvals.filter((a) => a.session === this.selected) : []);
   hidden = $derived(this.live?.paused ? [] : this.live.approvals.filter((a) => !this.cards.includes(a) && !this.later.includes(a.id)));
 
+  /** Shortcuts that belong to one area. True when the key was used. */
+  extra: Partial<Record<ActionId, () => boolean>> = {};
   terminals = new Map<number, TerminalHandle>();
   /** When each approval card came on screen. */
   shownAt = new Map<number, number>();
@@ -74,7 +78,11 @@ class App {
     this.#setLive(boot.live);
     this.selected = this.order[0] ?? null;
     applyTokens(this.tokens);
-    if (boot.screen) this.route = boot.screen as Route;
+    if (boot.screen) {
+      const [route, page] = boot.screen.split("/");
+      this.route = route as Route;
+      if (page) this.settingsPage = page as SettingsPage;
+    }
     if (boot.crashed) this.say("termshare closed unexpectedly last time. Your sessions were opened again.");
     setInterval(() => (this.clock = Date.now()), 1000);
     window.addEventListener("resize", () => {
@@ -140,6 +148,12 @@ class App {
   async open(call: Promise<number>) {
     const id = await this.do(call);
     if (id !== undefined) this.show(id);
+  }
+
+  /** Go to a page of the settings. */
+  openSettings(page: SettingsPage) {
+    this.settingsPage = page;
+    this.route = "settings";
   }
 
   show(id: number) {
@@ -219,7 +233,7 @@ class App {
         if (card && !e.repeat) this.answer(card, action === "allow");
         return !!card;
       }
-      default: return false;
+      default: return !e.repeat && (this.extra[action]?.() ?? false);
     }
   }
 }
