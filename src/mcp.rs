@@ -101,31 +101,38 @@ pub fn origin_allowed(origin: &str) -> bool {
     }
 }
 
-/// Bind `port`, or the next free one (up to 20 higher) when it is taken.
-pub async fn serve(hub: Arc<Hub>, port: u16) {
+/// Run the agent server on a thread of its own.
+pub fn start(hub: &Arc<Hub>, port: u16) {
+    let hub = hub.clone();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(serve(hub, port));
+    });
+}
+
+/// Serve agents on `port` only. Agents know one address: on another port they would fail
+/// without a word, so the window asks the user instead.
+async fn serve(hub: Arc<Hub>, port: u16) {
     let state = AppState { hub: hub.clone() };
     let app = Router::new()
         .route("/mcp", post(handle_all).get(|| async { StatusCode::METHOD_NOT_ALLOWED }).delete(handle_delete))
         .route("/mcp/session/{id}", post(handle_bound).get(|| async { StatusCode::METHOD_NOT_ALLOWED }).delete(handle_delete))
         .with_state(state);
-    let mut last_err = String::new();
-    for p in port..=port.saturating_add(20) {
-        match tokio::net::TcpListener::bind(("127.0.0.1", p)).await {
-            Ok(listener) => {
-                *hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()) = format!("http://127.0.0.1:{p}/mcp");
-                if let Err(e) = std::fs::write(crate::settings::port_file(), p.to_string()) {
-                    crate::settings::log_error(format!("could not write port file: {e}"));
-                }
-                hub.wake();
-                let _ = axum::serve(listener, app).await;
-                return;
+    match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+        Ok(listener) => {
+            *hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()) = format!("http://127.0.0.1:{port}/mcp");
+            if let Err(e) = std::fs::write(crate::settings::port_file(), port.to_string()) {
+                crate::settings::log_error(format!("could not write port file: {e}"));
             }
-            Err(e) => last_err = e.to_string(),
+            hub.wake();
+            let _ = axum::serve(listener, app).await;
+        }
+        Err(e) => {
+            let failed = format!("FAILED to open 127.0.0.1:{port}: {e}");
+            crate::settings::log_error(&failed);
+            *hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()) = failed;
+            hub.wake();
         }
     }
-    *hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()) = format!("FAILED to bind ports {port}-{}: {last_err}", port.saturating_add(20));
-    crate::settings::log_error(format!("MCP server could not bind ports {port}-{}: {last_err}", port.saturating_add(20)));
-    hub.wake();
 }
 
 async fn handle_all(State(st): State<AppState>, headers: HeaderMap, body: String) -> Response {
@@ -336,6 +343,7 @@ async fn gate(hub: &Arc<Hub>, s: &Arc<Session>, agent: &str, request: Request<'_
                 Some(p) => format!("not allowed: {p}"),
                 None => "not allowed".to_string(),
             });
+            hub.notify.stopped(hub, s, agent, &what, ruling.rule.as_deref());
             Err(refused(&ruling))
         }
         Verdict::Allow => {
@@ -494,6 +502,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
             match session {
                 Some(s) => {
                     hub.log(Source::Ai, agent, s.id, format!("joined session via code ({})", s.name()));
+                    hub.notify.joined(hub, &s, client, agent);
                     text(format!("Joined session {} ({}). Use session={} with run_command, read_screen, send_input, etc.", s.id, s.name(), s.id), false)
                 }
                 None => text("unknown join code; ask the user to copy it from the session tab in termshare", true),

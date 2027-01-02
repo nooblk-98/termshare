@@ -10,6 +10,10 @@
   import Palette from "./Palette.svelte";
 
   app.addHost = (address, folder) => void hosts.add(address, folder);
+  app.importHosts = () => {
+    app.route = "hosts";
+    hosts.dialog = { kind: "import" };
+  };
   app.extra.palette = () => (hosts.palette = true);
 
   const d = $derived(hosts.dialog);

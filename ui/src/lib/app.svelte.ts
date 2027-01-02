@@ -31,6 +31,11 @@ class App {
   config = $state.raw<Config>()!;
   version = "";
   windows = true;
+  crashed = false;
+  /** The screen a test instance asked for. */
+  screen = "";
+  /** A scene covers the window, so no shortcut may act on what is behind it. */
+  covered = false;
 
   route = $state<Route>("sessions");
   settingsPage = $state<SettingsPage>("appearance");
@@ -68,6 +73,8 @@ class App {
   unlockVault: () => Promise<boolean> = async () => false;
   /** Show the form for a new host, filled in with an address if there is one. */
   addHost: (address?: string, folder?: number) => void = () => {};
+  /** Pick hosts from the SSH config file. */
+  importHosts: () => void = () => {};
   /** Show the share dialog of a session. */
   openShare: (id: number) => void = () => this.togglePanel(true);
 
@@ -85,6 +92,8 @@ class App {
     const boot = await api.boot();
     this.version = boot.version;
     this.windows = boot.windows;
+    this.crashed = boot.crashed;
+    this.screen = boot.screen ?? "";
     this.config = boot.config;
     this.#setLive(boot.live);
     this.selected = this.order[0] ?? null;
@@ -94,7 +103,6 @@ class App {
       this.route = route as Route;
       if (page) this.settingsPage = page as SettingsPage;
     }
-    if (boot.crashed) this.say("termshare closed unexpectedly last time. Your sessions were opened again.");
     setInterval(() => (this.clock = Date.now()), 1000);
     window.addEventListener("resize", () => {
       if (window.innerWidth >= NARROW) this.hostsForced = null;
@@ -203,7 +211,7 @@ class App {
   }
 
   #key(e: KeyboardEvent) {
-    if (this.capturing) return;
+    if (this.capturing || this.covered) return;
     // Behind a dialog, an approval card cannot be seen and a session should not close.
     const action = document.querySelector("dialog[open]") ? undefined : actionFor(this.settings.shortcuts, comboOf(e));
     if (action && this.#run(action, e)) {

@@ -206,7 +206,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_connection_test_notices_a_wrong_token() {
         let hub = Hub::new(Settings::default(), "right".into());
-        tokio::spawn(crate::mcp::serve(hub.clone(), 48110));
+        crate::mcp::start(&hub, 48110);
         let url = loop {
             if let Ok(u) = url(&hub) {
                 break u;
