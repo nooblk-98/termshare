@@ -246,6 +246,7 @@ const PREFERENCES: &[&str] = &[
     "port",
     "record_only_with_agent",
     "record_sessions",
+    "remote",
     "restore_sessions",
     "shortcuts",
     "tabs_on_side",
@@ -301,6 +302,13 @@ pub fn open_link(hub: Hubs, id: u32, url: String) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_can_save_how_remote_access_connects() {
+        let patch = serde_json::json!({ "remote": { "kind": "named", "hostname": "agents.example.com", "port": 47900 } });
+        let new = patched(&Settings::default(), patch.as_object().unwrap().clone()).unwrap();
+        assert_eq!((new.remote.kind, new.remote.hostname.as_str(), new.remote.port), (crate::settings::TunnelKind::Named, "agents.example.com", 47900));
+    }
 
     fn patch(json: serde_json::Value) -> Result<Settings> {
         patched(&Settings::default(), json.as_object().unwrap().clone())

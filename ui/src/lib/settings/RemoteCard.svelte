@@ -18,7 +18,7 @@
   const local = $derived(app.live.server.startsWith("http://") ? app.live.server : null);
   const url = $derived(live && remote.url ? `${remote.url}/mcp` : local);
 
-  /** Switched on, but something is still needed before the tunnel can start. */
+  /** Switched on, and waiting for Connect: nothing leaves this PC before that. */
   let setting = $state(false);
   const on = $derived(setting || remote.state !== "off");
   const needDomain = $derived(on && !busy && prefs.kind === "named" && remote.installed);
@@ -37,26 +37,22 @@
   });
 
   async function start() {
-    setting = false;
     try {
       await settingsApi.remoteStart();
+      setting = false;
     } catch (e) {
       setting = true;
       app.say(String(e));
     }
   }
 
-  /** Start if nothing is missing, else show what is. */
-  export function begin(kind: TunnelKind = prefs.kind) {
+  /** Show the choices. Connect starts the tunnel. */
+  export function begin() {
     problem = "";
     setting = true;
-    if (remote.installed && kind === "quick") void start();
   }
 
-  async function install() {
-    await app.do(settingsApi.remoteInstall());
-    await app.do(settingsApi.remoteStart().then(() => (setting = false)));
-  }
+  const install = () => app.do(settingsApi.remoteInstall());
 
   async function connect() {
     const name = hostname.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
@@ -88,7 +84,7 @@
     if (kind === prefs.kind) return;
     await app.do(settingsApi.remoteStop());
     await app.do(api.patchSettings({ remote: { ...prefs, kind } }));
-    begin(kind);
+    begin();
   }
 
   async function copy() {
@@ -183,6 +179,10 @@
           </div>
         {/if}
 
+        {#if !busy && remote.state !== "failed" && remote.installed && prefs.kind === "quick"}
+          <button class="btn tall solid go" onclick={start}>Connect</button>
+        {/if}
+
         {#if needDomain}
           <form class="domain" onsubmit={(e) => (e.preventDefault(), void connect())}>
             <label class="labelled"><span>Your address</span><input class="field mono" placeholder="agents.example.com" spellcheck="false" autocomplete="off" bind:value={hostname} /></label>
@@ -231,6 +231,7 @@
   .modes button { height: 30px; padding: 0 13px; border-radius: 6px; font-weight: 500; color: var(--mut); }
   .modes [aria-checked="true"] { background: var(--raise); color: var(--fg); }
   .small { font-size: 13px; }
+  .go { align-self: flex-start; margin-top: 6px; }
   .domain { display: grid; grid-template-columns: 1fr 1fr auto; align-items: end; gap: 12px; margin-top: 6px; }
   .show { align-self: flex-start; padding: 4px 0; text-decoration: underline; text-underline-offset: 3px; }
   pre { margin: 0; max-height: 220px; overflow: auto; padding: 12px 14px; border-radius: 9px; border: 1px solid var(--line); background: var(--term); font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
