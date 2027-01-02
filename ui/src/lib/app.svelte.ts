@@ -65,6 +65,8 @@ class App {
   unlockVault: () => Promise<boolean> = async () => false;
   /** Show the form for a new host, filled in with an address if there is one. */
   addHost: (address?: string, folder?: number) => void = () => {};
+  /** Show the settings of a saved host. */
+  editHost: (id: number) => void = () => (this.route = "hosts");
   /** Show the share dialog of a session. */
   openShare: (id: number) => void = () => this.togglePanel(true);
 
