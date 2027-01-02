@@ -60,6 +60,14 @@ class App {
 
   /** Shortcuts that belong to one area. True when the key was used. */
   extra: Partial<Record<ActionId, () => boolean>> = {};
+  // Doors to other areas. Each layer component sets its own when it loads.
+  /** Ask for the vault's master password if it is locked. False when the user cancels. */
+  unlockVault: () => Promise<boolean> = async () => false;
+  /** Show the form for a new host, filled in with an address if there is one. */
+  addHost: (address?: string, folder?: number) => void = () => {};
+  /** Show the share dialog of a session. */
+  openShare: (id: number) => void = () => this.togglePanel(true);
+
   terminals = new Map<number, TerminalHandle>();
   /** When each approval card came on screen. */
   shownAt = new Map<number, number>();
