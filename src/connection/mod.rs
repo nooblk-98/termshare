@@ -126,6 +126,7 @@ pub struct Conn {
     born: Instant,
     step_at: Instant,
     output_at: Instant,
+    resized_at: Option<Instant>,
     typed_at: Option<Instant>,
     typed: bool,
     ready_at: Instant,
@@ -198,6 +199,7 @@ impl Conn {
             born: now,
             step_at: now,
             output_at: now,
+            resized_at: None,
             typed_at: None,
             typed: false,
             ready_at: now,
@@ -398,7 +400,10 @@ impl Session {
     pub fn screened<'a>(&self, data: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
         if let Some(c) = &self.conn {
             let mut c = lock(c);
-            c.output_at = Instant::now();
+            // A repaint after a resize comes from this PC, not from the server.
+            if c.resized_at.is_none_or(|t| t.elapsed() > Duration::from_millis(500)) {
+                c.output_at = Instant::now();
+            }
             if c.hush != Hush::Off {
                 return c.hush.filter(data).into();
             }
@@ -407,6 +412,12 @@ impl Session {
     }
 
     /// The user typed into the terminal.
+    pub fn resized(&self) {
+        if let Some(c) = &self.conn {
+            lock(c).resized_at = Some(Instant::now());
+        }
+    }
+
     pub fn human_typed(&self, data: &[u8]) {
         // Only keys that a healthy shell shows or answers.
         if let Some(c) = &self.conn

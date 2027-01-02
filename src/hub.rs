@@ -437,6 +437,7 @@ impl Session {
             return;
         }
         *size = (cols, rows);
+        self.resized();
         if let Some(io) = self.io.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             let _ = io.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
         }

@@ -50,8 +50,8 @@ fn wait(ms: u64) {
 }
 
 fn ask(prompt: &str) -> String {
-    // Like ssh: only the answer to yes or no shows while it is typed.
-    echo(prompt.contains("(yes/no"));
+    // Like ssh: what follows a colon is a secret, and typing it does not show.
+    echo(!prompt.ends_with(": "));
     print!("{prompt}");
     let _ = std::io::stdout().flush();
     let mut line = String::new();

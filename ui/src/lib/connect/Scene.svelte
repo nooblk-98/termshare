@@ -138,6 +138,12 @@
     .side { flex: 1 1 100%; }
     .body { gap: 14px; }
   }
+  /* Too short to stack: a small drawing beside the card. */
+  @container (max-width: 760px) and (max-height: 600px) {
+    .body { padding: 16px; gap: 14px; }
+    .rig { flex: 1 1 140px; width: auto; max-width: 220px; }
+    .side { flex: 1000 1 290px; }
+  }
   h2 { font-size: 18px; line-height: 1.3; text-wrap: balance; overflow-wrap: anywhere; }
   .target { margin: 3px 0 14px; font-size: 13px; overflow-wrap: anywhere; }
   ol { margin: 0; padding: 0; list-style: none; }

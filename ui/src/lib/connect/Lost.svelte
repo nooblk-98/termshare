@@ -51,7 +51,7 @@
 </script>
 
 {#if shown}
-  <section class={["lost", shown]} role="status">
+  <section class={["card", shown]} role="status">
     {#if plug}
       <div class="rig"><Rig at={plug === "trying" ? 0 : plug === "lost" ? -1 : 5} scene={plug === "lost" ? LOST : null} {plug} label="The plug shows the state of the connection" /></div>
     {/if}
@@ -72,9 +72,8 @@
 {/if}
 
 <style>
-  .lost { padding: 10px 14px 10px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--side); animation: rise 180ms var(--ease); }
-  .frozen, .retrying { border-color: var(--ask); }
-  .lost.lost { border-color: var(--ask); }
+  .card { padding: 10px 14px 10px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--side); animation: rise 180ms var(--ease); }
+  .frozen, .lost, .retrying { border-color: var(--ask); }
   .down { border-color: var(--no); }
   .rig { width: 110px; aspect-ratio: 492 / 462; flex: none; }
   .text { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
