@@ -11,8 +11,8 @@ pub mod vault;
 
 use crate::hub::{Decision, Hub, Session};
 use crate::settings::Settings;
-use crate::state::{self, Boot, Live};
-use crate::timeline::{self, Item, Waiting};
+use crate::state::{self, Boot};
+use crate::timeline::{self, Turn};
 use serde::Deserialize;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -191,16 +191,18 @@ pub fn stop_agent(hub: Hubs, id: u32) -> Result<bool> {
     Ok(hub.stop_agent(&find(&hub, id)?))
 }
 
-/// What happened in one session, newest first.
+/// What happened in one session, oldest first.
 #[tauri::command(async)]
-pub fn session_log(hub: Hubs, id: u32) -> Vec<Item> {
-    const MOST: usize = 60;
-    let live: Live = state::live(&hub);
-    let waiting: Vec<Waiting> = live.approvals.iter().filter(|a| a.session == Some(id)).map(|a| Waiting { what: &a.what }).collect();
-    let log = hub.activity.lock().unwrap_or_else(|e| e.into_inner());
-    let skip = log.iter().filter(|e| e.session == id).count().saturating_sub(MOST);
-    let mine: Vec<_> = log.iter().filter(|e| e.session == id).skip(skip).cloned().collect();
-    timeline::items(&mine, &waiting, MOST)
+pub fn session_log(hub: Hubs, id: u32) -> Result<Vec<Turn>> {
+    const MOST: usize = 80;
+    let s = find(&hub, id)?;
+    let mine: Vec<_> = {
+        let log = hub.activity.lock().unwrap_or_else(|e| e.into_inner());
+        let skip = log.iter().filter(|e| e.session == id).count().saturating_sub(MOST);
+        log.iter().filter(|e| e.session == id).skip(skip).cloned().collect()
+    };
+    let details: Vec<_> = s.details.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
+    Ok(timeline::turns(&mine, &details))
 }
 
 // ---------- settings ----------

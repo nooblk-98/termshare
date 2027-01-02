@@ -91,6 +91,17 @@ fn main() {
             window::page_ready,
             // hosts
             // profiles
+            commands::profiles::profile_new,
+            commands::profiles::profile_duplicate,
+            commands::profiles::profile_rename,
+            commands::profiles::profile_delete,
+            commands::profiles::profile_save,
+            commands::profiles::profile_try,
+            commands::profiles::profile_hints,
+            commands::profiles::profile_export,
+            commands::profiles::profile_export_file,
+            commands::profiles::profile_import,
+            commands::profiles::share_session,
             // connect
             // vault
             // setup
