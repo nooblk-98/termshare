@@ -226,7 +226,7 @@ impl Notifier {
 
     /// A harmless example, so the user sees where notifications turn up.
     pub fn test(&self) -> Result<(), String> {
-        self.show(Toast::new("test", "This is a test", "Notifications from termshare look like this."), true);
+        self.show(Toast::new("test", "This is a test", "Notifications from TermShare look like this."), true);
         allowed_by_windows()
     }
 

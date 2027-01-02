@@ -26,6 +26,8 @@ pub struct Launch {
 pub struct LaunchView {
     pub damage: Option<Damage>,
     pub reopen: usize,
+    /// Where crashes are noted.
+    pub log: String,
 }
 
 #[tauri::command(async)]
@@ -33,6 +35,7 @@ pub fn launch_state(launch: State<Launch>) -> LaunchView {
     LaunchView {
         damage: launch.damage.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         reopen: launch.reopen.lock().unwrap_or_else(|e| e.into_inner()).len(),
+        log: settings::crash_log_path().display().to_string(),
     }
 }
 
@@ -49,9 +52,7 @@ pub fn replace_settings(hub: Hubs, launch: State<Launch>, use_copy: bool) -> Res
         // The app was used before, so there is no need for the welcome.
         Settings { welcomed: true, ..Settings::default() }
     };
-    if new.restore_sessions {
-        *launch.reopen.lock().unwrap_or_else(|e| e.into_inner()) = new.last_sessions.clone();
-    }
+    let last = if new.restore_sessions { new.last_sessions.clone() } else { vec![] };
     hub.require_approval.store(new.require_approval && !hub.no_approval_flag.load(Ordering::SeqCst), Ordering::SeqCst);
     hub.manual_enter.store(new.manual_enter, Ordering::SeqCst);
     let port = new.agent_port();
@@ -59,6 +60,7 @@ pub fn replace_settings(hub: Hubs, launch: State<Launch>, use_copy: bool) -> Res
     hub.update_settings(|s| *s = new);
     *damage = None;
     mcp::start(&hub, port);
+    hub.restore(last);
     Ok(())
 }
 
