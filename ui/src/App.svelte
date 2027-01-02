@@ -31,7 +31,7 @@
   <TitleBar />
   <div class="rest">
     <Rail />
-    {#if app.hostsShown}<HostsSidebar />{/if}
+    {#if app.hostsShown && app.route !== "hosts"}<HostsSidebar />{/if}
     <Workspace />
     {#if app.route === "hosts"}<HostsScreen />
     {:else if app.route === "profiles"}<ProfilesScreen />

@@ -45,7 +45,7 @@ export function treeRows(lib: Library, folded: number[], query = ""): Row[] {
   const add = (f: Folder, depth: number) => {
     const open = !folded.includes(f.id);
     out.push({ id: f.id, depth, name: f.name, note: f.profile ?? "", open, color: chain(lib, f.id)[0]?.color ?? null });
-    if (!open || depth > 16) return;
+    if (!open) return;
     out.push(...lib.hosts.filter((h) => h.folder === f.id).map((h) => hostRow(h, depth + 1)));
     for (const sub of lib.folders.filter((x) => x.parent === f.id)) add(sub, depth + 1);
   };

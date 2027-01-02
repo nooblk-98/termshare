@@ -199,8 +199,8 @@ class App {
   }
 
   #key(e: KeyboardEvent) {
-    if (this.dialog) return;
-    const action = actionFor(this.settings.shortcuts, comboOf(e));
+    // Behind a dialog, an approval card cannot be seen and a session should not close.
+    const action = document.querySelector("dialog[open]") ? undefined : actionFor(this.settings.shortcuts, comboOf(e));
     if (action && this.#run(action, e)) {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -209,6 +209,9 @@ class App {
       e.preventDefault();
     }
   }
+
+  /** Do what a shortcut does, for the command palette. */
+  perform = (action: ActionId) => void this.#run(action, new KeyboardEvent("keydown"));
 
   /** False lets the key through to the terminal or text field. */
   #run(action: ActionId, e: KeyboardEvent): boolean {
