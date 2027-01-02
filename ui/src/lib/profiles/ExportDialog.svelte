@@ -25,7 +25,9 @@
   }
   async function download() {
     const path = await app.do(profilesApi.exportFile(which, format === "csv"));
-    if (path) app.say(`Saved to ${path}`);
+    if (!path) return;
+    const [name, folder] = path.split(/[\\/]/).reverse();
+    app.say(`Saved ${name} in your ${folder} folder`);
   }
   const show = (el: HTMLDialogElement) => el.showModal();
 </script>
