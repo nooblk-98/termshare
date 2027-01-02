@@ -691,8 +691,10 @@ mod tests {
     }
 
     /// Takes the marker out of Credential Manager again, also when the test fails.
+    #[cfg(windows)]
     struct NoMarker(std::sync::Arc<Hub>);
 
+    #[cfg(windows)]
     impl Drop for NoMarker {
         fn drop(&mut self) {
             self.0.secrets.guard().forget_marker();

@@ -6,6 +6,8 @@ use super::vault::random;
 /// The only thing the elevated copy is told, followed by a number used once.
 const ARGUMENT: &str = "--prove-admin";
 
+// Only Windows has an administrator prompt; elsewhere only the tests use these.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub trait Elevator {
     /// Start the elevated copy with `nonce` and return its exit code. Errors are words for the user.
     fn run(&self, nonce: u32) -> Result<u32, String>;
@@ -16,6 +18,7 @@ pub fn answer(nonce: u32) -> u32 {
     nonce ^ 0x5453_4841
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn prove(elevator: &dyn Elevator) -> Result<(), String> {
     // With the top bit set, the answer can never be the exit code of a plain success or failure.
     let nonce = u32::from_le_bytes(random().map_err(|e| e.to_string())?) | 1 << 31;

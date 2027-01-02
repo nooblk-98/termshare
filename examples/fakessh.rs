@@ -302,9 +302,14 @@ fn shell(f: &Fake) -> ! {
                 f.log("debug1: Exit status -1");
                 std::process::exit(255);
             }
-            "freeze" => loop {
-                wait(60_000);
-            },
+            "freeze" => {
+                // Real ssh keeps this terminal raw and the server echoes. A Unix terminal
+                // would echo by itself, so a frozen server would still seem to answer.
+                echo(false);
+                loop {
+                    wait(60_000);
+                }
+            }
             "sudo" => {
                 ask(&format!("[sudo] password for {}: ", f.user));
             }

@@ -121,7 +121,8 @@ pub struct Secrets {
     /// The password last put on the clipboard, until it is taken off again.
     copied: Mutex<Option<(u64, Secret)>>,
     copies: AtomicU64,
-    /// Names this settings folder, for passkeys.
+    /// Names this settings folder, for passkeys. Only Windows has passkeys.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub folder: String,
 }
 

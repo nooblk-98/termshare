@@ -26,6 +26,7 @@ fn git_bash() -> Option<std::path::PathBuf> {
 }
 
 /// `wsl -l -q` writes UTF-16. Docker's own distributions are not for people.
+#[cfg(any(windows, test))]
 fn distributions(out: &[u8]) -> Vec<String> {
     let wide: Vec<u16> = out.as_chunks::<2>().0.iter().map(|&b| u16::from_le_bytes(b)).collect();
     String::from_utf16_lossy(&wide)

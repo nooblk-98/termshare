@@ -134,7 +134,7 @@ impl Guard {
         Ok(approved)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub fn forget_marker(&self) {
         let _ = self.marker.remove(MARKER);
     }
@@ -248,6 +248,7 @@ impl Guard {
     }
 
     /// The way out for a forgotten password or PIN. It only turns the check off.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn off_as_admin(&self, elevator: &dyn Elevator) -> Result<(), String> {
         admin::prove(elevator)?;
         self.set(Check::Off)

@@ -1465,17 +1465,23 @@ impl Hub {
                 std::thread::sleep(Duration::from_millis(250));
                 let Some(s) = s.upgrade() else { return };
                 hub.observe(&s);
-                let mut io = s.io.lock().unwrap_or_else(|e| e.into_inner());
                 // Another process means the session was started again in the meantime.
-                let Some(now) = io.as_mut().filter(|io| io.child.process_id() == pid || io.child.process_id().is_none()) else { return };
+                let ours = |io: &Io| io.child.process_id() == pid || io.child.process_id().is_none();
+                let mut io = s.io.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(now) = io.as_mut().filter(|io| ours(io)) else { return };
                 if matches!(now.child.try_wait(), Ok(None)) {
                     continue;
                 }
                 drop(io);
                 // Let the last output through first.
                 std::thread::sleep(Duration::from_millis(150));
+                // On Unix the reader sees the end at once, and a restart may already have put
+                // a new process here: that one is not ours to close.
                 // Closing waits for the reader, which may need the lock: take it out, then drop.
-                let ended = s.io.lock().unwrap_or_else(|e| e.into_inner()).take();
+                let ended = {
+                    let mut io = s.io.lock().unwrap_or_else(|e| e.into_inner());
+                    if io.as_ref().is_some_and(ours) { io.take() } else { None }
+                };
                 drop(ended);
                 return;
             }
