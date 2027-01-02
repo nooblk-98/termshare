@@ -104,7 +104,7 @@
   {:else if shown.length}
     <div class="table">
       <table>
-        <thead><tr><th scope="col" style:width="35%">Host</th><th scope="col" style:width="28%">Credential</th><th scope="col" style:width="27%">Agent access</th><th scope="col" style:width="10%"><span class="unseen">Connect</span></th></tr></thead>
+        <thead><tr><th scope="col" style:width="35%">Host</th><th scope="col" style:width="28%">Credential</th><th scope="col" class="access" style:width="27%">Agent access</th><th scope="col" style:width="58px"><span class="unseen">Connect</span></th></tr></thead>
         <tbody>
           {#each shown as h (h.id)}
             {const login = $derived(defaultLogin(lib, h))}
@@ -118,7 +118,7 @@
                 </button>
               </th>
               <td><div class="cut">{login.credential?.name ?? "Ask each time"}</div><div class="note cut">{login.why}</div></td>
-              <td><div class="cut">{access?.value}</div><div class="note cut">{access && originLabel(access.origin)}</div></td>
+              <td class="access"><div class="cut">{access?.value}</div><div class="note cut">{access && originLabel(access.origin)}</div></td>
               <td>{@render go(h)}</td>
             </tr>
           {/each}
@@ -142,7 +142,7 @@
 <style>
   main { display: flex; flex-direction: column; }
   header { padding: 20px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .title { flex: 1 1 150px; min-width: 0; display: flex; align-items: center; gap: 6px; }
+  .title { flex: 1 1 auto; max-width: 100%; min-width: 0; display: flex; align-items: center; gap: 6px; }
   .tool { width: 34px; height: 34px; border-radius: 8px; }
   .tool.on { background: var(--raise); }
   .search { position: relative; }
@@ -173,8 +173,10 @@
   .go { width: 34px; height: 34px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 8px; }
   article .go { position: absolute; right: 12px; bottom: 47px; }
 
-  .table { padding: 0 24px 24px; overflow-x: auto; }
-  table { width: 100%; min-width: 620px; table-layout: fixed; border-collapse: separate; border-spacing: 0; text-align: left; }
+  .table { padding: 0 24px 24px; overflow-x: auto; container-type: inline-size; }
+  table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; text-align: left; }
+  /* Beside an open panel the Connect button matters more than the access column. */
+  @container (max-width: 500px) { .access { display: none; } }
   th, td { height: 58px; padding: 0 12px; border-bottom: 1px solid var(--line); font-weight: 400; }
   thead th { height: 38px; font-size: 13px; font-weight: 500; color: var(--mut); }
   tr.on > * { background: var(--raise); }

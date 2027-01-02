@@ -61,9 +61,11 @@ pub fn delete_folder(hub: Hubs, id: Id, contents: bool) -> Result<()> {
 /// that was kept for the old one is forgotten first.
 #[tauri::command(async)]
 pub fn save_credential(hub: Hubs, credential: Credential) -> Result<Id> {
-    library(&hub).put_credential(credential.clone())?;
-    if library(&hub).credential(credential.id).is_some_and(|old| old.auth != credential.auth) {
-        forget(&hub, credential.id)?;
+    // Compare what would be saved, which is tidied up, not what was typed.
+    let mut next = library(&hub);
+    let id = next.put_credential(credential.clone())?;
+    if library(&hub).credential(id).is_some_and(|old| next.credential(id).is_some_and(|new| old.auth != new.auth)) {
+        forget(&hub, id)?;
     }
     edit(&hub, |lib, _| lib.put_credential(credential))
 }

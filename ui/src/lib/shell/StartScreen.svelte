@@ -36,7 +36,7 @@
       <h2 class="note">Typed before</h2>
       {#each typed as a (a)}
         <div class="row typed">
-          <button class="h host grow" onclick={() => app.open(api.openAddress(a))}><span class="mut"><Icon name="terminal" /></span><span class="grow cut mono">{a}</span></button>
+          <button class="h host" onclick={() => app.open(api.openAddress(a))}><span class="mut"><Icon name="terminal" /></span><span class="grow cut mono">{a}</span></button>
           <button class="btn" aria-label="Save {a} as a host" onclick={() => hosts.add(a)}>Save</button>
         </div>
       {/each}
@@ -55,6 +55,7 @@
   .more { gap: 8px; }
   .typed { width: 100%; gap: 8px; }
   .typed .btn { height: 28px; }
+  .typed .host { flex: 1; min-width: 0; }
   .host { width: 100%; height: 40px; flex: none; padding: 0 12px 0 10px; border-radius: 6px; display: flex; align-items: center; gap: 10px; font-weight: 500; }
   @keyframes in { from { opacity: 0; transform: translateY(8px); } }
 </style>

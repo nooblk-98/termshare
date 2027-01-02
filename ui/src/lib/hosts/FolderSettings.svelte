@@ -41,7 +41,7 @@
   {#if !parent}
     <div class="labelled">
       <b id="colour">Colour</b>
-      <div class="chips" role="group" aria-labelledby="colour">
+      <div class="chips colours" role="group" aria-labelledby="colour">
         {#each [null, 0, 1, 2, 3, 4, 5, 6, 7] as c (c)}
           <button class="swatch" aria-label={c === null ? "Grey" : `Colour ${c + 1}`} aria-pressed={folder.color === c} style:background={groupColor(c, app.tokens.dark)} onclick={() => save({ color: c })}></button>
         {/each}
@@ -70,9 +70,10 @@
   .labelled { gap: 8px; }
   b { font-weight: 600; }
   .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 36px; }
+  .colours { gap: 6px; }
   .chips .btn { max-width: 100%; color: var(--mut); }
   .chips .on { background: var(--raise); color: var(--fg); }
-  .swatch { width: 22px; height: 22px; border-radius: 6px; }
+  .swatch { width: 20px; height: 20px; border-radius: 6px; }
   .swatch[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--side), 0 0 0 4px var(--fg); }
   .wide { grid-column: 1 / -1; }
   .row { gap: 8px; }
