@@ -4,7 +4,7 @@
   import type { SessionView } from "../bindings/SessionView";
   import Icon from "../ui/Icon.svelte";
 
-  let { s, color }: { s: SessionView; color: string | null } = $props();
+  let { s, color, side = false }: { s: SessionView; color: string | null; side?: boolean } = $props();
   const on = $derived(app.selected === s.id && app.route === "sessions");
   const waiting = $derived(app.waitingIn(s.id));
   const working = $derived(s.running !== null);
@@ -30,7 +30,7 @@
   }
 </script>
 
-<div class={["tab", { on }]} style:--top={on ? (color ?? "var(--mut)") : "transparent"} role="presentation" oncontextmenu={menu} onauxclick={(e) => e.button === 1 && app.close(s.id)} {@attach reveal}>
+<div class={["tab", { on, side }]} style:--top={on ? (color ?? "var(--mut)") : "transparent"} role="presentation" oncontextmenu={menu} onauxclick={(e) => e.button === 1 && app.close(s.id)} {@attach reveal}>
   <button class="pick" aria-current={on ? "page" : undefined} title={label} onclick={() => app.show(s.id)}>
     <span class={["dot", { gone: !s.alive, agent: s.shared && s.alive, working }]}></span><span class="cut name">{s.name}</span>
     {#if !s.alive}<span class="state no">offline</span>
@@ -54,5 +54,10 @@
   .no { color: var(--no); }
   .badge { padding: 1px 6px; border-radius: 4px; background: var(--ask); color: var(--onask); font-size: 11px; font-weight: 600; }
   .x { width: 22px; height: 22px; margin-right: 6px; border-radius: 4px; }
+  /* In the column beside the terminal the mark is on the left edge. */
+  .side { border-radius: 6px; box-shadow: inset 2px 0 0 var(--top); }
+  .side.on { background: var(--raise); }
+  .side .pick { flex: 1 1 0; min-width: 0; }
+  .side .name { max-width: none; }
   @keyframes pulse { to { opacity: 0.35; } }
 </style>

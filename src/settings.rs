@@ -140,6 +140,8 @@ pub struct Settings {
     pub recent_hosts: Vec<String>,
     /// Terminal colour theme preset id (fallback: harbor).
     pub theme: String,
+    /// Terminal themes the user loaded from a file.
+    pub terminal_themes: Vec<crate::theme_file::TerminalTheme>,
     /// Interface colours: "light" or "dark".
     pub ui_theme: String,
     /// Terminal font preset id (fallback: cascadia-mono / system monospace).
@@ -222,6 +224,7 @@ impl Default for Settings {
             hosts_collapsed: false,
             recent_hosts: vec![],
             theme: "app".to_string(),
+            terminal_themes: vec![],
             ui_theme: "dark".to_string(),
             font_family: "jetbrains-mono".to_string(),
             window_pos: None,
@@ -330,6 +333,8 @@ pub fn parse_settings(text: &str) -> Settings {
         s.window_pos = None;
     }
     s.collapsed_host_groups.retain(|g| !g.trim().is_empty());
+    // The file may be edited by hand, and these colours go into the page.
+    s.terminal_themes.retain(|t| t.is_valid());
     s
 }
 
@@ -349,6 +354,12 @@ fn upgrade(s: &mut Settings, has: impl Fn(&str) -> bool) {
     }
     if !has("library") {
         s.library = Library::from_legacy(&s.hosts, &s.host_groups);
+        // Permission profiles decide this now, and no screen could turn it on again.
+        s.require_approval = true;
+    }
+    // Recordings were kept for good before: do not delete any without being told to.
+    if !has("keep_recordings_days") {
+        s.keep_recordings_days = None;
     }
     // Someone who already used the app does not need the first-run welcome.
     if !has("welcomed") {
@@ -661,11 +672,12 @@ mod tests {
 
     #[test]
     fn upgrades_run_once_and_keep_the_old_hosts() {
-        let old = r#"{"ui_theme":"light","hosts":[{"name":"web","args":"u@web -p 2222","group":"prod"}],"host_groups":["prod"]}"#;
+        let old = r#"{"ui_theme":"light","require_approval":false,"hosts":[{"name":"web","args":"u@web -p 2222","group":"prod"}],"host_groups":["prod"]}"#;
         let mut s = parse_settings(old);
         assert_eq!(s.library.hosts.len(), 1);
         assert_eq!(s.library.hosts[0].port, 2222);
         assert_eq!(s.hosts.len(), 1, "kept for older versions");
+        assert!(s.require_approval && s.keep_recordings_days.is_none());
         // Changes made after the upgrade survive a restart.
         s.library.hosts.clear();
         s.app_theme = "spruce".into();

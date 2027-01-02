@@ -13,6 +13,7 @@
 
   let { host }: { host: Host } = $props();
   const isNew = $derived(host.id === 0);
+  const themes = $derived([...TERMINAL_THEMES, ...app.settings.terminal_themes]);
   const lib = $derived(hosts.lib);
   const login = $derived(defaultLogin(lib, host).credential);
 
@@ -27,7 +28,7 @@
   const sections = $derived<[Section, string, string][]>([
     ["connection", "Connection", `${host.address || "No address"}:${host.port}`],
     ["access", "Agent access", host.profile ?? inherited],
-    ["look", "Terminal look", TERMINAL_THEMES.find((t) => t.id === host.terminal_theme)?.name ?? "Same as app"],
+    ["look", "Terminal look", themes.find((t) => t.id === host.terminal_theme)?.name ?? "Same as app"],
     ["options", "Other SSH options", host.extra_args || "None"],
   ]);
 
@@ -114,7 +115,7 @@
               <span>Theme</span>
               <select class="field" value={host.terminal_theme ?? ""} onchange={(e) => set({ terminal_theme: e.currentTarget.value || null })}>
                 <option value="">Same as app</option>
-                {#each TERMINAL_THEMES as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
+                {#each themes as t (t.id)}<option value={t.id}>{t.name}</option>{/each}
               </select>
             </label>
           {:else}

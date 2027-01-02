@@ -6,7 +6,7 @@ import type { SessionView } from "./bindings/SessionView";
 import { neighbour, tabGroups, treeRows } from "./library";
 import { ACTIONS, actionFor, assign, clash, comboFor, comboOf, isUsable, stealsFromShell } from "./shortcuts";
 import { ago, clock, isReply, needsPasteCheck, pasteBytes } from "./text";
-import { AGENT_COLORS, APP_THEMES, contrast, mix, tokens } from "./theme";
+import { AGENT_COLORS, APP_THEMES, contrast, mix, terminalColors, tokens } from "./theme";
 
 const press = (key: string, mods = "", code = "") => ({ key, code, ctrlKey: mods.includes("c"), altKey: mods.includes("a"), shiftKey: mods.includes("s"), metaKey: false });
 
@@ -102,4 +102,11 @@ describe("text", () => {
     for (const r of ["\x1b[I", "\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b]10;rgb:ff/ff/ff\x1b\\", "\x1b[0n"]) expect(isReply(r), JSON.stringify(r)).toBe(true);
     for (const k of ["a", "\x1b", "\x1b[A", "\x1bOP", "\x1b[200~x\x1b[201~", "\x03"]) expect(isReply(k), JSON.stringify(k)).toBe(false);
   });
+});
+
+test("a theme you loaded is used by its id, and an unknown id follows the app", () => {
+  const app = tokens(APP_THEMES[0]!.id, AGENT_COLORS[0]!.id);
+  const own = [{ id: "own:Mine", name: "Mine", fg: "#ffffff", bg: "#102030", cursor: "#ffffff", selection: "#334455", palette: Array<string>(16).fill("#808000") }];
+  expect(terminalColors("own:Mine", app, own).bg).toBe("#102030");
+  expect(terminalColors("own:Gone", app, own).bg).toBe(app.term);
 });

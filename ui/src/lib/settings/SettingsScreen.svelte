@@ -11,7 +11,7 @@
 
   const pages: [SettingsPage, string][] = [
     ["appearance", "Appearance"], ["shortcuts", "Shortcuts"], ["agents", "Agents"], ["notifications", "Notifications"],
-    ["passwords", "Passwords"], ["recording", "Recording"], ["startup", "Startup"], ["about", "About"],
+    ["passwords", "Passwords"], ["recording", "Recording"], ["startup", "Startup and sessions"], ["about", "About"],
   ];
   const Page = $derived({ appearance: Appearance, shortcuts: Shortcuts, agents: Agents, notifications: Notifications, passwords: VaultPage, recording: Recording, startup: Startup, about: About }[app.settingsPage]);
 </script>
@@ -22,7 +22,10 @@
     <button class="h" aria-current={app.settingsPage === id ? "page" : undefined} onclick={() => (app.settingsPage = id)}>{name}</button>
   {/each}
 </aside>
-{#key app.settingsPage}<main class="page"><div class="page-body"><Page /></div></main>{/key}
+{#key app.settingsPage}
+  <!-- Appearance brings its own columns: the choices and the preview. -->
+  {#if app.settingsPage === "appearance"}<Appearance />{:else}<main class="page"><div class="page-body"><Page /></div></main>{/if}
+{/key}
 
 <style>
   aside { width: 200px; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 20px 10px; background: var(--side); border-right: 1px solid var(--line); overflow: auto; }
