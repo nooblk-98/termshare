@@ -38,6 +38,8 @@ export const ICONS = {
   trash: [16, 1.4, "M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.6 8.5h6.8l.6-8.5M6.7 7v3.7M9.3 7v3.7"],
   key: [16, 1.4, "M2.5 10.8a2.7 2.7 0 1 0 5.4 0a2.7 2.7 0 1 0 -5.4 0zM7.2 8.8L13 3M11 5l1.8 1.8M9.3 6.7l1.3 1.3"],
   edit: [16, 1.4, "M3 13l.6-2.8L10.7 3a1.3 1.3 0 0 1 1.9 0l.4.4a1.3 1.3 0 0 1 0 1.9L5.8 12.4z"],
+  export: [16, 1.4, "M8 10V2.5M5 5.3l3-3 3 3M2.5 11v2.5h11V11"],
+  split: [15, 1.4, "M3.5 2h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM7.5 2v11"],
 } as const satisfies Record<string, readonly [number, number, string]>;
 
 export type IconName = keyof typeof ICONS;

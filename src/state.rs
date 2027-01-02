@@ -33,7 +33,7 @@ pub struct Live {
     pub paused: bool,
     /// State of the agent server, in words.
     pub server: String,
-    /// Grows with every line in the activity log.
+    /// Grows with every line in the activity log, and when one changes.
     pub log_seq: u64,
 }
 
@@ -191,7 +191,7 @@ pub fn live(hub: &Hub) -> Live {
             .collect(),
         paused: hub.paused.load(Ordering::SeqCst),
         server: hub.mcp_status.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-        log_seq: hub.activity.lock().unwrap_or_else(|e| e.into_inner()).last().map_or(0, |e| e.id),
+        log_seq: hub.log_version.load(Ordering::SeqCst),
     }
 }
 

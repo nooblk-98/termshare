@@ -2,8 +2,8 @@
   import { api } from "../api";
   import { app } from "../app.svelte";
   import type { Agent } from "../bindings/Agent";
-  import type { Item } from "../bindings/Item";
   import type { SessionView } from "../bindings/SessionView";
+  import type { Turn } from "../bindings/Turn";
   import { clock } from "../text";
   import Icon from "../ui/Icon.svelte";
 
@@ -12,13 +12,13 @@
   const agents = $derived(app.agentsIn(s));
   const left = $derived(s.access_until === null ? null : Math.max(0, Math.ceil((s.access_until - app.clock) / 60_000)));
   let copied = $state(false);
-  let log = $state.raw<Item[]>([]);
+  let log = $state.raw<Turn[]>([]);
 
   $effect(() => {
     // Read again with every new line in the log and every approval.
     void [app.live.log_seq, app.live.approvals.length];
     const id = s.id;
-    if (app.panelLog) void api.sessionLog(id).then((items) => id === s.id && (log = items));
+    if (app.panelLog) void api.sessionLog(id).then((turns) => id === s.id && (log = turns.reverse()));
   });
 
   function copyCode() {
@@ -47,10 +47,10 @@
 
   {#if app.panelLog}
     <div class="log">
-      {#each log as i}
+      {#each log as t (t.id)}
         <div class="entry">
-          <span class="mono pick">{i.code ?? i.title}</span>
-          <span class="row between"><span class={i.tone}>{i.code ? i.title.replace(/:$/, "") : ""}</span><span class="mut">{i.time.slice(0, 5)}</span></span>
+          <span class="mono pick">{t.cmd ?? (t.agent ? `${t.agent} ${t.text}` : t.text)}</span>
+          <span class="row between"><span class={t.tone}>{t.mark}</span><span class="mut">{t.time.slice(0, 5)}</span></span>
         </div>
       {:else}
         <p class="mut">Nothing yet. What agents do in this session shows up here.</p>
@@ -94,7 +94,7 @@
             <div class="row agent">
               <span class="tile" aria-hidden="true">{a.name.charAt(0).toUpperCase()}</span>
               <div class="grow"><div class="cut name">{a.name}</div><div class="note">{doing(a)}</div></div>
-              <button class="btn small" onclick={() => app.do(api.pauseAgent(a.sid, !a.paused))}>{a.paused ? "Resume" : "Pause"}</button>
+              <button class="btn small" title={app.live.paused ? "Let all agents work again" : undefined} onclick={() => app.do(app.live.paused ? api.setPaused(false) : api.pauseAgent(a.sid, !a.paused))}>{a.paused || app.live.paused ? "Resume" : "Pause"}</button>
             </div>
           {:else}
             <p class="mut">None yet. Copy the code above and give it to your agent.</p>

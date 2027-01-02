@@ -5,14 +5,14 @@ import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type IDecoration, type IMarker } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { api } from "./api";
 import { app, type TerminalHandle } from "./app.svelte";
 import { isReply, needsPasteCheck, pasteBytes } from "./text";
 import { fontStack, type TerminalColors } from "./theme";
 
-export type Look = { colors: TerminalColors; font: string; size: number; spacing: number; cursor: "block" | "bar" | "underline" };
+export type Look = { colors: TerminalColors; font: string; size: number; spacing: number; cursor: "block" | "bar" | "underline"; /** Colour of what agents typed. */ agent: string };
 
 /** The height a font asks for, as a multiple of its size. xterm multiplies its line height with this. */
 function naturalHeight(font: string): number {
@@ -34,9 +34,13 @@ export class SessionTerminal implements TerminalHandle {
   #queue: { data: string; typed: boolean }[] = [];
   #sending = false;
   #resizeTimer = 0;
+  #agent: string;
+  /** Where agents typed, to draw it in their colour. */
+  #marks: { marker: IMarker; x: number; width: number; drawn?: IDecoration }[] = [];
 
   constructor(private id: number, private box: HTMLElement, look: Look) {
     this.#colors = look.colors;
+    this.#agent = look.agent;
     const links = {
       activate: (e: MouseEvent, url: string) => {
         if (e.ctrlKey || e.metaKey) void app.do(api.openLink(id, url));
@@ -64,9 +68,12 @@ export class SessionTerminal implements TerminalHandle {
     t.unicode.activeVersion = "11";
     // The core answers "where is the cursor" itself, so agents work without a window.
     t.parser.registerCsiHandler({ final: "n" }, (p) => p[0] === 6);
+    // Sent by termshare before an agent's command is typed: how many letters are the agent's.
+    t.parser.registerOscHandler(7717, (length) => (this.#markTyped(Number(length)), true));
     t.open(box);
     t.onData((data) => {
       const reply = isReply(data);
+      if (!reply) app.onTyped(id);
       if (!reply || this.#answering) this.#send(data, !reply);
     });
     t.onBinary((data) => this.#send(data, true));
@@ -94,6 +101,25 @@ export class SessionTerminal implements TerminalHandle {
       overviewRuler: { width: 10 },
       cursorStyle: look.cursor,
     };
+  }
+
+  /** The next `length` letters from the cursor were typed by an agent. */
+  #markTyped(length: number) {
+    const t = this.#term;
+    if (t.buffer.active.type !== "normal") return;
+    this.#marks = this.#marks.filter((m) => !m.marker.isDisposed).slice(-500);
+    for (let row = 0, x = t.buffer.active.cursorX, left = Math.min(length || 0, 2000); left > 0; row++, x = 0) {
+      const width = Math.min(left, t.cols - x);
+      const mark = { marker: t.registerMarker(row), x, width };
+      this.#marks.push(mark);
+      this.#drawMark(mark);
+      left -= width;
+    }
+  }
+
+  #drawMark(m: { marker: IMarker; x: number; width: number; drawn?: IDecoration }) {
+    m.drawn?.dispose();
+    m.drawn = this.#term.registerDecoration({ marker: m.marker, x: m.x, width: m.width, foregroundColor: this.#agent });
   }
 
   /** Draw output as it comes. The next piece is asked for once the last one is on screen. */
@@ -126,6 +152,10 @@ export class SessionTerminal implements TerminalHandle {
   apply(look: Look) {
     this.#colors = look.colors;
     Object.assign(this.#term.options, this.#options(look));
+    if (look.agent !== this.#agent) {
+      this.#agent = look.agent;
+      for (const m of this.#marks) if (!m.marker.isDisposed) this.#drawMark(m);
+    }
     this.fit();
   }
 
@@ -151,12 +181,26 @@ export class SessionTerminal implements TerminalHandle {
     clearTimeout(this.#resizeTimer);
     this.#resizeTimer = window.setTimeout(() => {
       if (this.#closed || !this.box.offsetWidth) return;
+      const marked = this.#marks.map((m) => this.#under(m));
       this.#fit.fit();
+      // Where lines wrapped anew the place of a mark now holds other letters: drop it.
+      this.#marks = this.#marks.filter((m, i) => this.#under(m) === marked[i] || (m.marker.dispose(), false));
       void api.resizeTerminal(this.id, this.#term.cols, this.#term.rows).catch(() => {});
     }, 60);
   }
 
+  #under({ marker, x, width }: { marker: IMarker; x: number; width: number }): string | undefined {
+    return this.#term.buffer.active.getLine(marker.line)?.translateToString(false, x, x + width);
+  }
+
   focus = () => this.#term.focus();
+
+  cursorBottom(): number {
+    const screen = this.#term.element?.querySelector<HTMLElement>(".xterm-screen");
+    if (!screen) return 0;
+    const row = screen.offsetHeight / this.#term.rows;
+    return screen.getBoundingClientRect().top - this.box.getBoundingClientRect().top + (this.#term.buffer.active.cursorY + 1) * row;
+  }
 
   copy(): boolean {
     const text = this.#term.getSelection();

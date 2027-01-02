@@ -16,6 +16,6 @@ paused: boolean,
  */
 server: string, 
 /**
- * Grows with every line in the activity log.
+ * Grows with every line in the activity log, and when one changes.
  */
 log_seq: number, };

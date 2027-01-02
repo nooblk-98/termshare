@@ -8,7 +8,7 @@ use crate::library::{Id, Origin};
 use crate::profiles::{self, Profile, Verdict};
 use crate::settings::{self, SavedSession, Settings};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,6 +17,8 @@ use tokio::sync::oneshot;
 
 pub const SCROLLBACK: usize = 5000;
 const RAW_CAP: usize = 4 * 1024 * 1024;
+/// Number of the escape code that marks a command typed by an agent. The page reads it.
+const MARK_OSC: u32 = 7717;
 /// Oldest activity entries are dropped when the list grows past this.
 const MAX_ACTIVITY: usize = 5000;
 
@@ -232,6 +234,21 @@ pub struct Mark {
     pub agent: String,
 }
 
+/// What the activity log does not say about one of its entries.
+#[derive(Clone)]
+pub struct Detail {
+    /// Id of the log entry.
+    pub entry: u64,
+    /// Agent that ran the command, or that the user's answer was for.
+    pub agent: String,
+    /// The end of what the command printed.
+    pub output: String,
+}
+
+/// Details kept for each session, and how much output each one holds.
+const MAX_DETAILS: usize = 80;
+const DETAIL_OUTPUT: usize = 3000;
+
 /// Which agent works in a session, so another one does not walk into it.
 #[derive(Default)]
 struct Holder {
@@ -353,6 +370,7 @@ pub struct Session {
     pub drawn: AtomicU64,
     pub alive: AtomicBool,
     pub marks: Mutex<Vec<Mark>>,
+    pub details: Mutex<VecDeque<Detail>>,
     events: Mutex<Vec<PromptEvent>>,
     io: Mutex<Option<Io>>,
     size: Mutex<(u16, u16)>,
@@ -524,6 +542,18 @@ impl Session {
 
     /// Put the session under a permission profile. Approvals given under the old one end.
     pub fn set_profile(&self, p: &Profile) {
+        self.put_under(p, p.actions.earlier_output == Verdict::Allow);
+    }
+
+    /// The rules of the session's own profile were edited. Output an agent could not
+    /// see stays hidden: only choosing so for this session shows it.
+    pub fn profile_edited(&self, p: &Profile) {
+        let seen = self.hidden_before.lock().unwrap_or_else(|e| e.into_inner()).is_none();
+        self.put_under(p, seen && p.actions.earlier_output == Verdict::Allow);
+    }
+
+    /// `earlier`: agents may read what was on screen before they got access.
+    pub fn put_under(&self, p: &Profile, earlier: bool) {
         let was_private = self.mode() == SessionMode::Private;
         let mode = match p.name.as_str() {
             profiles::PRIVATE => SessionMode::Private,
@@ -533,21 +563,38 @@ impl Session {
             _ => SessionMode::Auto,
         };
         let (shared, read_only, manual_enter, unrestricted) = mode.flags();
+        {
+            let mut hidden = self.hidden_before.lock().unwrap_or_else(|e| e.into_inner());
+            if earlier {
+                *hidden = None;
+            } else if was_private || hidden.is_none() {
+                *hidden = Some(self.raw.lock().unwrap_or_else(|e| e.into_inner()).total());
+            }
+        }
         *self.profile.lock().unwrap_or_else(|e| e.into_inner()) = p.name.clone();
         self.unrestricted.store(unrestricted, Ordering::SeqCst);
         self.shared.store(shared, Ordering::SeqCst);
         self.read_only.store(read_only, Ordering::SeqCst);
         self.manual_enter.store(manual_enter, Ordering::SeqCst);
         self.allowed.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        let mut hidden = self.hidden_before.lock().unwrap_or_else(|e| e.into_inner());
-        if p.actions.earlier_output == Verdict::Allow {
-            *hidden = None;
-        } else if was_private || hidden.is_none() {
-            *hidden = Some(self.raw.lock().unwrap_or_else(|e| e.into_inner()).total());
-        }
         if mode == SessionMode::Private {
             *self.access_until.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
+    }
+
+    /// Agents read only what comes from now on.
+    pub fn hide_earlier(&self) {
+        *self.hidden_before.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.raw.lock().unwrap_or_else(|e| e.into_inner()).total());
+    }
+
+    /// Keep what a log entry does not say, for the Agent view.
+    pub fn note_detail(&self, entry: u64, agent: &str, output: &str) {
+        let skip = output.chars().count().saturating_sub(DETAIL_OUTPUT);
+        let mut d = self.details.lock().unwrap_or_else(|e| e.into_inner());
+        if d.len() >= MAX_DETAILS {
+            d.pop_front();
+        }
+        d.push_back(Detail { entry, agent: agent.to_string(), output: output.chars().skip(skip).collect() });
     }
 
     /// Time left until agent access ends by itself.
@@ -677,6 +724,8 @@ pub struct Hub {
     pub no_approval_flag: AtomicBool,
     /// Goes up with every saved change to the settings.
     pub settings_version: AtomicU64,
+    /// Goes up with every new line in the activity log and every change to one.
+    pub log_version: AtomicU64,
     next_log_id: AtomicU64,
     next_approval: AtomicU32,
     /// The list of open sessions is not saved now: they are being opened again, or the app is closing.
@@ -705,6 +754,7 @@ impl Hub {
             window_focused: AtomicBool::new(true),
             no_approval_flag: AtomicBool::new(false),
             settings_version: AtomicU64::new(0),
+            log_version: AtomicU64::new(0),
             next_log_id: AtomicU64::new(1),
             next_approval: AtomicU32::new(1),
             restoring: AtomicBool::new(false),
@@ -874,6 +924,7 @@ impl Hub {
         audit(serde_json::json!({
             "ts": chrono::Local::now().to_rfc3339(), "id": idx, "who": agent, "session": session, "place": place.unwrap_or_default(), "event": text, "decided": decided
         }));
+        self.log_version.fetch_add(1, Ordering::SeqCst);
         self.wake();
         idx
     }
@@ -883,6 +934,7 @@ impl Hub {
             e.status = Some(status.clone());
         }
         audit(serde_json::json!({ "ts": chrono::Local::now().to_rfc3339(), "id": id, "result": status }));
+        self.log_version.fetch_add(1, Ordering::SeqCst);
         self.wake();
     }
 
@@ -917,6 +969,7 @@ impl Hub {
         let over: Vec<_> = self.sessions().into_iter().filter(|s| s.access_left() == Some(Duration::ZERO)).collect();
         for s in &over {
             s.set_profile(&private);
+            self.drop_waiting(s.id);
             self.log(Source::System, "system", s.id, "agent access ended: the time you set is over");
         }
         over.iter().map(|s| s.id).collect()
@@ -932,8 +985,31 @@ impl Hub {
         let p = self.profile(name);
         if s.profile_name() != p.name {
             s.set_profile(&p);
+            if p.name == profiles::PRIVATE {
+                self.drop_waiting(s.id);
+            }
             self.log(Source::System, "you", s.id, format!("set the agent profile to {}", p.name));
         }
+    }
+
+    /// Refuse what still waits for an answer in a session that agents lost.
+    pub fn drop_waiting(&self, session: u32) {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p.session != Some(session));
+        self.wake();
+    }
+
+    /// Profiles were edited, renamed or deleted: put every session that uses one of
+    /// `names` under its new rules. `names` holds the old name and the one to use now.
+    pub fn profiles_changed(&self, names: &[(String, String)]) {
+        for s in self.sessions() {
+            let Some((_, now)) = names.iter().find(|(old, _)| *old == s.profile_name()) else { continue };
+            let p = self.profile(now);
+            s.profile_edited(&p);
+            if p.name == profiles::PRIVATE {
+                self.drop_waiting(s.id);
+            }
+        }
+        self.wake();
     }
 
     /// The profile a host's sessions open with: its own, its folder's, or `fallback`.
@@ -1149,6 +1225,7 @@ impl Hub {
             drawn: AtomicU64::new(0),
             alive: AtomicBool::new(false),
             marks: Mutex::new(vec![]),
+            details: Mutex::new(VecDeque::new()),
             events: Mutex::new(vec![]),
             io: Mutex::new(None),
             size: Mutex::new((cols, rows)),
@@ -1428,7 +1505,10 @@ impl Hub {
             Ok(Err(_)) => Decision::Deny,
             Err(_) => {
                 let waiting = self.pending.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|p| p.id == id).map(|p| decided_for(p, false, false));
-                self.log_decided(Source::System, "system", session.unwrap_or(0), format!("no answer to {what}"), waiting);
+                let entry = self.log_decided(Source::System, "system", session.unwrap_or(0), format!("no answer to {what}"), waiting);
+                if let Some(s) = &target {
+                    s.note_detail(entry, agent, "");
+                }
                 Decision::Deny
             }
         };
@@ -1471,8 +1551,13 @@ impl Hub {
                 Decision::Session => format!("allowed for this session: {what}"),
                 Decision::Edited(text) => format!("changed {what} to {text} and allowed it"),
             };
+            // Logged first, so it comes before what the agent does next.
+            let agent = decided.agent.clone();
+            let entry = self.log_decided(Source::System, "you", session.unwrap_or(0), format!("you {said}"), Some(decided));
+            if let Some(s) = session.and_then(|id| self.get(id)) {
+                s.note_detail(entry, &agent, "");
+            }
             let _ = tx.send(d);
-            self.log_decided(Source::System, "you", session.unwrap_or(0), format!("you {said}"), Some(decided));
             self.wake();
         }
     }
@@ -1574,6 +1659,8 @@ impl Hub {
         let log_idx = self.log(Source::Ai, agent, s.id, format!("$ {cmd}"));
         self.wait_idle(s).await;
         let hooked = self.ensure_hook(s).await;
+        // For the terminal on screen: an agent types from here on.
+        s.push_output(format!("\x1b]{MARK_OSC};{}\x07", cmd.lines().next().unwrap_or("").chars().count()).as_bytes());
         let mark_start = s.abs_cursor();
         let start = s.raw.lock().unwrap_or_else(|e| e.into_inner()).total();
         let manual = s.manual_enter.load(Ordering::SeqCst);
@@ -1659,6 +1746,7 @@ impl Hub {
                 marks.remove(0);
             }
         }
+        s.note_detail(log_idx, agent, &result.output);
         self.set_status(
             log_idx,
             if result.stopped {

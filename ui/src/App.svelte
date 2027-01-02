@@ -33,7 +33,7 @@
   <div class="rest">
     <Rail />
     {#if app.settings.tabs_on_side && app.route === "sessions"}<TabColumn />{/if}
-    {#if app.hostsShown && app.route !== "hosts"}<HostsSidebar />{/if}
+    {#if app.hostsShown && app.route !== "hosts" && app.route !== "profiles"}<HostsSidebar />{/if}
     <Workspace />
     {#if app.route === "hosts"}<HostsScreen />
     {:else if app.route === "profiles"}<ProfilesScreen />
