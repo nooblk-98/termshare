@@ -88,11 +88,11 @@
     <label class="labelled"><span>Key file</span><input class="field mono" placeholder={app.windows ? "C:\\Users\\you\\.ssh\\id_ed25519" : "~/.ssh/id_ed25519"} spellcheck="false" autocomplete="off" bind:value={file} /></label>
   {/if}
   <label class="labelled">
-    <span>{word}</span>
+    <span>Where to keep the {word.toLowerCase()}</span>
     <select class="field" bind:value={place}>
       <option value="ask">{kind === "key" ? "None, or ask each time" : "Ask each time"}</option>
-      <option value="system">Keep in {app.windows ? "Windows Credential Manager" : "the system's password store"}</option>
-      <option value="vault">Keep in the TermShare vault</option>
+      <option value="system">{app.windows ? "Windows Credential Manager" : "The system's password store"}</option>
+      <option value="vault">TermShare vault</option>
     </select>
   </label>
   {#if place !== "ask"}

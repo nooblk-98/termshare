@@ -104,7 +104,9 @@ pub fn import_ssh_hosts(hub: Hubs, names: Vec<String>, folder: Option<Id>) -> Re
 /// The last lines on the screen of a session, for the small picture on a host's card.
 #[tauri::command(async)]
 pub fn session_peek(hub: Hubs, id: u32) -> Result<String> {
-    Ok(last_lines(&super::find(&hub, id)?.screen_text(), 4))
+    let s = super::find(&hub, id)?;
+    let p = s.parser.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(last_lines(&p.screen().contents(), 4))
 }
 
 fn last_lines(text: &str, count: usize) -> String {

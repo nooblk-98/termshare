@@ -56,7 +56,8 @@
   }
   async function add(e: SubmitEvent) {
     e.preventDefault();
-    if (!isNew || problem) return;
+    // A field the form refused was not taken over, so adding would save its old value.
+    if (!isNew || problem?.field) return;
     try {
       hosts.select(await hostsApi.saveHost(host, hosts.draft?.key));
     } catch (e) {
