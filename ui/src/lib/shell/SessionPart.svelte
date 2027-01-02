@@ -33,8 +33,9 @@
     return covered ? Math.max(0, Math.min(covered, (app.terminals.get(s.id)?.cursorBottom() ?? 0) + EDGE + 8 - shownHeight)) : 0;
   });
 
-  function activate() {
-    if (split && !active) (app.selected = s.id), (app.searching = false);
+  function activate(e: Event) {
+    // Moving a border does not pick the part it belongs to.
+    if (split && !active && !(e.target as Element).matches(".sizer")) (app.selected = s.id), (app.searching = false);
   }
   function addMenu(e: MouseEvent & { currentTarget: HTMLElement }) {
     const r = e.currentTarget.getBoundingClientRect();
@@ -90,7 +91,7 @@
     {/if}
     <header>
       <h2 class="cut" title={s.address ?? s.name}>{s.address ?? s.name}</h2>
-      <button class="profile cut" title="Agent access" onclick={() => (activate(), (app.panelLog = false), app.togglePanel(true))}>{s.profile}</button>
+      <button class="profile cut" title="Agent access" onclick={(e) => (activate(e), (app.panelLog = false), app.togglePanel(true))}>{s.profile}</button>
       <span class="grow"></span>
       {#if !s.alive}<button class="link no" onclick={() => app.do(api.reconnect(s.id))}>Reconnect</button>{/if}
       {#if agents[0]}
