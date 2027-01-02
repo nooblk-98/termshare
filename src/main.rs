@@ -119,6 +119,8 @@ fn main() {
             commands::connect::replace_key,
             commands::connect::retry_saved,
             commands::connect::stop_retrying,
+            commands::connect::save_offered,
+            commands::connect::dismiss_offer,
             // vault
             commands::vault::change_vault_password,
             commands::vault::create_vault,

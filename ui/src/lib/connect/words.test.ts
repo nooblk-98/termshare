@@ -6,7 +6,7 @@ import { failurePage, sceneOf, stepNames } from "./words";
 
 const view = (more: Partial<ConnectionView> = {}): ConnectionView => ({
   phase: "failed", host: "web-02", user: "deploy", port: 22, done: 0, times: [], trusted: false,
-  question: null, failure: null, attempt: 0, retry_at: null, give_up_at: null, unclear: false, ...more,
+  question: null, failure: null, attempt: 0, retry_at: null, give_up_at: null, unclear: false, offer: null, ...more,
 });
 const failure = (kind: Failure["kind"], weak: string | null = null): Failure => ({ kind, saved: null, received: null, report: [], weak });
 

@@ -90,7 +90,7 @@ impl Default for Secrets {
 }
 
 impl Secrets {
-    fn at(dir: PathBuf) -> Secrets {
+    pub(crate) fn at(dir: PathBuf) -> Secrets {
         Secrets { system: system::Store::new(&dir), vault: Mutex::new(Vault::at(dir.join("vault.bin"))) }
     }
 

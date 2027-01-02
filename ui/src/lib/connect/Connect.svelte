@@ -3,9 +3,8 @@
   import { untrack } from "svelte";
   import { api } from "../api";
   import { app } from "../app.svelte";
-  import { connect } from "./api";
   import Scene from "./Scene.svelte";
-  import { covered, saveAfterSignIn, terminalShown } from "./state.svelte";
+  import { covered, terminalShown } from "./state.svelte";
 
   const s = $derived(app.route === "sessions" ? app.current : undefined);
   const phase = $derived(s?.connection?.phase);
@@ -36,16 +35,9 @@
     if (s && (terminalShown.has(s.id) || s.connection?.unclear)) requestAnimationFrame(() => app.focusTerminal());
   });
 
-  // A password the user asked to keep is saved only once it has worked.
+  // Once signed in, the next failure starts on the progress again.
   $effect(() => {
-    for (const x of app.live.sessions) {
-      const p = x.connection?.phase;
-      if (p === "ready") terminalShown.delete(x.id);
-      const secret = saveAfterSignIn.get(x.id);
-      if (!secret || (p !== "ready" && p !== "failed")) continue;
-      saveAfterSignIn.delete(x.id);
-      if (p === "ready") void connect.saveSecret(secret.credential, secret.secret).then(() => app.say("Password saved"), () => app.say("The password was not saved. Saving is not ready yet."));
-    }
+    for (const x of app.live.sessions) if (x.connection?.phase === "ready") terminalShown.delete(x.id);
   });
 </script>
 

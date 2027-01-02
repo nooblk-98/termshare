@@ -5,7 +5,7 @@
   import type { Question } from "../bindings/Question";
   import type { SessionView } from "../bindings/SessionView";
   import { connect } from "./api";
-  import { saveAfterSignIn, terminalShown } from "./state.svelte";
+  import { terminalShown } from "./state.svelte";
 
   let { s, q, credential, logins, loginAs }: {
     s: SessionView;
@@ -16,18 +16,21 @@
   } = $props();
 
   const secret = $derived(q.ask === "password" || q.ask === "passphrase");
-  const canSave = $derived(secret && !q.on_the_way && !!credential);
-  const inVault = $derived(credential?.auth.kind === "password" ? credential.auth.secret === "vault" : credential?.auth.kind === "key" && credential.auth.passphrase === "vault");
+  // A login of the right kind can be ticked ahead. Without one the offer comes after sign-in.
+  const fits = $derived(credential?.auth.kind === (q.ask === "passphrase" ? "key" : "password"));
+  const canSave = $derived(secret && !q.on_the_way && fits);
+  const place = $derived(credential?.auth.kind === "password" ? credential.auth.secret : credential?.auth.kind === "key" ? credential.auth.passphrase : "ask");
+  const inVault = $derived((place === "ask" ? app.settings.vault.keep_new : place) === "vault");
   const label = $derived({ password: "Password", passphrase: "Passphrase", pin: "PIN", code: "Code", trust: "", other: "Answer" }[q.ask]);
 
   let answer = $state("");
   let save = $state(false);
   let sent = $state(false);
 
-  async function send(text: string, once = false) {
+  async function send(text: string, once = false, keep = false) {
     sent = true;
     // The next question, or the same one again, comes with a new card.
-    if ((await app.do(connect.answer(s.id, q.id, text, once).then(() => true))) === undefined) sent = false;
+    if ((await app.do(connect.answer(s.id, q.id, text, once, keep).then(() => true))) === undefined) sent = false;
   }
 
   async function submit(e: SubmitEvent) {
@@ -36,10 +39,8 @@
     if (!text || sent) return;
     // The vault must be open before it can keep anything.
     const keep = save && canSave && (!inVault || (await app.unlockVault()));
-    saveAfterSignIn.delete(s.id);
-    if (keep) saveAfterSignIn.set(s.id, { credential: credential!.id, secret: text });
     answer = "";
-    await send(text);
+    await send(text, false, keep);
   }
 
   async function unlock() {

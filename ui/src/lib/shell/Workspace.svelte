@@ -2,6 +2,7 @@
   import { app } from "../app.svelte";
   import Connect from "../connect/Connect.svelte";
   import Lost from "../connect/Lost.svelte";
+  import SaveOffer from "../connect/SaveOffer.svelte";
   import { status } from "../connect/state.svelte";
   import Icon from "../ui/Icon.svelte";
   import ApprovalCard from "./ApprovalCard.svelte";
@@ -46,6 +47,7 @@
   {#if s}
     <div class="cards">
       <Lost {s} />
+      <SaveOffer {s} />
       {#if app.cards[0]}{#key app.cards[0].id}<ApprovalCard a={app.cards[0]} more={app.cards.length - 1} />{/key}{/if}
     </div>
   {/if}

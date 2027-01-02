@@ -2,12 +2,13 @@
 //! how far it is, and the terminal shows what it asks. Nothing here replaces the
 //! terminal: what is not understood is answered there, as always.
 
+pub mod offer;
 pub mod reading;
 
 use crate::hub::{Hub, Session, split_args};
 use crate::library::{Auth, Id, SecretPlace};
 use crate::reuse;
-use crate::secrets::SecretError;
+use crate::secrets::{Secret, SecretError};
 use crate::settings;
 use crate::state::epoch_ms;
 use reading::{Ask, Asked, Hush, Kind, Progress, STEPS};
@@ -71,6 +72,8 @@ pub struct ConnectionView {
     pub give_up_at: Option<u64>,
     /// ssh waits for something that only the terminal shows.
     pub unclear: bool,
+    /// Whether to keep the password that just worked.
+    pub offer: Option<offer::Offer>,
 }
 
 #[derive(Serialize, TS, Clone, Debug, PartialEq)]
@@ -133,6 +136,9 @@ pub struct Conn {
     tried: HashSet<String>,
     hush: Hush,
     used_saved: bool,
+    held: Option<offer::Held>,
+    /// The user said not now, or it is saved.
+    no_offer: bool,
     /// Fingerprint the user already accepted, answered by itself when asked.
     accept: Option<String>,
     /// Connect once: accept the key without saving it, in a file of its own.
@@ -201,6 +207,8 @@ impl Conn {
             tried: HashSet::new(),
             hush: Hush::Off,
             used_saved: false,
+            held: None,
+            no_offer: false,
             accept: None,
             once: false,
             extra: vec![],
@@ -407,6 +415,10 @@ impl Session {
         {
             let mut c = lock(c);
             c.typed = true;
+            // Typed by hand: what is held may not be what signs in.
+            if c.signing_in() {
+                c.held = None;
+            }
             if c.typed_at.is_none_or(|t| t < c.output_at) {
                 c.typed_at = Some(Instant::now());
             }
@@ -421,6 +433,7 @@ impl Hub {
         let mut c = lock(conn);
         let before = c.view.clone();
         c.read_log(s);
+        c.expire_typed();
         if c.signing_in() {
             c.advance();
             if c.signing_in() && s.alive.load(Ordering::SeqCst) {
@@ -433,6 +446,7 @@ impl Hub {
         }
         let changed = c.view != before;
         drop(c);
+        self.offer_typed(s);
         if changed {
             self.wake();
         }
@@ -462,7 +476,7 @@ impl Hub {
         }
         let mut locked = false;
         if !c.used_saved && matches!(a.ask, Ask::Password | Ask::Passphrase) {
-            match self.saved_secret(s.credential, &c.progress, &a) {
+            match self.saved_secret(s.credential(), &c.progress, &a) {
                 Ok(Some(secret)) => {
                     c.used_saved = true;
                     return c.send(s, &a, secret.expose());
@@ -470,6 +484,10 @@ impl Hub {
                 Err(SecretError::Locked) => locked = true,
                 _ => {}
             }
+        }
+        // Asked again, or for something else: what was typed before did not do it.
+        if matches!(a.ask, Ask::Password | Ask::Passphrase) {
+            c.held = None;
         }
         c.next_question += 1;
         c.view.question = Some(Question {
@@ -503,6 +521,7 @@ impl Hub {
         let Some(conn) = &s.conn else { return };
         self.observe(s);
         let mut c = lock(conn);
+        c.forget_typed();
         // The once-only key file is needed again by the restart.
         if c.own_log {
             let _ = std::fs::remove_file(&c.log);
@@ -662,7 +681,7 @@ impl Hub {
     }
 
     /// Type the user's answer, if ssh still asks exactly that question.
-    pub fn answer_question(&self, s: &Session, question: u32, answer: &str, once: bool) -> Result<(), String> {
+    pub fn answer_question(&self, s: &Session, question: u32, answer: &str, once: bool, save: bool) -> Result<(), String> {
         let gone = || "SSH is not asking that any more.".to_string();
         let conn = s.conn.as_ref().ok_or_else(gone)?;
         let mut c = lock(conn);
@@ -687,6 +706,10 @@ impl Hub {
                 return Err("That answer has characters that cannot be typed.".into());
             }
             c.send(s, &asked, answer);
+            if matches!(asked.ask, Ask::Password | Ask::Passphrase) && !asked.on_the_way {
+                let passphrase = asked.ask == Ask::Passphrase;
+                c.held = Some(offer::Held { secret: Secret::new(answer), passphrase, save, at: Instant::now() });
+            }
         }
         drop(c);
         self.wake();
@@ -732,7 +755,7 @@ impl Hub {
         let conn = s.conn.as_ref().ok_or("There is nothing to allow.")?;
         let option = lock(conn).view.failure.as_ref().and_then(|f| f.weak.clone()).ok_or("There is nothing to allow.")?;
         lock(conn).extra.extend(["-o".to_string(), option.clone()]);
-        if let Some(id) = s.host {
+        if let Some(id) = s.host() {
             self.update_settings(|st| {
                 if let Some(h) = st.library.host_mut(id)
                     && !h.extra_args.contains(&option)
@@ -751,7 +774,9 @@ impl Hub {
     /// Delete what a connection kept on disk.
     pub fn remove_files(&self, s: &Session) {
         if let Some(c) = &s.conn {
-            lock(c).remove_files();
+            let mut c = lock(c);
+            c.forget_typed();
+            c.remove_files();
         }
     }
 }
@@ -815,12 +840,12 @@ pub(crate) mod tests {
         assert!(s.signing_in() && !s.is_idle());
         assert_eq!(s.connection().unwrap().done, 3);
 
-        hub.answer_question(&s, q.id, "wrong-one", false).unwrap();
-        assert!(hub.answer_question(&s, q.id, "twice", false).is_err(), "one answer for each question");
+        hub.answer_question(&s, q.id, "wrong-one", false, false).unwrap();
+        assert!(hub.answer_question(&s, q.id, "twice", false, false).is_err(), "one answer for each question");
         let q = asks(&s, Ask::Password, q.id);
         assert!(q.again);
-        assert!(hub.answer_question(&s, q.id, "line\rbreak", false).is_err());
-        hub.answer_question(&s, q.id, "letmein", false).unwrap();
+        assert!(hub.answer_question(&s, q.id, "line\rbreak", false, false).is_err());
+        hub.answer_question(&s, q.id, "letmein", false, false).unwrap();
         let v = ready(&s);
         assert_eq!((v.done, v.times.len()), (5, 5));
         assert!(!s.signing_in());
@@ -840,13 +865,13 @@ pub(crate) mod tests {
         let s = open();
         let q = asks(&s, Ask::Trust, 0);
         assert!(q.fingerprint.as_deref().unwrap().starts_with("SHA256:") && q.key_kind.as_deref() == Some("ED25519"));
-        hub.answer_question(&s, q.id, "", true).unwrap();
+        hub.answer_question(&s, q.id, "", true, false).unwrap();
         assert!(ready(&s).trusted);
         hub.remove(s.id);
         // "Once" did not save the key, so it is asked again.
         let s = open();
         let q = asks(&s, Ask::Trust, 0);
-        hub.answer_question(&s, q.id, "", false).unwrap();
+        hub.answer_question(&s, q.id, "", false, false).unwrap();
         ready(&s);
         hub.remove(s.id);
         let s = open();
@@ -918,6 +943,84 @@ pub(crate) mod tests {
         assert_eq!(s.connection().unwrap().phase, Phase::Down);
         std::thread::sleep(Duration::from_millis(600));
         assert_eq!(s.connection().unwrap().phase, Phase::Down, "nothing starts again by itself");
+        hub.remove(s.id);
+    }
+
+    fn offered(s: &Session) -> offer::Offer {
+        until(s, "the offer", |v| v.offer.is_some()).offer.unwrap()
+    }
+
+    fn sign_in(hub: &Arc<Hub>, args: &str, save: bool) -> Arc<Session> {
+        let s = hub.spawn(Some(args), false).unwrap();
+        let q = asks(&s, Ask::Password, 0);
+        hub.answer_question(&s, q.id, "wrong-one", false, save).unwrap();
+        let q = asks(&s, Ask::Password, q.id);
+        assert!(s.connection().unwrap().offer.is_none(), "a refused password is not offered");
+        hub.answer_question(&s, q.id, "letmein", false, save).unwrap();
+        ready(&s);
+        s
+    }
+
+    #[test]
+    fn a_typed_password_is_kept_only_when_the_user_says_so() {
+        let mut settings = Settings::default();
+        settings.vault.keep_new = SecretPlace::Vault;
+        let mut hub = fake_hub(settings);
+        // A vault of its own: other tests make and remove the usual one.
+        let dir = crate::secrets::tests::temp_dir("offer");
+        Arc::get_mut(&mut hub).unwrap().secrets = crate::secrets::Secrets::at(dir);
+        let library = || lock(&hub.settings).library.clone();
+
+        let s = sign_in(&hub, "me@password.test", false);
+        let o = offered(&s);
+        assert_eq!((o.user.as_str(), o.host.as_str(), o.adds_host, o.vault, o.saved), ("me", "password.test", true, true, false));
+        // There is no vault yet: nothing is made.
+        assert!(hub.save_offered(&s).is_err());
+        assert!(library().hosts.is_empty() && library().credentials.is_empty(), "no half-made login");
+
+        let master = crate::secrets::tests::random_secret();
+        hub.secrets.create_vault(&master).unwrap();
+        hub.save_offered(&s).unwrap();
+        let lib = library();
+        let (host, login) = (&lib.hosts[0], &lib.credentials[0]);
+        assert_eq!((lib.hosts.len(), lib.credentials.len(), host.address.as_str(), host.user.as_str()), (1, 1, "password.test", "me"));
+        assert_eq!((s.host(), s.credential(), host.default_credential), (Some(host.id), Some(login.id), Some(login.id)));
+        assert_eq!(login.auth, Auth::Password { secret: SecretPlace::Vault });
+        assert_eq!(hub.secrets.load(login.id, SecretPlace::Vault).unwrap().unwrap().expose(), "letmein");
+        assert!(!format!("{:?} {:?}", s.connection(), lib).contains("letmein"));
+        hub.remove(s.id);
+
+        // The same server again signs in by itself, with no offer and no second host.
+        let s = hub.spawn(Some("me@password.test"), false).unwrap();
+        let q = asks(&s, Ask::Password, 0);
+        hub.answer_question(&s, q.id, "letmein", false, false).unwrap();
+        ready(&s);
+        offered(&s);
+        hub.dismiss_offer(&s);
+        assert!(s.connection().unwrap().offer.is_none() && hub.save_offered(&s).is_err(), "not now drops it");
+        assert_eq!(library().hosts.len(), 1);
+        hub.remove(s.id);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_ticked_password_is_kept_for_the_saved_host_once_it_works() {
+        let mut settings = Settings::default();
+        let lib = &mut settings.library;
+        let host = lib.put_host(crate::library::Host { address: "password.test".into(), port: 22, user: "me".into(), ..Default::default() }, &[]).unwrap();
+        let login = lib.put_credential(crate::library::Credential { id: 0, name: "Admin".into(), user: "me".into(), auth: Auth::Password { secret: SecretPlace::Ask } }).unwrap();
+        lib.host_mut(host).unwrap().credentials.push(login);
+        let hub = fake_hub(settings);
+
+        let s = sign_in(&hub, "me@password.test", true);
+        until(&s, "saved", |v| v.offer.as_ref().is_some_and(|o| o.saved));
+        let lib = lock(&hub.settings).library.clone();
+        let place = lib.credential(login).unwrap().auth.secret_place();
+        let kept = hub.secrets.load(login, SecretPlace::System);
+        hub.secrets.remove(login, SecretPlace::System).unwrap();
+        assert_eq!((lib.hosts.len(), lib.credentials.len(), place), (1, 1, SecretPlace::System), "nothing new was made");
+        assert_eq!(kept.unwrap().unwrap().expose(), "letmein");
+        assert_eq!((s.host(), s.credential()), (Some(host), Some(login)));
         hub.remove(s.id);
     }
 

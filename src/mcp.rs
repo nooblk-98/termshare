@@ -425,7 +425,7 @@ async fn call_tool(hub: &Arc<Hub>, params: &Value, bound: Option<u32>, agent: &s
                     let args = lib.ssh_args(h, lib.default_credential(h).map(|c| c.id));
                     let open = sessions
                         .iter()
-                        .any(|s| s.alive.load(Ordering::SeqCst) && (s.host == Some(h.id) || s.ssh_args.as_deref() == Some(args.as_str())));
+                        .any(|s| s.alive.load(Ordering::SeqCst) && (s.host() == Some(h.id) || s.ssh_args.as_deref() == Some(args.as_str())));
                     let profile = hub.host_profile_name(Some(h.id), &st.agent_session_profile);
                     json!({ "name": h.name, "ssh_args": args, "group": lib.path(h.folder), "profile": profile, "open": open })
                 })

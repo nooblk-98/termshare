@@ -46,7 +46,7 @@ fn state(hub: &Hub) -> VaultState {
 }
 
 /// Tell the page after every change to the vault or the saved passwords.
-fn announce(app: &AppHandle, hub: &Hub) {
+pub(super) fn announce(app: &AppHandle, hub: &Hub) {
     let _ = app.emit("vault", state(hub));
 }
 
@@ -100,7 +100,7 @@ fn set_place(hub: &Hub, credential: Id, to: SecretPlace) {
     });
 }
 
-fn save(hub: &Hub, credential: Id, secret: &Secret) -> Result<()> {
+pub(crate) fn save(hub: &Hub, credential: Id, secret: &Secret) -> Result<()> {
     let c = known(hub, credential)?;
     if c.auth == Auth::Agent {
         return Err("This login uses the SSH agent, which needs no password.".into());

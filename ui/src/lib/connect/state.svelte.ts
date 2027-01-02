@@ -29,6 +29,3 @@ export function status(s: SessionView): { text: string; bad: boolean } {
     default: return s.alive ? word(`up ${ago(app.clock - s.started)}`) : word("Disconnected", true);
   }
 }
-
-/** Passwords to keep once they have worked, by session. Never shown or reactive. */
-export const saveAfterSignIn = new Map<number, { credential: number; secret: string }>();

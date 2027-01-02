@@ -314,9 +314,8 @@ pub struct Session {
     /// Random join code the user pastes to an AI so it can attach to exactly this session.
     pub code: String,
     pub title: Mutex<String>,
-    /// Library host and credential this session was opened from.
-    pub host: Option<Id>,
-    pub credential: Option<Id>,
+    /// Library host and credential. Saving a password can add them later.
+    link: Mutex<(Option<Id>, Option<Id>)>,
     /// Name of the permission profile agents work under. The flags below follow it.
     profile: Mutex<String>,
     /// Agents cannot read output from before this raw offset. `None` = they see everything.
@@ -384,6 +383,18 @@ impl Session {
     /// Keep a decision for the log line of what it is about.
     pub fn decide(&self, event: String, decided: Decided) {
         *self.decided.lock().unwrap_or_else(|e| e.into_inner()) = Some((event, decided));
+    }
+
+    pub fn host(&self) -> Option<Id> {
+        self.link.lock().unwrap_or_else(|e| e.into_inner()).0
+    }
+
+    pub fn credential(&self) -> Option<Id> {
+        self.link.lock().unwrap_or_else(|e| e.into_inner()).1
+    }
+
+    pub fn link_to(&self, host: Id, credential: Id) {
+        *self.link.lock().unwrap_or_else(|e| e.into_inner()) = (Some(host), Some(credential));
     }
 
     /// Typed input (AI side and internal use).
@@ -1032,6 +1043,7 @@ impl Hub {
         self.clients.lock().unwrap_or_else(|e| e.into_inner()).clear();
         for s in self.sessions() {
             s.closed.store(true, Ordering::SeqCst);
+            Hub::forget_typed(&s);
             s.kill();
         }
         self.secrets.lock_vault();
@@ -1057,7 +1069,7 @@ impl Hub {
             .sessions()
             .iter()
             .filter(|s| !s.closed.load(Ordering::SeqCst))
-            .map(|s| SavedSession { args: s.ssh_args.clone(), title: Some(s.name()), host: s.host, credential: s.credential })
+            .map(|s| SavedSession { args: s.ssh_args.clone(), title: Some(s.name()), host: s.host(), credential: s.credential() })
             .collect();
         self.update_settings(|st| st.last_sessions = list);
     }
@@ -1143,8 +1155,7 @@ impl Hub {
             code: new_code(),
             title: Mutex::new(title.unwrap_or(default_title)),
             ssh_args,
-            host: o.host,
-            credential: o.credential,
+            link: Mutex::new((o.host, o.credential)),
             profile: Mutex::new(profiles::PRIVATE.to_string()),
             hidden_before: Mutex::new(None),
             access_until: Mutex::new(None),
