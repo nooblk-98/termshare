@@ -23,6 +23,7 @@
   const inVault = $derived((place === "ask" ? app.settings.vault.keep_new : place) === "vault");
   const label = $derived({ password: "Password", passphrase: "Passphrase", pin: "PIN", code: "Code", trust: "", other: "Answer" }[q.ask]);
 
+  const id = $props.id();
   let answer = $state("");
   let save = $state(false);
   let sent = $state(false);
@@ -73,9 +74,9 @@
   <form onsubmit={submit}>
     {#if q.key_file}<p class="mono note pick">{q.key_file}</p>{/if}
     {#if q.words && (q.ask === "other" || q.ask === "code")}<p class="mono words">{q.words}</p>{/if}
-    <label for="answer">{label}</label>
+    <label for={id}>{label}</label>
     <div class="field-row">
-      <input id="answer" class="field" type={q.ask === "code" ? "text" : "password"} autocomplete="off" spellcheck="false" bind:value={answer} {@attach focus} />
+      <input {id} class="field" type={q.ask === "code" ? "text" : "password"} autocomplete="off" spellcheck="false" bind:value={answer} {@attach focus} />
       <button class="btn solid tall" disabled={!answer || sent}>{secret ? "Sign in" : "Continue"}</button>
     </div>
     {#if canSave}<label class="save"><input type="checkbox" bind:checked={save} />Save this {q.ask === "passphrase" ? "passphrase" : "password"}</label>{/if}

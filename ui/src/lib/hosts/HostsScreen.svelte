@@ -3,6 +3,7 @@
   import type { Host } from "../bindings/Host";
   import { chain, hostMatches } from "../library";
   import { groupColor } from "../theme";
+  import { status, waits } from "../connect/state.svelte";
   import Icon from "../ui/Icon.svelte";
   import FolderList from "./FolderList.svelte";
   import FolderSettings from "./FolderSettings.svelte";
@@ -114,7 +115,7 @@
               <th scope="row">
                 <button title="Double-click to open the terminal" onclick={(e) => click(e, h)}>
                   {@render glyph(h)}
-                  <span class="grow"><span class="name"><b class="cut">{h.name}</b>{#if s}<span class={["dot", { gone: !s.alive }]} title={s.alive ? "Session open" : "Disconnected"}></span>{/if}</span><span class="mono cut mut">{h.address}</span></span>
+                  <span class="grow"><span class="name"><b class="cut">{h.name}</b>{#if s}<span class={["dot", { gone: !s.alive, wait: waits(s) }]} title={s.alive && !waits(s) ? "Session open" : status(s).text}></span>{/if}</span><span class="mono cut mut">{h.address}</span></span>
                 </button>
               </th>
               <td><div class="cut">{login.credential?.name ?? "Ask each time"}</div><div class="note cut">{login.why}</div></td>
@@ -186,6 +187,7 @@
   th .mono { display: block; }
   .dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--ok); }
   .gone { background: var(--no); }
+  .wait { background: var(--mut); }
   .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .empty { padding: 0 24px 28px; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
 </style>

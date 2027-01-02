@@ -2,13 +2,15 @@
   import { api } from "../api";
   import { app } from "../app.svelte";
   import type { SessionView } from "../bindings/SessionView";
+  import { status, waits } from "../connect/state.svelte";
   import Icon from "../ui/Icon.svelte";
 
   let { s, color, side = false }: { s: SessionView; color: string | null; side?: boolean } = $props();
   const on = $derived(app.shown.includes(s.id) && app.route === "sessions");
   const waiting = $derived(app.waitingIn(s.id));
   const working = $derived(s.running !== null);
-  const label = $derived(!s.alive ? "Disconnected" : s.shared ? "Shared with agents" : "Private");
+  const wait = $derived(waits(s));
+  const label = $derived(!s.alive || wait ? status(s).text : s.shared ? "Shared with agents" : "Private");
 
   function reveal(el: HTMLElement) {
     if (on) el.scrollIntoView({ inline: "nearest", block: "nearest" });
@@ -32,8 +34,9 @@
 
 <div class={["tab", { on, side }]} style:--top={on ? (color ?? "var(--mut)") : "transparent"} role="presentation" oncontextmenu={menu} onauxclick={(e) => e.button === 1 && app.close(s.id)} {@attach reveal}>
   <button class="pick" aria-current={on ? "page" : undefined} title={label} onclick={() => app.show(s.id)}>
-    <span class={["dot", { gone: !s.alive, agent: s.shared && s.alive, working }]}></span><span class="cut name">{s.name}</span>
+    <span class={["dot", { gone: !s.alive, wait, agent: s.shared && s.alive, working }]}></span><span class="cut name">{s.name}</span>
     {#if !s.alive}<span class="state no">offline</span>
+    {:else if s.connection?.question && !on}<span class="badge">asks you</span>
     {:else if waiting}<span class="badge">{waiting} waiting</span>
     {:else if working}<span class="state mut">running</span>{/if}
   </button>
@@ -50,6 +53,7 @@
   .dot.agent { border-radius: 2px; background: var(--agent); }
   .dot.working { animation: pulse 1.2s ease-in-out infinite alternate; }
   .dot.gone { background: var(--no); }
+  .dot.wait { background: var(--mut); animation: pulse 1.2s ease-in-out infinite alternate; }
   .state { font-size: 12px; }
   .no { color: var(--no); }
   .badge { padding: 1px 6px; border-radius: 4px; background: var(--ask); color: var(--onask); font-size: 11px; font-weight: 600; }

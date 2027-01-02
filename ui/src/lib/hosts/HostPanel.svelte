@@ -5,6 +5,7 @@
   import type { Host } from "../bindings/Host";
   import { chain } from "../library";
   import { groupColor } from "../theme";
+  import { status, waits } from "../connect/state.svelte";
   import Icon from "../ui/Icon.svelte";
   import { hostsApi } from "./api";
   import CredentialForm from "./CredentialForm.svelte";
@@ -69,7 +70,7 @@
       <span class="glyph" style:color={groupColor(chain(lib, host.folder)[0]?.color ?? null, app.tokens.dark)}><Icon name={host.kind} size={23} /></span>
       <div class="grow">
         <h2 class="cut">{isNew ? "New host" : host.name}</h2>
-        {#if !isNew}<div class="status"><span class={["dot", { on: session?.alive }]}></span>{session ? (session.alive ? "Session open" : "Disconnected") : "Not connected"}</div>{/if}
+        {#if !isNew}<div class="status"><span class={["dot", { on: session?.alive && !waits(session) }]}></span>{!session ? "Not connected" : session.alive && !waits(session) ? "Session open" : status(session).text}</div>{/if}
       </div>
       <div class="tools">
         {#if !isNew}<button class={["h icon", { on: hosts.editing }]} aria-label="Host settings" title="Host settings" aria-pressed={hosts.editing} onclick={() => (hosts.editing = !hosts.editing)}><Icon name="gear" size={17} /></button>{/if}

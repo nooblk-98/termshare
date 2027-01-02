@@ -15,6 +15,9 @@ export function covered(s: SessionView): boolean {
   return c.phase === "connecting" || c.phase === "failed" || (c.phase === "retrying" && !!c.question);
 }
 
+/** True while nothing can be typed on the server yet, although ssh runs. */
+export const waits = (s: SessionView): boolean => s.alive && !!s.connection && s.connection.phase !== "ready";
+
 /** The word next to the address above the terminal. */
 export function status(s: SessionView): { text: string; bad: boolean } {
   const word = (text: string, bad = false) => ({ text, bad });

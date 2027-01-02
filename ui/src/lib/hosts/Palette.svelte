@@ -5,6 +5,7 @@
   import type { IconName } from "../icons";
   import { hostMatches } from "../library";
   import { ACTIONS, comboFor, type ActionId } from "../shortcuts";
+  import { status, waits } from "../connect/state.svelte";
   import Icon from "../ui/Icon.svelte";
   import { hosts } from "./hosts.svelte";
   import { loginText, path } from "./inherit";
@@ -47,7 +48,7 @@
           { group: "Address", icon: "plus", name: `Save ${address} as a host`, run: () => void hosts.add(address) },
         ]
       : [];
-    const sessions: Item[] = app.live.sessions.filter((s) => match(`${s.name} session`)).map((s) => ({ group: "Open sessions", icon: "sessions", name: s.name, note: s.alive ? "" : "Disconnected", run: () => app.show(s.id) }));
+    const sessions: Item[] = app.live.sessions.filter((s) => match(`${s.name} session`)).map((s) => ({ group: "Open sessions", icon: "sessions", name: s.name, note: s.alive && !waits(s) ? "" : status(s).text, run: () => app.show(s.id) }));
     const saved: Item[] = lib.hosts
       .filter((h) => !q || hostMatches(lib, h, q))
       .sort((a, b) => (b.last_used ?? "").localeCompare(a.last_used ?? ""))

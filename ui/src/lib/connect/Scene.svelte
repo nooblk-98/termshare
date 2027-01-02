@@ -48,6 +48,7 @@
     }
   }
 
+  const id = $props.id();
   let typed = $state("");
   const matches = $derived(typed.trim() === c.host);
   async function replace(e: SubmitEvent) {
@@ -57,7 +58,7 @@
 
 </script>
 
-<div class="scene">
+<div class={["scene", { page }]}>
   <section class="body" aria-label="Connection">
     <div class="rig">
       <Rig at={done ? 5 : page ? -1 : c.done} {scene} label={page ? `The drawing shows where the connection stopped: ${page.title}` : "A plug running along rails into a socket. It moves one part for each connection step."} />
@@ -102,9 +103,9 @@
             </div>
             {#if f.kind === "changed"}
               <form onsubmit={replace}>
-                <label for="replace">If you know it was rebuilt, type <b>{c.host}</b> to replace the saved identity</label>
+                <label for={id}>If you know it was rebuilt, type <b>{c.host}</b> to replace the saved identity</label>
                 <div class="field-row">
-                  <input id="replace" class="field mono" autocomplete="off" spellcheck="false" bind:value={typed} />
+                  <input {id} class="field mono" autocomplete="off" spellcheck="false" bind:value={typed} />
                   <button class="btn tall" disabled={!matches}>Replace</button>
                 </div>
               </form>
@@ -137,6 +138,7 @@
     .rig { flex: none; width: min(100%, 300px, 36cqh * 1.06); }
     .side { flex: 1 1 100%; }
     .body { gap: 14px; }
+    .page .rig { width: min(100%, 300px, 22cqh * 1.06); }
   }
   /* Too short to stack: a small drawing beside the card. */
   @container (max-width: 760px) and (max-height: 600px) {

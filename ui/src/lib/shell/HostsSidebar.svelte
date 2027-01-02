@@ -4,6 +4,7 @@
   import { treeRows, type Row } from "../library";
   import { hosts } from "../hosts/hosts.svelte";
   import { groupColor } from "../theme";
+  import { status, waits } from "../connect/state.svelte";
   import Icon from "../ui/Icon.svelte";
 
   let query = $state("");
@@ -72,7 +73,7 @@
         <span class={["turn", { open: r.open }]}>{#if !r.kind}<Icon name="chevron" />{/if}</span>
         <span class="glyph" style:color={r.color != null ? groupColor(r.color, app.tokens.dark) : undefined}><Icon name={r.kind ?? "folder"} /></span>
         <span class="grow cut">{r.name}</span>
-        {#if s}<span class={["dot", { gone: !s.alive }]} title={s.alive ? "Session open" : "Disconnected"}></span>{/if}
+        {#if s}<span class={["dot", { gone: !s.alive, wait: waits(s) }]} title={s.alive && !waits(s) ? "Session open" : status(s).text}></span>{/if}
         {#if r.note}<span class="note cut">{r.note}</span>{/if}
       </button>
     {/each}
@@ -101,6 +102,7 @@
   .glyph { color: var(--mut); }
   .dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--ok); }
   .gone { background: var(--no); }
+  .wait { background: var(--mut); }
   .note { max-width: 96px; font-weight: 400; }
   .foot { padding: 8px 12px; border-top: 1px solid var(--line); }
   .foot { display: flex; flex-direction: column; gap: 8px; }
