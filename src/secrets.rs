@@ -1,11 +1,25 @@
 //! Passwords and key passphrases. They are kept in the system's credential store or
 //! in the encrypted vault, and never in settings, logs, recordings or exports.
 
-use crate::library::{Id, SecretPlace};
-use std::fmt;
+mod bitwarden;
+mod sync;
+mod system;
+mod vault;
 
-/// A password in memory. It does not show up in debug output.
-#[derive(Clone, Default, PartialEq, Eq)]
+use crate::library::{Id, SecretPlace};
+use serde::Deserialize;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+pub use sync::{Login, SyncReport};
+use vault::{Cost, Entry, Vault};
+use zeroize::Zeroize;
+
+/// A password in memory. It does not show up in debug output, cannot be turned into
+/// JSON, and is wiped when it is dropped.
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
 pub struct Secret(String);
 
 impl Secret {
@@ -23,6 +37,12 @@ impl Secret {
     }
 }
 
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
 impl fmt::Debug for Secret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Secret(…)")
@@ -31,10 +51,16 @@ impl fmt::Debug for Secret {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SecretError {
-    /// The vault must be unlocked first.
+    /// The vault must be unlocked first, or created if there is none.
     Locked,
     /// This place cannot be used, with the reason in words for the user.
     Unavailable(String),
+}
+
+impl SecretError {
+    fn because(why: impl Into<String>) -> SecretError {
+        SecretError::Unavailable(why.into())
+    }
 }
 
 impl fmt::Display for SecretError {
@@ -46,22 +72,255 @@ impl fmt::Display for SecretError {
     }
 }
 
+type Result<T, E = SecretError> = std::result::Result<T, E>;
+
+/// Longest password or passphrase that is saved, in bytes. Keeps the vault file readable.
+const LONGEST: usize = 4096;
+
 /// Every place a secret can be stored, behind one interface.
-#[derive(Default)]
-pub struct Secrets {}
+pub struct Secrets {
+    system: system::Store,
+    vault: Mutex<Vault>,
+}
+
+impl Default for Secrets {
+    fn default() -> Self {
+        Secrets::at(crate::settings::data_dir())
+    }
+}
 
 impl Secrets {
-    /// The saved secret of a login, or `None` when there is none.
-    pub fn load(&self, _credential: Id, _place: SecretPlace) -> Result<Option<Secret>, SecretError> {
-        Ok(None)
+    fn at(dir: PathBuf) -> Secrets {
+        Secrets { system: system::Store::new(&dir), vault: Mutex::new(Vault::at(dir.join("vault.bin"))) }
     }
 
-    pub fn save(&self, _credential: Id, _place: SecretPlace, _secret: &Secret) -> Result<(), SecretError> {
-        Err(SecretError::Unavailable("Saving passwords is not ready yet".into()))
+    fn vault(&self) -> MutexGuard<'_, Vault> {
+        self.vault.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The saved secret of a login, or `None` when there is none.
+    pub fn load(&self, credential: Id, place: SecretPlace) -> Result<Option<Secret>> {
+        match place {
+            SecretPlace::Ask => Ok(None),
+            SecretPlace::System => self.system.load(credential),
+            SecretPlace::Vault => {
+                let mut v = self.vault();
+                if !v.exists() {
+                    return Ok(None);
+                }
+                Ok(v.read()?.entries.get(&credential).and_then(|e| e.secret.clone()))
+            }
+        }
+    }
+
+    /// Whether a secret is saved. Looking does not keep the vault from locking.
+    pub fn has(&self, credential: Id, place: SecretPlace) -> Result<bool> {
+        if place != SecretPlace::Vault {
+            return Ok(self.load(credential, place)?.is_some());
+        }
+        let mut v = self.vault();
+        Ok(v.exists() && v.peek()?.entries.get(&credential).is_some_and(|e| e.secret.is_some()))
+    }
+
+    pub fn save(&self, credential: Id, place: SecretPlace, secret: &Secret) -> Result<()> {
+        if secret.is_empty() {
+            return Err(SecretError::because("There is no password to save"));
+        }
+        if secret.expose().len() > LONGEST {
+            return Err(SecretError::because("This password is too long to save"));
+        }
+        match place {
+            SecretPlace::Ask => Err(SecretError::because("This login is set to ask every time")),
+            SecretPlace::System => self.system.save(credential, secret),
+            SecretPlace::Vault => self.vault().change(|c| {
+                let item = c.entries.remove(&credential).and_then(|e| e.item);
+                c.entries.insert(credential, Entry { secret: Some(secret.clone()), changed: now(), item });
+            }),
+        }
     }
 
     /// Forget a secret. It is fine when there is none.
-    pub fn remove(&self, _credential: Id, _place: SecretPlace) -> Result<(), SecretError> {
-        Ok(())
+    pub fn remove(&self, credential: Id, place: SecretPlace) -> Result<()> {
+        match place {
+            SecretPlace::Ask => Ok(()),
+            SecretPlace::System => self.system.remove(credential),
+            SecretPlace::Vault => {
+                let mut v = self.vault();
+                if !v.exists() || !v.read()?.entries.contains_key(&credential) {
+                    return Ok(());
+                }
+                v.change(|c| {
+                    // A synced password leaves a note behind, or the next sync would bring it back.
+                    if let Some(item) = c.entries.remove(&credential).and_then(|e| e.item) {
+                        c.entries.insert(credential, Entry { secret: None, changed: now(), item: Some(item) });
+                    }
+                })
+            }
+        }
+    }
+
+    // ---------- the vault ----------
+
+    pub fn vault_exists(&self) -> bool {
+        self.vault().exists()
+    }
+
+    pub fn vault_open(&self) -> bool {
+        self.vault().is_open()
+    }
+
+    pub fn create_vault(&self, password: &Secret) -> Result<()> {
+        self.vault().create(password, Cost::DESKTOP)
+    }
+
+    pub fn unlock_vault(&self, password: &Secret) -> Result<()> {
+        self.vault().unlock(password)
+    }
+
+    pub fn change_vault_password(&self, now: &Secret, new: &Secret) -> Result<()> {
+        self.vault().change_password(now, new, Cost::DESKTOP)
+    }
+
+    pub fn lock_vault(&self) {
+        self.vault().lock();
+    }
+
+    /// Lock the vault when it was not used for `minutes`. True when it was locked just now.
+    pub fn lock_if_idle(&self, minutes: Option<u32>) -> bool {
+        let Some(minutes) = minutes else { return false };
+        // A busy vault is in use. Waiting for it here would hold up the window.
+        let Ok(mut v) = self.vault.try_lock() else { return false };
+        let idle = v.is_open() && v.unused_for() >= Duration::from_secs(60 * minutes as u64);
+        if idle {
+            v.lock();
+        }
+        idle
+    }
+
+    /// Put the vault file aside, so a new one can be made. Returns the name it has now.
+    pub fn set_vault_aside(&self) -> Result<String> {
+        self.vault().set_aside()
+    }
+
+    // ---------- password manager ----------
+
+    /// The Bitwarden program is installed on this PC.
+    pub fn manager_found(&self) -> bool {
+        bitwarden::find().is_some()
+    }
+
+    pub fn manager_open(&self) -> bool {
+        self.vault().manager_key().is_some()
+    }
+
+    /// The key from the password manager lasts only as long as the vault stays open.
+    pub fn open_manager(&self, password: &Secret) -> Result<(), String> {
+        const FIRST: &str = "Unlock the vault first";
+        if !self.vault_open() {
+            return Err(FIRST.into());
+        }
+        // Without holding the vault: the program can take long.
+        let key = sync::Manager::unlock(&bitwarden::find().ok_or(bitwarden::MISSING)?, password)?;
+        self.vault().set_manager_key(Some(key)).map_err(|_| FIRST.into())
+    }
+
+    pub fn close_manager(&self) {
+        let _ = self.vault().set_manager_key(None);
+    }
+
+    /// Bring the vault and the password manager in line, for these logins.
+    pub fn sync(&self, logins: &[Login]) -> Result<SyncReport, String> {
+        let key = self.vault().manager_key().cloned().ok_or(bitwarden::LOCKED)?;
+        let done = sync::run(&self.vault, logins, &bitwarden::find().ok_or(bitwarden::MISSING)?, &key);
+        if done.as_ref().is_err_and(|e| e == bitwarden::LOCKED) {
+            self.close_manager();
+        }
+        done
+    }
+}
+
+/// Milliseconds since 1970.
+fn now() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A random password, so tests never hold a real one.
+    pub fn random_secret() -> Secret {
+        Secret::new(format!("{:032x}é", rand::random::<u128>()))
+    }
+
+    pub fn temp_dir(name: &str) -> PathBuf {
+        let dir = crate::settings::data_dir().join(format!("{name}-{:x}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_secret_does_not_show_itself() {
+        let s = random_secret();
+        let err = SecretError::because("x");
+        assert!(!format!("{s:?} {:?} {err:?} {err}", Some(s.clone())).contains(s.expose()));
+        let secrets = Secrets::at(temp_dir("debug"));
+        assert!(secrets.save(1, SecretPlace::System, &Secret::default()).is_err());
+        assert!(secrets.save(1, SecretPlace::Ask, &s).is_err_and(|e| !e.to_string().contains(s.expose())));
+    }
+
+    #[test]
+    fn a_locked_vault_gives_nothing_and_takes_nothing() {
+        let secrets = Secrets::at(temp_dir("locked"));
+        let (master, s) = (random_secret(), random_secret());
+        assert_eq!(secrets.load(1, SecretPlace::Vault), Ok(None), "no vault holds no password");
+        assert_eq!(secrets.save(1, SecretPlace::Vault, &s), Err(SecretError::Locked));
+        assert_eq!(secrets.remove(1, SecretPlace::Vault), Ok(()));
+
+        secrets.vault().create(&master, Cost::LEAST).unwrap();
+        secrets.save(1, SecretPlace::Vault, &s).unwrap();
+        assert_eq!(secrets.load(1, SecretPlace::Vault), Ok(Some(s.clone())));
+        assert_eq!(secrets.load(1, SecretPlace::Ask), Ok(None));
+        assert_eq!((secrets.has(1, SecretPlace::Vault), secrets.has(2, SecretPlace::Vault)), (Ok(true), Ok(false)));
+        secrets.vault().set_manager_key(Some(random_secret())).unwrap();
+        secrets.change_vault_password(&master, &master).unwrap();
+        assert!(secrets.manager_open(), "a new master password keeps the sync open");
+
+        secrets.lock_vault();
+        assert!(!secrets.vault_open() && !secrets.manager_open());
+        assert_eq!(secrets.has(1, SecretPlace::Vault), Err(SecretError::Locked));
+        assert_eq!(secrets.load(1, SecretPlace::Vault), Err(SecretError::Locked));
+        assert_eq!(secrets.save(1, SecretPlace::Vault, &s), Err(SecretError::Locked));
+        assert_eq!(secrets.remove(1, SecretPlace::Vault), Err(SecretError::Locked));
+
+        secrets.unlock_vault(&master).unwrap();
+        assert_eq!(secrets.load(1, SecretPlace::Vault), Ok(Some(s)));
+        secrets.remove(1, SecretPlace::Vault).unwrap();
+        assert_eq!(secrets.load(1, SecretPlace::Vault), Ok(None));
+    }
+
+    #[test]
+    fn an_unused_vault_locks_by_itself() {
+        let secrets = Secrets::at(temp_dir("idle"));
+        secrets.vault().create(&random_secret(), Cost::LEAST).unwrap();
+        assert!(!secrets.lock_if_idle(None));
+        assert!(!secrets.lock_if_idle(Some(1)));
+        assert!(secrets.vault_open());
+        assert!(secrets.lock_if_idle(Some(0)));
+        assert!(!secrets.vault_open());
+        assert!(!secrets.lock_if_idle(Some(0)), "only once");
+    }
+
+    #[test]
+    fn only_a_use_puts_off_locking() {
+        let secrets = Secrets::at(temp_dir("peek"));
+        secrets.vault().create(&random_secret(), Cost::LEAST).unwrap();
+        secrets.save(1, SecretPlace::Vault, &random_secret()).unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+        assert!(secrets.has(1, SecretPlace::Vault).unwrap());
+        assert!(secrets.vault().unused_for() >= Duration::from_millis(40));
+        secrets.load(1, SecretPlace::Vault).unwrap();
+        assert!(secrets.vault().unused_for() < Duration::from_millis(40));
+        assert!(secrets.save(1, SecretPlace::Vault, &Secret::new("x".repeat(LONGEST + 1))).is_err());
     }
 }

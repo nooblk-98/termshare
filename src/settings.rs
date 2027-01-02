@@ -1,6 +1,6 @@
 //! Persistent settings, crash log, and single-instance helpers.
 
-use crate::library::{Id, Library};
+use crate::library::{Id, Library, SecretPlace};
 use crate::profiles::Profile;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -103,11 +103,13 @@ pub struct VaultPrefs {
     /// Password manager the vault syncs with ("bitwarden"), if any.
     pub sync_with: Option<String>,
     pub last_sync: Option<String>,
+    /// Where a password goes when it is saved for a login that so far asks every time.
+    pub keep_new: SecretPlace,
 }
 
 impl Default for VaultPrefs {
     fn default() -> Self {
-        VaultPrefs { lock_after_minutes: Some(15), sync_with: None, last_sync: None }
+        VaultPrefs { lock_after_minutes: Some(15), sync_with: None, last_sync: None, keep_new: if cfg!(windows) { SecretPlace::System } else { SecretPlace::Vault } }
     }
 }
 

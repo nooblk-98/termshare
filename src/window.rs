@@ -2,7 +2,7 @@
 //! page up to date.
 
 use crate::hub::Hub;
-use crate::{settings, state};
+use crate::{commands, settings, state};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -83,6 +83,8 @@ fn watch_window(win: &WebviewWindow, hub: &Arc<Hub>) {
             if to_tray && !hub.quit_requested.load(Ordering::SeqCst) && !crate::update::setup_is_closing_apps() {
                 api.prevent_close();
                 let _ = w.hide();
+            } else {
+                hub.secrets.lock_vault();
             }
         }
         _ => {}
@@ -123,6 +125,7 @@ fn tray(app: &App, hub: &Arc<Hub>) -> tauri::Result<()> {
         .on_menu_event(move |app, ev| match ev.id().as_ref() {
             "show" => show(app),
             _ => {
+                hub.secrets.lock_vault();
                 hub.quit_requested.store(true, Ordering::SeqCst);
                 app.exit(0);
             }
@@ -145,6 +148,7 @@ fn feed_page(app: &AppHandle, hub: &Arc<Hub>) {
         loop {
             // Also wakes by itself: an agent turns idle without any event.
             let _ = tokio::time::timeout(Duration::from_secs(1), hub.changed.notified()).await;
+            commands::vault::lock_if_idle(&app, &hub);
             for id in hub.end_expired_access() {
                 let _ = app.emit("access-ended", id);
             }

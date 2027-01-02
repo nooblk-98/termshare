@@ -149,14 +149,14 @@ const CURL: &str = "curl.exe";
 const CURL: &str = "curl";
 
 #[cfg(windows)]
-fn hide_console(cmd: &mut Command) {
+pub fn hide_console(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
-fn hide_console(_cmd: &mut Command) {}
+pub fn hide_console(_cmd: &mut Command) {}
 
 fn curl_error(out: &std::process::Output) -> String {
     let err = String::from_utf8_lossy(&out.stderr);
