@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import type { Hint } from "../bindings/Hint";
   import type { ProfileView } from "../bindings/ProfileView";
   import type { Rule } from "../bindings/Rule";
@@ -25,6 +26,13 @@
     rules.splice(to, 0, r!);
     open = null;
     setRules(rules);
+    void follow(to, i > to);
+  }
+  /** The keyboard focus goes with the moved rule, so it can be moved again. */
+  async function follow(at: number, up: boolean) {
+    await tick();
+    const arrow = (dir: string) => document.querySelector<HTMLButtonElement>(`[aria-label="Move rule ${at + 1} ${dir}"]:enabled`);
+    (arrow(up ? "up" : "down") ?? arrow(up ? "down" : "up"))?.focus();
   }
   function remove(i: number) {
     open = null;
